@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/machine"
 )
 
 func plistXML(kv ...string) string {
@@ -405,7 +406,7 @@ func TestFakePATHProgramsNeverRun(t *testing.T) {
 		t.Fatal("a program from PATH ran")
 	}
 	// A bare name never reaches exec, even through the real runner.
-	if _, err := Real().Run(context.Background(), "dpkg-query", "-W", "-f=x", "y"); !errors.Is(err, errRefused) {
+	if _, err := Real().Run(context.Background(), "dpkg-query", "-W", "-f=x", "y"); !errors.Is(err, machine.ErrNotAbsolute) {
 		t.Errorf("bare name: %v", err)
 	}
 	if _, err := os.Stat(marker); err == nil {
