@@ -995,6 +995,42 @@ jobs green; Go `go1.26.0` on every runner (`setup-go` from `go.mod`).
   mlkem768x25519-sha256; …)", "macOS runner round trip ok"; target
   `/Users/runner/.ssh/config (path ssh -F none -G userknownhostsfile)`.
 
+### CI run 47168635071, Windows job 144475595049 (2026-12-03, commit 01a04e9)
+
+https://github.com/afsharid/pqcheck/actions/runs/47168635071/job/144475595049,
+conclusion `success`; read from `gh api repos/afsharid/pqcheck/actions/jobs/144475595049/logs`.
+The job checked out `ae752be`, GitHub's merge of `01a04e9` into `main`
+(`ea7ce05`). Image `windows-2025-vs2026`, version `20261123.321.1`. Seen
+on this image only.
+
+- `TestFixFakeSystemRootHomeWindows` logged
+  `system roots: ["C:\\Windows" "C:\\Windows" "C:\\ProgramData" "C:\\ProgramData" "C:\\Program Files" "C:\\Program Files (x86)" "C:\\Program Files" "C:\\Windows" "C:\\Program Files" "C:\\Program Files (x86)" "C:\\Program Files" "C:\\ProgramData"]`:
+  twelve values, matching in order the seven environment variables and
+  the five registry values of `systemroots_windows.go` at `01a04e9`, so
+  all were present; ProfileList's `ProgramData` came back from
+  `winreg.Path` (which expands `REG_EXPAND_SZ`) as `C:\ProgramData`.
+- `TestFixFakeKeepsACLWindows` PASS. `icacls` on the config before
+  `--apply` (with inheritance removed) listed `NT AUTHORITY\SYSTEM:(F)`,
+  `BUILTIN\Administrators:(F)` and `runnervmop6rv\runneradmin:(M)`; the
+  test compares the same output after `--apply` and after `--undo`, so the
+  in-place write kept that ACL both ways. The temp path was
+  `C:\Users\RUNNER~1\AppData\Local\Temp\…`.
+- `TestFixFakeAppearsBeforeCreate` PASS: Go's `os.Link` failed because the
+  name existed, so `--apply` did not write over a file that appeared.
+
+### Go `filepath.EvalSymlinks` on Windows returns long names (checked 2026-12-03, go1.27.4 and go1.26.0 sources)
+
+- `$(go env GOROOT)/src/path/filepath/symlink_windows.go`: `evalSymlinks`
+  calls `walkSymlinks`, then `toNorm(newpath, normBase)`; `normBase` calls
+  `syscall.FindFirstFile` and returns `data.FileName`.
+  `src/syscall/types_windows.go` `Win32finddata` holds the long name in
+  `FileName` and the 8.3 name in `AlternateFileName`. So a client home
+  given as `C:\PROGRA~1` resolves to `C:\Program Files`, and `fix`'s home
+  rule tests both names (`systemHome(home, rhome)`). The file is byte for
+  byte the same in go1.26.0 (the `go.mod` version) and go1.27.4 (`diff`).
+  `TestFixFakeShortNameSystemHomeWindows` exercises it on CI only; not yet
+  seen.
+
 ## Unverified
 
 Check each before relying on it.
@@ -1027,17 +1063,17 @@ Check each before relying on it.
   `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`
   `ProgramData` (taken to be `REG_EXPAND_SZ`, such as
   `%SystemDrive%\ProgramData`). Names from memory of Windows, no primary
-  source read; a missing value only shrinks the union.
-  `TestFixFakeSystemRootHomeWindows` logs the roots it finds on CI.
-- Windows: that rewriting a file in place through `os.OpenFile`,
-  `Truncate` and `WriteAt` keeps an explicit ACL (`icacls` the same before
-  `--apply`, after it and after `--undo`), and that Go's `os.Link`
-  (`CreateHardLink`) fails with an "exists" error when the name exists.
-  Tested by `TestFixFakeKeepsACLWindows` and
-  `TestFixFakeAppearsBeforeCreate` on CI only; not yet seen.
-- Windows: what happens when an in-place write fails part way (a full
-  disk, a lock). The code writes the old bytes back and exits 3 when that
-  fails too; no test makes the write fail.
+  source read; a missing value only shrinks the union. Seen on the
+  `windows-2025-vs2026` image only (job 144475595049, above); other
+  Windows versions and machines with relocated folders are not checked.
+- Windows: whether the in-place write keeps an ACL with inherited entries,
+  deny entries or an owner other than the user; job 144475595049 shows
+  one explicit ACL only.
+- What a real partial in-place write does (a full disk, a lock, a
+  failing close). The code writes the old bytes back, reads them back, and
+  exits 3 unless they read back the same; a close failure after the write
+  is exit 3. `TestFixFakeInPlaceFailures` checks this on every system with
+  failures injected through a hook (`inPlaceOps`), not with a real disk.
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
   primary source found), no Windows 11 machine was available, and CI shows
