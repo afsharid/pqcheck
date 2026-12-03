@@ -35,6 +35,7 @@ func Render(w io.Writer, findings []finding.Finding, format Format) error {
 	if format == JSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
 		return enc.Encode(findings)
 	}
 	var b strings.Builder

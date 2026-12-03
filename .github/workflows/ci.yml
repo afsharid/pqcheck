@@ -21,4 +21,19 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
-      - run: go build ./cmd/pqcheck
+      - run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
+      # Puts this runner's audit evidence in the log. Exit 0 or 1 with valid
+      # JSON passes; 2 or more (usage error, crash) fails the job.
+      - name: audit --json on this runner
+        shell: bash
+        run: |
+          ssh -V || true
+          set +e
+          ./pqcheck-ci audit --json > audit.json
+          code=$?
+          set -e
+          cat audit.json
+          echo "exit code: $code"
+          if [ "$code" -ge 2 ]; then exit 1; fi
+          py=$(command -v python3 || command -v python)
+          "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
