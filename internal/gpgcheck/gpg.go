@@ -1,8 +1,8 @@
 // Package gpgcheck reports whether the user's own GnuPG encryption keys
 // are post-quantum hybrid ones. It lists public keys only, with options
-// observed to write no file and start no process, and decides which keys
-// are the user's own by the names of the files in private-keys-v1.d; no
-// secret key is read and gpg-agent is not started.
+// observed to write no file and start no process, and decides which
+// certificates are the user's own by the names of the files in
+// private-keys-v1.d; no secret key is read and gpg-agent is not started.
 package gpgcheck
 
 import (
@@ -97,7 +97,8 @@ func run(ctx context.Context, s machine.System, bin string, args ...string) ([]b
 	return s.Run(ctx, bin, args...)
 }
 
-const limits = "pqcheck lists public keys only and counts a key as your own when a file for each of its keygrips is in private-keys-v1.d; " +
+const limits = "pqcheck lists public keys only, counts a certificate as your own when private-keys-v1.d has a file for any keygrip of any of its keys, " +
+	"and then judges every usable encryption key in it, with or without a secret key file here; " +
 	"it does not see which key the people who write to you pick, and messages already encrypted to a classical key stay exposed."
 
 var (
@@ -175,9 +176,31 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 		return unknown("the key listing was not understood: " + err.Error())
 	}
 
+	// A certificate is the user's own when any keygrip of any of its keys
+	// has a file; every grip is checked, so the order of the listing does
+	// not change the result.
+	whole := make([]bool, len(keys)) // a file for every keygrip of the key
+	mine := map[int]bool{}
+	errs := map[string]bool{}
+	for i, k := range keys {
+		n := secretFiles(local, k.grips, errs)
+		whole[i] = n == len(k.grips)
+		if n > 0 {
+			mine[k.cert] = true
+		}
+	}
+	if len(errs) > 0 {
+		var why []string
+		for e := range errs {
+			why = append(why, e)
+		}
+		sort.Strings(why)
+		return unknown(strings.Join(why, "; "))
+	}
+
 	byName := map[string]int{}
-	var nClassical, nHybrid, nOther, nNotOwn, nUnusable int
-	for _, k := range keys {
+	var nClassical, nHybrid, nOther, nNotOwn, nUnusable, nNoFile int
+	for i, k := range keys {
 		if !k.encrypts {
 			continue
 		}
@@ -185,13 +208,12 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 			nUnusable++
 			continue
 		}
-		mine, err := own(local, k.grips)
-		if err != nil {
-			return unknown(err.Error())
-		}
-		if !mine {
+		if !mine[k.cert] {
 			nNotOwn++
 			continue
+		}
+		if !whole[i] {
+			nNoFile++
 		}
 		a, ok := algorithms[k.algo]
 		name := a.name
@@ -220,7 +242,10 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	if len(names) > 0 {
 		ev += ": " + strings.Join(names, ", ")
 	}
-	notes = append(notes, fmt.Sprintf("not counted: %d encryption keys of others, %d revoked, expired or disabled", nNotOwn, nUnusable))
+	if n := nClassical + nHybrid + nOther; n > 0 {
+		notes = append(notes, fmt.Sprintf("%d of the %d own usable encryption keys without a secret key file here", nNoFile, n))
+	}
+	notes = append(notes, fmt.Sprintf("not counted: %d encryption keys in certificates with no secret key file here (others' keys), %d revoked, expired or disabled", nNotOwn, nUnusable))
 
 	switch {
 	case nClassical > 0:
@@ -280,31 +305,31 @@ func keyboxd(home, shown string) string {
 	return ""
 }
 
-// own reports whether a file for every keygrip is in private-keys-v1.d.
-// The name is followed through symlinks and the file is not opened. A
-// missing file is "not own"; a name that is not a regular file, or one
-// that cannot be checked, is an error, since pqcheck then cannot tell.
-func own(home string, grips []string) (bool, error) {
-	if len(grips) == 0 {
-		return false, nil
-	}
+// secretFiles counts the keygrips that have a regular file in
+// private-keys-v1.d. Every name is followed through symlinks and checked;
+// no file is opened. A missing file is not counted; a name that is not a
+// regular file, or one that cannot be checked, goes into errs, since
+// pqcheck then cannot tell.
+func secretFiles(home string, grips []string, errs map[string]bool) int {
+	n := 0
 	for _, g := range grips {
-		name := filepath.Join("private-keys-v1.d", g+".key")
-		fi, err := os.Stat(filepath.Join(home, name))
+		fi, err := os.Stat(filepath.Join(home, "private-keys-v1.d", g+".key"))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return false, nil
 		case err != nil:
-			return false, errors.New("a file in private-keys-v1.d could not be checked")
+			errs["a file in private-keys-v1.d could not be checked"] = true
 		case !fi.Mode().IsRegular():
-			return false, errors.New("a name in private-keys-v1.d is not a regular file")
+			errs["a name in private-keys-v1.d is not a regular file"] = true
+		default:
+			n++
 		}
 	}
-	return true, nil
+	return n
 }
 
 // key is one pub or sub record with the grp record that follows it.
 type key struct {
+	cert     int // index of the certificate: its pub and the subs up to the next pub
 	algo     int
 	curve    string
 	encrypts bool // lowercase e in field 12: this key may encrypt
@@ -313,10 +338,12 @@ type key struct {
 }
 
 // parse reads the pub, sub and grp records of a --with-colons listing.
-// User IDs and every other record are ignored.
+// A pub and the sub records up to the next pub are one certificate; a sub
+// before any pub is an error. User IDs and every other record are ignored.
 func parse(out []byte) ([]key, error) {
 	var keys []key
 	var cur *key
+	cert := -1
 	primaryUnusable := false
 	for _, line := range strings.Split(string(out), "\n") {
 		fs := strings.Split(strings.TrimRight(line, "\r"), ":")
@@ -332,7 +359,12 @@ func parse(out []byte) ([]key, error) {
 			if err != nil {
 				return nil, errors.New("a key record has no algorithm number")
 			}
-			k := key{algo: algo, encrypts: strings.Contains(fs[11], "e")}
+			if fs[0] == "pub" {
+				cert++
+			} else if cert < 0 {
+				return nil, errors.New("a subkey comes before any primary key")
+			}
+			k := key{cert: cert, algo: algo, encrypts: strings.Contains(fs[11], "e")}
 			k.unusable = len(fs[1]) == 1 && strings.Contains(skipValidity, fs[1])
 			if fs[0] == "pub" {
 				k.unusable = k.unusable || strings.Contains(fs[11], "D")

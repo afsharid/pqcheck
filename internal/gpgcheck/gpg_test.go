@@ -134,9 +134,7 @@ func TestAudit(t *testing.T) {
 		{"disabled primary", []string{pub("-", "22", "scESCD", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B)},
 			[]string{A, B}, finding.Unknown, "0 own usable"},
 		{"someone else's ECDH", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B)},
-			[]string{A}, finding.Unknown, "0 own usable"},
-		{"Kyber with one of two grips", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "8", "e", "ky768_cv25519"), grp(B, C)},
-			[]string{A, B}, finding.Unknown, "0 own usable"},
+			nil, finding.Unknown, "0 own usable"},
 		{"unknown algorithm", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "99", "e", ""), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)},
 			[]string{A, B, C, D}, finding.Unknown, "1 algorithm 99"},
 		{"X448 (ID 26, not in openpgpdefs.h)", []string{pub("-", "27", "scESC", ""), grp(A), sub("-", "26", "e", ""), grp(B)},
@@ -363,7 +361,7 @@ func TestOwnFollowsLinks(t *testing.T) {
 			if err := os.Symlink(s.Path("/nowhere"), key(s, B)); err != nil {
 				t.Fatal(err)
 			}
-		}, finding.Protected, "1 own usable encryption keys: 1 Kyber"},
+		}, finding.Unprotected, "2 own usable encryption keys: 1 ECDH (cv25519), 1 Kyber"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -376,6 +374,86 @@ func TestOwnFollowsLinks(t *testing.T) {
 			got := one(t, s)
 			if got.Status != c.want || !strings.Contains(got.Evidence+got.Detail, c.text) {
 				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+// A certificate (a pub and its subs) is the user's own when any keygrip of
+// any of its keys has a file; then every usable encryption key in it is
+// judged, whether or not its own secret key file is here.
+func TestOwnCertificate(t *testing.T) {
+	A, B, C, D, E := grip('A'), grip('B'), grip('C'), grip('D'), grip('E')
+	ed := func(g string) []string { return []string{pub("-", "22", "scESC", "ed25519"), grp(g)} }
+	ky := func(g ...string) []string { return []string{sub("-", "8", "e", "ky768_cv25519"), grp(g...)} }
+	cv := func(validity, g string) []string { return []string{sub(validity, "18", "e", "cv25519"), grp(g)} }
+	cat := func(parts ...[]string) []string {
+		var all []string
+		for _, p := range parts {
+			all = append(all, p...)
+		}
+		return all
+	}
+	key := func(s machine.System, g string) string { return s.Path("/home/u/.gnupg/private-keys-v1.d", g+".key") }
+	cases := []struct {
+		name    string
+		listing []string
+		own     []string
+		link    bool
+		setup   func(s machine.System)
+		want    finding.Status
+		texts   []string
+	}{
+		{"a: classical subkey without its file", cat(ed(A), cv("-", B), ky(C, D)), []string{A, C, D}, false, nil,
+			finding.Unprotected, []string{"2 own usable encryption keys: 1 ECDH (cv25519), 1 Kyber", "1 of the 2 own usable encryption keys without a secret key file here"}},
+		{"b: dangling link", cat(ed(A), cv("-", B), ky(C, D)), []string{A, C, D}, true, func(s machine.System) {
+			if err := os.Symlink(s.Path("/nowhere"), key(s, B)); err != nil {
+				t.Fatal(err)
+			}
+		}, finding.Unprotected, []string{"1 ECDH (cv25519)", "1 of the 2 own usable"}},
+		{"c: someone else's certificate", cat(ed(A), cv("-", B), ed(C), ky(D, E)), []string{C, D, E}, false, nil,
+			finding.Protected, []string{"1 own usable encryption keys: 1 Kyber", "0 of the 1 own usable", "not counted: 1 encryption keys in certificates with no secret key file here"}},
+		{"d: offline primary, classical subkey", cat(ed(A), cv("-", B), ky(C, D)), []string{B, C, D}, false, nil,
+			finding.Unprotected, []string{"1 ECDH (cv25519)", "0 of the 2 own usable"}},
+		{"d: offline primary, hybrid subkey", cat(ed(A), ky(C, D)), []string{C, D}, false, nil,
+			finding.Protected, []string{"1 own usable encryption keys: 1 Kyber", "0 of the 1 own usable"}},
+		{"e: only the signing primary has a file", []string{pub("-", "1", "scSC", ""), grp(A), sub("-", "1", "e", ""), grp(B)}, []string{A}, false, nil,
+			finding.Unprotected, []string{"1 own usable encryption keys: 1 RSA", "1 of the 1 own usable"}},
+		{"f: only a revoked subkey has a file", cat(ed(A), cv("r", B), cv("-", C)), []string{B}, false, nil,
+			finding.Unprotected, []string{"1 own usable encryption keys: 1 ECDH (cv25519)", "1 of the 1 own usable", "1 revoked, expired or disabled"}},
+		{"g: one of two Kyber keygrips", cat(ed(A), ky(B, C)), []string{B}, false, nil,
+			finding.Protected, []string{"1 own usable encryption keys: 1 Kyber", "1 of the 1 own usable encryption keys without a secret key file here"}},
+		{"h: subkey before any primary", cat(cv("-", B), ed(A), ky(C, D)), []string{A, B, C, D}, false, nil,
+			finding.Unknown, []string{"not understood: a subkey comes before any primary key"}},
+		{"i: non-encrypting key's name is a directory", cat(ed(A), ky(B, C)), []string{B, C}, false, func(s machine.System) {
+			if err := os.Mkdir(key(s, A), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, finding.Unknown, []string{"a name in private-keys-v1.d is not a regular file"}},
+		{"i: error after a missing file in the same certificate", cat(ed(A), cv("-", B), ky(C, D)), []string{C}, false, func(s machine.System) {
+			if err := os.Mkdir(key(s, D), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, finding.Unknown, []string{"not a regular file"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.link && runtime.GOOS == "windows" {
+				t.Skip("symlinks need a privilege Windows runners do not grant by default")
+			}
+			f := &fake{version: v25, listing: strings.Join(c.listing, "\n") + "\n"}
+			s := sys(t, "linux", f, c.own...)
+			if c.setup != nil {
+				c.setup(s)
+			}
+			got := one(t, s)
+			if got.Status != c.want {
+				t.Fatalf("%s: %+v", got.Status, got)
+			}
+			for _, want := range c.texts {
+				if !strings.Contains(got.Evidence+"; "+got.Detail, want) {
+					t.Errorf("no %q in %+v", want, got)
+				}
 			}
 		})
 	}
