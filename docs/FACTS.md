@@ -1550,9 +1550,34 @@ Sources:
   line next to an X25519 one is therefore read too, which the age guide's
   step 2 relies on; passage passes its identities file to `age`, whose
   `parseIdentities` reads every line (above).
+  The guide's append adds no blank line, so it does not rely on SOPS or
+  age skipping one (below).
   `cmd/sops/main.go`: `updatekeys` "update the keys of SOPS files using
   the config file"; `rotate` (flag `in-place, i`) "generate a new data
   encryption key and reencrypt all values with the new key".
+- The age guide's step 2 ends the last line of the identity file before
+  appending with `[ -z "$(tail -c 1 "$f")" ] || echo >> "$f"`. POSIX.1-2024
+  (read 2026-12-04), 2.6.3 Command Substitution,
+  https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_06_03
+  (page SHA-256
+  `0889867a53fe12508a71e8739ec23ecdddc95e6f67697c98e26acc8ff0ec1acd`):
+  "if the output ends with one or more bytes that have the encoded value
+  of a <newline> character, they shall not be included in the
+  replacement." `tail`,
+  https://pubs.opengroup.org/onlinepubs/9799919799/utilities/tail.html
+  (page SHA-256
+  `792dfe494f50222bf7a71c9550b842dfb51632ca449c1c3af2ddf28b87304ad8`): a
+  `-c` number with no sign is "Relative to the end of the file", and "The
+  origin for counting shall be 1; that is, -c +1 represents the first
+  byte of the file, -c -1 the last." So the test is empty, and nothing is
+  written, when the file is empty or its last byte is a newline; else one
+  newline is appended. Observed 2026-12-04 with made-up lines in a
+  temporary directory, under macOS `/bin/sh`, `dash`
+  (`buildpack-deps:bookworm-scm`) and busybox `sh` (`alpine:edge`), the
+  last two with `--network none`: a file with no final newline, one with
+  it, and an empty one each became the old bytes, a newline only where
+  one was missing, then the new file; no blank line in any of them, and
+  the `cp -p` copy kept the old bytes.
 - FiloSottile/passage main, 4e4c5ae14be91833791d45608f50868175c1490f,
   `src/password-store.sh`:
   `IDENTITIES_FILE="${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}"`;

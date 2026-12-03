@@ -48,11 +48,16 @@ age --version
 2. Make a new hybrid identity and add it next to the old one, on its own
    line in the same identity file. Do not overwrite or delete the old
    identity: files still encrypted to the old recipient need it until
-   step 4. SOPS and passage read every identity in the file.
+   step 4. SOPS and passage read every identity in the file. Copy the
+   file first; the copy holds your secret keys too, so delete it after
+   step 4. Append with `>>`: a single `>` replaces the file.
 
    ```sh
+   f=~/.config/sops/age/keys.txt   # or your identity file; SOPS on macOS: "$HOME/Library/Application Support/sops/age/keys.txt"
+   cp -p "$f" "$f.backup"
    age-keygen -pq -o new-keys.txt
-   cat new-keys.txt >> ~/.config/sops/age/keys.txt   # or your identity file
+   [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"   # end the last line if it has no newline
+   cat new-keys.txt >> "$f"
    rm new-keys.txt
    ```
 
