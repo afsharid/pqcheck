@@ -18,6 +18,7 @@ import (
 	"github.com/afsharid/pqcheck/internal/machine"
 	"github.com/afsharid/pqcheck/internal/msgcheck"
 	"github.com/afsharid/pqcheck/internal/opensslcheck"
+	"github.com/afsharid/pqcheck/internal/wgcheck"
 )
 
 func TestFix(t *testing.T) {
@@ -52,6 +53,7 @@ func TestEveryFindingLinksAGuide(t *testing.T) {
 		fs = append(fs, opensslcheck.Audit(context.Background(), s)...)
 		fs = append(fs, agecheck.Audit(context.Background(), s)...)
 		fs = append(fs, gpgcheck.Audit(context.Background(), s)...)
+		fs = append(fs, wgcheck.Audit(context.Background(), s)...)
 		fs = append(fs, diskcheck.Audit(context.Background(), s)...)
 		fs = append(fs, msgcheck.Audit(context.Background(), s)...)
 		for _, f := range fs {
@@ -63,7 +65,7 @@ func TestEveryFindingLinksAGuide(t *testing.T) {
 			seen[strings.SplitN(f.ID, ".", 2)[0]+" "+m[1]] = true
 		}
 	}
-	for _, want := range []string{"browser browsers", "openssl openssl", "disk disk", "messaging messaging", "files age", "files gnupg"} {
+	for _, want := range []string{"browser browsers", "openssl openssl", "disk disk", "messaging messaging", "files age", "files gnupg", "vpn wireguard"} {
 		if !seen[want] {
 			t.Errorf("no finding linked %q; seen %v", want, seen)
 		}

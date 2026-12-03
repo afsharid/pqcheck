@@ -1645,6 +1645,67 @@ three (`1 ECDH (cv25519)`), an ed25519 + `ky768_cv25519` home on 2.5.22
 `protected`, and the keyboxd home on 2.5.22 `unknown`; no path and no
 process changed.
 
+### WireGuard (read and observed 2026-12-04)
+
+Sources, wireguard-tools master ba8556ce45c230906041a1a04450b7b638057917:
+
+- `src/man/wg.8`, `set`: the preshared key "adds an additional layer of
+  symmetric-key cryptography to be mixed into the already existing
+  public-key cryptography, for post-quantum resistance." `WG_HIDE_KEYS`:
+  "If set to never, then the pretty-printing show sub-command will show
+  private and preshared keys in the output. If set to always, something
+  invalid, or unset, then private and preshared keys will be printed as
+  "(hidden)"."
+- `src/show.c`: `masked_key` returns the key only when `WG_HIDE_KEYS` is
+  `never`, else `(hidden)`. `pretty_print` prints `interface: NAME`,
+  then `  public key:`, `  private key:`, `  listening port:`,
+  `  fwmark:`, and for each peer `peer: KEY`, then
+  `  preshared key:` only when `WGPEER_HAS_PRESHARED_KEY` is set, then
+  `  endpoint:`, `  allowed ips:`, `  latest handshake:`, `  transfer:`,
+  `  persistent keepalive:`. `show_main` with no argument lists every
+  interface; an interface it cannot read goes to standard error ("Unable
+  to access interface …") and the exit status is 0 if any other
+  interface was read.
+- `src/ipc-linux.h`, `ipc-uapi.h`, `ipc-windows.h`, `ipc-freebsd.h` and
+  `ipc-openbsd.h` set `WGPEER_HAS_PRESHARED_KEY` only when the key is not
+  all zero (`key_is_zero`).
+- `src/terminal.c`: colour only when `WG_COLOR_MODE` is `always`, or it
+  is unset and standard output is a terminal; otherwise escape codes are
+  filtered out.
+- <https://www.wireguard.com/protocol/>: "If an additional layer of
+  symmetric-key crypto is required (for, say, post-quantum resistance),
+  WireGuard also supports an optional pre-shared key that is mixed into
+  the public key cryptography." and "When pre-shared key mode is not in
+  use, the pre-shared key value used below is assumed to be an all-zero
+  string of 32 bytes."
+
+Observed in Docker (`debian:bookworm`, wireguard-tools v1.0.20210914,
+kernel interfaces, `--cap-add NET_ADMIN --network none`, linux/arm64),
+keys made in the container and never printed:
+
+| Case | `env -i LC_ALL=C WG_HIDE_KEYS=always wg show` |
+| --- | --- |
+| no interface | exit 0, no output |
+| wg0 (two peers, one with a PSK), wg1 (one peer with a PSK), wg2 (no peer) | exit 0; the layout above, `private key: (hidden)` and `preshared key: (hidden)`, no escape byte |
+| `WG_HIDE_KEYS` unset, or `foo` | every private and preshared key line `(hidden)` |
+| `WG_COLOR_MODE=always` | 20 lines with escape codes |
+| an all-zero PSK set on wg1's peer | no `preshared key` line for it |
+| as uid 65534 with no capability | exit 1, no output; "Operation not permitted" per interface on standard error |
+
+`vpn.wireguard` (`internal/wgcheck`) runs only the first `wg` on PATH,
+only as `wg show`, with `WG_HIDE_KEYS=always` in the runner's fixed
+environment. It keeps interface names (`[A-Za-z0-9_.=+-]{1,15}`, else
+`?`) and per-interface counts of `peer:` lines and of `preshared key:`
+lines; any escape byte, a key line other than `(hidden)`, or a line
+outside the layout above is `unknown`. Any peer without a PSK is
+`unprotected`; `protected` needs at least one peer and every peer with
+one. The linux/arm64 build in the container above, as `pqcheck audit
+--json`: wg0 + wg1 + wg2 `unprotected` (`wg0: 1 of 2 peers with a
+preshared key; …`), wg1 alone `protected`, no interface `unknown`, as
+uid 65534 `unknown`. None of the public keys, private keys or the PSK
+was in `audit.json` (`grep -F`; the same check found 6 lines in the
+`wg show` output).
+
 ### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
 
 The linux/arm64 build of commit 44b01fa, run as `env -i LC_ALL=C
@@ -1828,4 +1889,10 @@ Check each before relying on it.
 - `disk.luks` finds the root device under `/sys/class/block` rather than
   `/sys/dev/block/<major>:<minor>`; both are documented sysfs ABI, the
   first was observed in the container above.
-- WireGuard: post-quantum options (preshared key, Rosenpass, vendor tunnels).
+- WireGuard: `vpn.wireguard` was observed only with Linux kernel
+  interfaces and wireguard-tools v1.0.20210914. `wg show` with
+  wireguard-go (macOS, BSD), WireGuard for Windows' `wg.exe`, and a run
+  where some interfaces can be read and others cannot were not observed.
+  Whether a PSK was made and shared securely, Rosenpass, and vendor apps
+  (such as the WireGuard apps for macOS and Windows without `wg` on PATH,
+  or commercial VPN clients) are not judged.

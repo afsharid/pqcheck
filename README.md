@@ -3,7 +3,7 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH, browser, OpenSSL, age, GnuPG, disk and messaging audits, `fix`
+Status: early. The SSH, browser, OpenSSL, age, GnuPG, WireGuard, disk and messaging audits, `fix`
 for SSH, `verify ssh` and `verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
@@ -94,7 +94,7 @@ turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
 and Vivaldi are listed with their version and `unknown`. To see what a
 browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
 
-## `audit` for OpenSSL, files, disk and messaging
+## `audit` for OpenSSL, files, VPN, disk and messaging
 
 Each finding below without an automatic fix links its guide in
 [docs/guides](docs/guides).
@@ -122,6 +122,13 @@ Each finding below without an automatic fix links its guide in
   ElGamal, ECDH or X25519 encryption key is `unprotected`; `protected`
   needs every one to be an ML-KEM hybrid (GnuPG 2.5 Kyber). Keys kept by
   keyboxd are `unknown`. [Guide](docs/guides/gnupg.md).
+- `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
+  `WG_HIDE_KEYS=always`, so keys print as `(hidden)`. Only interface names
+  and, per interface, how many peers have a preshared key are kept; no key,
+  address or endpoint. Any peer without a preshared key is `unprotected`;
+  `protected` needs at least one peer and a preshared key on every peer.
+  No `wg`, no interface or no right to read it (`wg show` needs root) is
+  `unknown`. [Guide](docs/guides/wireguard.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
@@ -136,7 +143,7 @@ Each finding below without an automatic fix links its guide in
   PQ3 starts, is `unprotected`; everything else, Signal included, is
   `unknown`. [Guide](docs/guides/messaging.md).
 
-Each program runs by absolute path (`openssl`, `age` and `gpg`: each one found
+Each program runs by absolute path (`openssl`, `age`, `gpg` and `wg`: found
 on PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
 output cap. Browser findings link [docs/guides/browsers.md](docs/guides/browsers.md).
 

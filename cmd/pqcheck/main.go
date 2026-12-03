@@ -23,6 +23,7 @@ import (
 	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
 	"github.com/afsharid/pqcheck/internal/tlscheck"
+	"github.com/afsharid/pqcheck/internal/wgcheck"
 )
 
 const usage = `pqcheck — post-quantum protection check for personal computers
@@ -73,6 +74,12 @@ public keys of $GNUPGHOME or ~/.gnupg (gpg --no-autostart --lock-never
 when private-keys-v1.d has a file named after each keygrip; no secret key
 is read. Any own usable RSA, ElGamal, ECDH or X25519 encryption key is
 unprotected; protected needs every one to be ML-KEM hybrid.
+
+audit vpn: WireGuard, by running the first wg on PATH as exactly ` + "`wg show`" + `
+with WG_HIDE_KEYS=always, so keys print as (hidden). Only interface names
+and whether each peer has a preshared key are kept. protected needs at least
+one peer and a preshared key on every peer; any peer without one is
+unprotected. No wg, no interface, or no administrator rights is unknown.
 
 audit disk: whether the system volume is encrypted, and nothing about other
 volumes, the cipher or the key: macOS /usr/bin/fdesetup status, Windows
@@ -157,6 +164,7 @@ var (
 		fs = append(fs, opensslcheck.Audit(ctx, m)...)
 		fs = append(fs, agecheck.Audit(ctx, m)...)
 		fs = append(fs, gpgcheck.Audit(ctx, m)...)
+		fs = append(fs, wgcheck.Audit(ctx, m)...)
 		fs = append(fs, diskcheck.Audit(ctx, m)...)
 		return append(fs, msgcheck.Audit(ctx, m)...)
 	}
