@@ -74,15 +74,25 @@ func TestClassifyUnlistedFirst(t *testing.T) {
 	}
 }
 
+// releaseLines are the two forms of ssh's -v release line: OpenSSH 10.0
+// and later, and 8.9 to 9.9 (docs/FACTS.md).
+var releaseLines = map[string]string{
+	"debug1": "debug1: OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.9 29 Sep 2026\n",
+	"plain":  "OpenSSH_9.2p1 Debian-2+deb12u10, OpenSSL 3.0.22 25 Aug 2026\n",
+}
+
+// fakeRelease is the release line fakeSSH writes; tests may switch it.
+var fakeRelease = releaseLines["debug1"]
+
 // fakeSSH replaces the ssh runner for one test. For a -G run whose fn
-// returns no stderr, it writes what real `ssh -v` logs: the release line and
+// returns no stderr, it writes what real `ssh -v` logs: fakeRelease and
 // the -F file, when one is given and exists. fakeSSHRaw leaves stderr alone.
 func fakeSSH(t *testing.T, fn func(args ...string) (stdout, stderr string, err error)) {
 	t.Helper()
 	fakeSSHRaw(t, func(args ...string) (string, string, error) {
 		o, e, err := fn(args...)
 		if e == "" && err == nil && slices.Contains(args, "-G") {
-			e = "debug1: OpenSSH_fake, FakeSSL 1.0\n"
+			e = fakeRelease
 			if i := slices.Index(args, "-F"); i >= 0 && exists(args[i+1]) {
 				e += readPrefix + args[i+1] + "\n"
 			}

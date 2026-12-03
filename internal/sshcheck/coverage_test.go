@@ -49,7 +49,7 @@ func reportingSSH(t *testing.T, stdout string, files ...string) {
 		if args[0] == "-V" {
 			return "", "OpenSSH_fake\n", nil
 		}
-		e := "debug1: OpenSSH_fake, FakeSSL 1.0\n"
+		e := fakeRelease
 		for _, f := range files {
 			e += readPrefix + f + "\n"
 		}
@@ -188,10 +188,13 @@ func TestAuditNoConfigVersusUnreadableLog(t *testing.T) {
 		t.Fatalf("no config files: got %+v", f)
 	}
 	for name, stderr := range map[string]string{
-		"empty":         "",
-		"other format":  "ssh: reading /x\n",
-		"reading only":  readPrefix + "/x\n",
-		"release no v1": "OpenSSH_fake, FakeSSL 1.0\n",
+		"empty":          "",
+		"other format":   "ssh: reading /x\n",
+		"reading only":   readPrefix + "/x\n",
+		"other debug":    "debug1: Running on Linux\n" + readPrefix + "/x\n",
+		"debug2 release": "debug2: OpenSSH_fake\n" + readPrefix + "/x\n",
+		"indented":       " OpenSSH_fake\n",
+		"lower case":     "openssh_fake\n",
 	} {
 		fakeSSHRaw(t, func(args ...string) (string, string, error) { return mlkemG, stderr, nil })
 		f := auditOne(t, Options{Clients: []string{filepath.Join(t.TempDir(), "bin", "ssh")}})
@@ -276,9 +279,58 @@ func TestLocalPathWindowsRules(t *testing.T) {
 }
 
 func TestParseReadReport(t *testing.T) {
-	r := parseReadReport("debug1: OpenSSH_10.5p1, LibreSSL 3.3.6\r\n" + readPrefix + "/a\r\n" + readPrefix + "/b\n" + readPrefix + "/a\n")
-	if !r.understood || strings.Join(r.files, " ") != "/a /b" {
-		t.Fatalf("got %+v", r)
+	for name, rel := range releaseLines {
+		r := parseReadReport(strings.TrimSuffix(rel, "\n") + "\r\n" + readPrefix + "/a\r\n" + readPrefix + "/b\n" + readPrefix + "/a\n")
+		if !r.understood || strings.Join(r.files, " ") != "/a /b" {
+			t.Errorf("%s: got %+v", name, r)
+		}
+	}
+	// Windows' release starts with OpenSSH_for_Windows_ (version.h).
+	if r := parseReadReport("OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2\n"); !r.understood {
+		t.Errorf("Windows plain: %+v", r)
+	}
+	for _, bad := range []string{"", "ssh: x\n", readPrefix + "/a\n", "debug3: OpenSSH_x\n", "xOpenSSH_x\n"} {
+		if r := parseReadReport(bad); r.understood {
+			t.Errorf("%q understood", bad)
+		}
+	}
+}
+
+// Both release line forms give the real verdict at audit level; probe
+// names and a $HOME that is not the account's still give unknown.
+func TestAuditBothReleaseForms(t *testing.T) {
+	old := fakeRelease
+	t.Cleanup(func() { fakeRelease = old })
+	for name, rel := range releaseLines {
+		fakeRelease = rel
+		account := t.TempDir()
+		t.Setenv("HOME", t.TempDir())
+		fakeAccountHome(t, account)
+		client := []string{filepath.Join(t.TempDir(), "bin", "ssh")}
+
+		reportingSSH(t, mlkemG)
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Protected {
+			t.Errorf("%s mlkem: got %+v", name, f)
+		}
+		reportingSSH(t, "kexalgorithms sntrup761x25519-sha512,curve25519-sha256\n")
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Protected {
+			t.Errorf("%s sntrup: got %+v", name, f)
+		}
+		reportingSSH(t, "kexalgorithms curve25519-sha256,mlkem768x25519-sha256\n")
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Unprotected {
+			t.Errorf("%s classical: got %+v", name, f)
+		}
+		cfg := writeFile(t, filepath.Join(account, ".ssh", "config"), probeBody)
+		reportingSSH(t, mlkemG, cfg)
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Unknown || !strings.Contains(f.Detail, "probe name") {
+			t.Errorf("%s probe: got %+v", name, f)
+		}
+		harmless := writeFile(t, filepath.Join(account, ".ssh", "config"), "Host *\n    KexAlgorithms mlkem768x25519-sha256\n")
+		other := writeFile(t, filepath.Join(t.TempDir(), ".ssh", "config"), "Host *\n")
+		reportingSSH(t, mlkemG, other)
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Unknown || !strings.Contains(f.Detail, harmless) {
+			t.Errorf("%s HOME mismatch: got %+v", name, f)
+		}
 	}
 }
 

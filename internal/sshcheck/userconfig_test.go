@@ -7,6 +7,15 @@ import (
 )
 
 func TestUserConfig(t *testing.T) {
+	old := fakeRelease
+	t.Cleanup(func() { fakeRelease = old })
+	for name, rel := range releaseLines {
+		fakeRelease = rel
+		t.Run(name, testUserConfig)
+	}
+}
+
+func testUserConfig(t *testing.T) {
 	account := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	fakeAccountHome(t, account)
