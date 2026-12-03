@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,7 +39,7 @@ const (
 
 // algorithms is the table of OpenPGP public-key algorithm IDs pqcheck
 // judges, from common/openpgpdefs.h (docs/FACTS.md, "GnuPG"). Every other
-// ID is unknown.
+// ID is unknown, including 26 (X448), which openpgpdefs.h does not list.
 var algorithms = map[int]struct{ name, kind string }{
 	1:  {"RSA", classical},
 	2:  {"RSA (encrypt only)", classical},
@@ -100,7 +101,10 @@ const limits = "pqcheck lists public keys only and counts a key as your own when
 	"it does not see which key the people who write to you pick, and messages already encrypted to a classical key stay exposed."
 
 var (
-	versionRe = regexp.MustCompile(`^gpg \(GnuPG[^)]*\) ([0-9]+)\.([0-9]+)\.([0-9]+)`)
+	// versionRe takes only the first line GnuPG's own builds print. A
+	// renamed build ("gpg (GnuPG/MacGPG2) 2.2.41") or a suffix is not the
+	// release the listing was observed with, so its keys are not listed.
+	versionRe = regexp.MustCompile(`^gpg \(GnuPG\) ([0-9]+)\.([0-9]+)\.([0-9]+)$`)
 	gripRe    = regexp.MustCompile(`^[0-9A-F]{40}$`)
 	curveRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,40}$`)
 )
@@ -156,8 +160,8 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	if fi, err := os.Stat(local); err != nil || !fi.IsDir() {
 		return unknown("no GnuPG home at " + home)
 	}
-	if keyboxd(local) {
-		return unknown("the keys in " + home + " are kept by keyboxd (use-keyboxd in common.conf), which pqcheck does not start")
+	if why := keyboxd(local, home); why != "" {
+		return unknown(why)
 	}
 	if fi, err := os.Stat(filepath.Join(local, "pubring.kbx")); err != nil || !fi.Mode().IsRegular() {
 		return unknown("no regular file " + filepath.Join(home, "pubring.kbx"))
@@ -177,11 +181,15 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 		if !k.encrypts {
 			continue
 		}
-		switch {
-		case k.unusable:
+		if k.unusable {
 			nUnusable++
 			continue
-		case !own(local, k.grips):
+		}
+		mine, err := own(local, k.grips)
+		if err != nil {
+			return unknown(err.Error())
+		}
+		if !mine {
 			nNotOwn++
 			continue
 		}
@@ -227,46 +235,72 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	return []finding.Finding{f}
 }
 
-// homeDir is GNUPGHOME when it is absolute, else ~/.gnupg. A relative
-// GNUPGHOME is not followed: pqcheck does not know the directory gpg
-// would resolve it from.
+// homeDir is GNUPGHOME when it is absolute, else ~/.gnupg under an
+// absolute home (machine.HomeDir). A relative GNUPGHOME or home is not
+// followed: pqcheck does not know the directory gpg would resolve it from.
 func homeDir(s machine.System) (string, error) {
 	switch v := s.Getenv("GNUPGHOME"); {
 	case v == "":
-		return filepath.Join(s.Home, ".gnupg"), nil
+		h, err := machine.HomeDir(s)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(h, ".gnupg"), nil
 	case machine.IsAbs(s, v):
 		return v, nil
 	}
 	return "", errors.New("GNUPGHOME is not an absolute path")
 }
 
-// keyboxd reports whether common.conf in home turns on use-keyboxd.
-func keyboxd(home string) bool {
+// keyboxd returns why the keys in home may be kept by keyboxd, or "".
+// pubring.kbx is listed only when keyboxd is ruled out: common.conf is
+// missing or has no use-keyboxd line, and there is no keyboxd database
+// public-keys.d/pubring.db. Any other read or stat error is not taken as
+// "no keyboxd" (docs/FACTS.md, "GnuPG"). shown is home as the user wrote it.
+func keyboxd(home, shown string) string {
+	conf := filepath.Join(shown, "common.conf")
 	data, err := regfile.ReadFile(filepath.Join(home, "common.conf"), 1<<16)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) > 0 && f[0] == "use-keyboxd" {
-			return true
+	switch {
+	case err == nil:
+		for _, line := range strings.Split(string(data), "\n") {
+			if f := strings.Fields(line); len(f) > 0 && f[0] == "use-keyboxd" {
+				return "the keys in " + shown + " are kept by keyboxd (use-keyboxd in common.conf), which pqcheck does not start"
+			}
 		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return conf + " could not be read, so pqcheck cannot rule out keyboxd"
 	}
-	return false
+	db := filepath.Join("public-keys.d", "pubring.db")
+	switch _, err := os.Lstat(filepath.Join(home, db)); {
+	case err == nil:
+		return "a keyboxd database " + filepath.Join(shown, db) + " is in the GnuPG home, so the keys may be kept by keyboxd, which pqcheck does not start"
+	case !errors.Is(err, fs.ErrNotExist):
+		return filepath.Join(shown, db) + " could not be checked, so pqcheck cannot rule out keyboxd"
+	}
+	return ""
 }
 
 // own reports whether a file for every keygrip is in private-keys-v1.d.
-// Only the file's presence is checked; it is not opened.
-func own(home string, grips []string) bool {
+// The name is followed through symlinks and the file is not opened. A
+// missing file is "not own"; a name that is not a regular file, or one
+// that cannot be checked, is an error, since pqcheck then cannot tell.
+func own(home string, grips []string) (bool, error) {
 	if len(grips) == 0 {
-		return false
+		return false, nil
 	}
 	for _, g := range grips {
-		fi, err := os.Lstat(filepath.Join(home, "private-keys-v1.d", g+".key"))
-		if err != nil || !fi.Mode().IsRegular() {
-			return false
+		name := filepath.Join("private-keys-v1.d", g+".key")
+		fi, err := os.Stat(filepath.Join(home, name))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return false, nil
+		case err != nil:
+			return false, errors.New("a file in private-keys-v1.d could not be checked")
+		case !fi.Mode().IsRegular():
+			return false, errors.New("a name in private-keys-v1.d is not a regular file")
 		}
 	}
-	return true
+	return true, nil
 }
 
 // key is one pub or sub record with the grp record that follows it.

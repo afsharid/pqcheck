@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -138,6 +139,8 @@ func TestAudit(t *testing.T) {
 			[]string{A, B}, finding.Unknown, "0 own usable"},
 		{"unknown algorithm", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "99", "e", ""), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)},
 			[]string{A, B, C, D}, finding.Unknown, "1 algorithm 99"},
+		{"X448 (ID 26, not in openpgpdefs.h)", []string{pub("-", "27", "scESC", ""), grp(A), sub("-", "26", "e", ""), grp(B)},
+			[]string{A, B}, finding.Unknown, "1 algorithm 26"},
 		{"X25519 (RFC 9580)", []string{pub("-", "27", "scESC", ""), grp(A), sub("-", "25", "e", ""), grp(B)},
 			[]string{A, B}, finding.Unprotected, "1 X25519"},
 		{"odd curve text", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "18", "e", "a b/../c"), grp(B)},
@@ -192,10 +195,20 @@ func TestNotListed(t *testing.T) {
 		{"GnuPG 2.3", "gpg (GnuPG) 2.3.8\n", "linux", nil, nil, "GnuPG 2.3.8 was not observed"},
 		{"GnuPG 2.6", "gpg (GnuPG) 2.6.0\n", "linux", nil, nil, "GnuPG 2.6.0 was not observed"},
 		{"version not read", "something else\n", "linux", nil, nil, "the version of /usr/bin/gpg was not read"},
+		{"renamed build", "gpg (GnuPG/MacGPG2) 2.2.41\n", "linux", nil, nil, "the version of /usr/bin/gpg was not read"},
+		{"version suffix", "gpg (GnuPG) 2.4.7-beta3\n", "linux", nil, nil, "the version of /usr/bin/gpg was not read"},
 		{"Windows", "gpg (GnuPG) 2.4.7\n", "windows", nil, nil, `does not list GnuPG keys on Windows`},
 		{"keyboxd", v25, "linux", func(s machine.System) {
 			os.WriteFile(s.Path("/home/u/.gnupg/common.conf"), []byte("# x\n  use-keyboxd\n"), 0o600)
 		}, nil, "kept by keyboxd"},
+		{"common.conf unreadable", v25, "linux", func(s machine.System) {
+			os.Mkdir(s.Path("/home/u/.gnupg/common.conf"), 0o700)
+		}, nil, "/home/u/.gnupg/common.conf could not be read"},
+		{"keyboxd database", v25, "linux", func(s machine.System) {
+			os.WriteFile(s.Path("/home/u/.gnupg/common.conf"), []byte("# no use-keyboxd\n"), 0o600)
+			os.MkdirAll(s.Path("/home/u/.gnupg/public-keys.d"), 0o700)
+			os.WriteFile(s.Path("/home/u/.gnupg/public-keys.d/pubring.db"), nil, 0o600)
+		}, nil, "keyboxd database /home/u/.gnupg/public-keys.d/pubring.db"},
 		{"no pubring.kbx", v25, "linux", func(s machine.System) { os.Remove(s.Path("/home/u/.gnupg/pubring.kbx")) }, nil, "no regular file /home/u/.gnupg/pubring.kbx"},
 		{"pubring.kbx is a directory", v25, "linux", func(s machine.System) {
 			os.Remove(s.Path("/home/u/.gnupg/pubring.kbx"))
@@ -288,5 +301,82 @@ func TestRunAllowList(t *testing.T) {
 	}
 	if len(f.calls) != n {
 		t.Fatalf("ran %q", f.calls[n:])
+	}
+}
+
+func TestHomeNotAbsolute(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, home := range []string{"", "home/u", "."} {
+			f := &fake{version: v25, listing: pub("-", "8", "e", "ky768_cv25519") + "\n" + grp(grip('A'), grip('B')) + "\n"}
+			s := sys(t, goos, f, grip('A'), grip('B'))
+			s.Home = home
+			got := one(t, s)
+			want := "home directory"
+			if goos == "windows" {
+				want = "does not list GnuPG keys on Windows"
+			}
+			if got.Status != finding.Unknown || !strings.Contains(got.Detail, want) || len(f.calls) != 1 {
+				t.Errorf("%s %q: %+v %q", goos, home, got, f.calls)
+			}
+		}
+	}
+	// An absolute GNUPGHOME does not need the home directory.
+	f := &fake{version: v25, listing: pub("-", "8", "e", "ky768_cv25519") + "\n" + grp(grip('A'), grip('B')) + "\n"}
+	s := sys(t, "linux", f, grip('A'), grip('B'))
+	s.Home = ""
+	s.Getenv = func(k string) string {
+		return map[string]string{"PATH": "/usr/bin", "GNUPGHOME": "/home/u/.gnupg"}[k]
+	}
+	if got := one(t, s); got.Status != finding.Protected {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// own follows a symlink in private-keys-v1.d: a classical key whose file
+// is a link is still the user's own and keeps the finding unprotected.
+func TestOwnFollowsLinks(t *testing.T) {
+	A, B, C, D := grip('A'), grip('B'), grip('C'), grip('D')
+	listing := strings.Join([]string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)}, "\n") + "\n"
+	key := func(s machine.System, g string) string { return s.Path("/home/u/.gnupg/private-keys-v1.d", g+".key") }
+	cases := []struct {
+		name  string
+		link  bool
+		setup func(s machine.System)
+		want  finding.Status
+		text  string
+	}{
+		{"directory named like a key", false, func(s machine.System) { os.Mkdir(key(s, B), 0o700) }, finding.Unknown, "not a regular file"},
+		{"link to a key file", true, func(s machine.System) {
+			real := s.Path("/elsewhere/B.key")
+			os.MkdirAll(filepath.Dir(real), 0o700)
+			os.WriteFile(real, []byte("x"), 0o600)
+			if err := os.Symlink(real, key(s, B)); err != nil {
+				t.Fatal(err)
+			}
+		}, finding.Unprotected, "1 ECDH (cv25519)"},
+		{"link to a directory", true, func(s machine.System) {
+			if err := os.Symlink(s.Path("/home/u"), key(s, B)); err != nil {
+				t.Fatal(err)
+			}
+		}, finding.Unknown, "not a regular file"},
+		{"dangling link", true, func(s machine.System) {
+			if err := os.Symlink(s.Path("/nowhere"), key(s, B)); err != nil {
+				t.Fatal(err)
+			}
+		}, finding.Protected, "1 own usable encryption keys: 1 Kyber"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.link && runtime.GOOS == "windows" {
+				t.Skip("symlinks need a privilege Windows runners do not grant by default")
+			}
+			f := &fake{version: v25, listing: listing}
+			s := sys(t, "linux", f, A, C, D)
+			c.setup(s)
+			got := one(t, s)
+			if got.Status != c.want || !strings.Contains(got.Evidence+got.Detail, c.text) {
+				t.Fatalf("%+v", got)
+			}
+		})
 	}
 }
