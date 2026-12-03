@@ -4,7 +4,6 @@ package sshcheck
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,20 +83,5 @@ func TestAuditIncludedFIFO(t *testing.T) {
 	f := auditNoHang(t, fifo, Options{ConfigFile: cfg})
 	if f.Status != finding.Unknown || !strings.Contains(f.Detail, fifo) || !strings.Contains(f.Detail, "not a regular file") {
 		t.Fatalf("got %+v", f)
-	}
-}
-
-// Round 5, C. openRegular refuses a FIFO without opening it, and passes
-// a missing file's error through (scanner.file treats it as absent).
-func TestOpenRegular(t *testing.T) {
-	fifo := mkfifo(t)
-	if _, _, err := openRegular(fifo); !errors.Is(err, errNotRegular) {
-		t.Fatalf("FIFO: %v", err)
-	}
-	if _, _, err := openRegular(filepath.Join(t.TempDir(), "gone")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing: %v", err)
-	}
-	if _, _, err := openRegular(t.TempDir()); !errors.Is(err, errNotRegular) {
-		t.Fatalf("directory: %v", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/afsharid/pqcheck/internal/regfile"
 	"github.com/afsharid/pqcheck/internal/winreg"
 )
 
@@ -158,10 +159,15 @@ func snapUpstream(v string) string {
 	return v
 }
 
+// maxVersionFile bounds the files read for a version: an Info.plist, a
+// snap.yaml. Files are opened only if they are regular files, so a FIFO
+// put in their place does not block the audit.
+const maxVersionFile = 4 << 20
+
 // plistString reads one top-level string key from an Info.plist. XML
 // plists are parsed here; binary ones go through plutil, which only prints.
 func (s System) plistString(ctx context.Context, file, key string) (string, error) {
-	data, err := os.ReadFile(file)
+	data, err := regfile.ReadFile(file, maxVersionFile)
 	if err != nil {
 		return "", err
 	}
@@ -209,7 +215,7 @@ func xmlPlistString(data []byte, key string) (string, error) {
 // iniValue reads key from [section] of an INI file such as Firefox's
 // application.ini.
 func iniValue(file, section, key string) (string, error) {
-	f, err := os.Open(file)
+	f, _, err := regfile.Open(file)
 	if err != nil {
 		return "", err
 	}
@@ -231,7 +237,7 @@ func iniValue(file, section, key string) (string, error) {
 
 // snapVersion reads the version: line of a snap's meta/snap.yaml.
 func snapVersion(file string) (string, error) {
-	data, err := os.ReadFile(file)
+	data, err := regfile.ReadFile(file, maxVersionFile)
 	if err != nil {
 		return "", err
 	}
