@@ -2,7 +2,10 @@ package browsercheck
 
 import (
 	"context"
+	"fmt"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/machine"
 )
 
 // Where each system keeps browser versions. docs/FACTS.md, "Reading
@@ -143,8 +146,13 @@ func (s System) linux(ctx context.Context) []install {
 	return out
 }
 
-func (s System) windows(ctx context.Context) []install {
+// windows returns the installs found and, for each variable in winDirs
+// that is not a local absolute path (machine.IsAbs), a note saying it was
+// not looked in.
+func (s System) windows(ctx context.Context) ([]install, []string) {
 	var out []install
+	var skipped []string
+	noted := map[string]bool{}
 	if s.RegRead != nil {
 		for _, r := range winReg {
 			v, err := s.RegRead(r.key, r.value)
@@ -162,6 +170,17 @@ func (s System) windows(ctx context.Context) []install {
 		if base == "" {
 			continue
 		}
+		if !machine.IsAbs(machine.System(s), base) {
+			if !noted[d.env] {
+				noted[d.env] = true
+				why := "is not an absolute path"
+				if machine.IsNetwork(machine.System(s), base) {
+					why = "is a network path, which audit does not open"
+				}
+				skipped = append(skipped, fmt.Sprintf("%s (%s) %s, so browsers under it were not looked for", d.env, base, why))
+			}
+			continue
+		}
 		dir := s.path(append([]string{base}, strings.Split(d.dir, `\`)...)...)
 		exe := joinPath(dir, d.exe)
 		if !s.exists(exe) {
@@ -176,5 +195,5 @@ func (s System) windows(ctx context.Context) []install {
 		v := versionDir(dir)
 		out = append(out, install{key: d.key, version: v, client: exe, from: "version-named directory in " + dir})
 	}
-	return out
+	return out, skipped
 }

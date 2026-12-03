@@ -226,6 +226,37 @@ func TestWindows(t *testing.T) {
 	}
 }
 
+// A network or relative install root is not looked in and is named in
+// every finding, even where a browser would be found under the test root.
+func TestWindowsNetworkRoot(t *testing.T) {
+	root := t.TempDir()
+	e := map[string]string{"ProgramFiles": "/pf", "ProgramFiles(x86)": `\\server\share`, "LOCALAPPDATA": "//server/local"}
+	s := System{GOOS: "windows", Root: root, Home: "/home", Getenv: env(e), Run: (&recorder{}).run}
+	write(t, s.path("/pf/Mozilla Firefox/firefox.exe"), "")
+	write(t, s.path("/pf/Mozilla Firefox/application.ini"), "[App]\r\nVersion=134.0.2\r\n")
+	write(t, s.path("/server/local/BraveSoftware/Brave-Browser/Application/brave.exe"), "")
+	write(t, s.path("/server/share/Microsoft/Edge/Application/msedge.exe"), "")
+	fs := Audit(context.Background(), s)
+	got := byID(fs)
+	if len(fs) != 1 || len(got["browser.firefox"]) != 1 {
+		t.Fatalf("%+v", fs)
+	}
+	for _, want := range []string{
+		`ProgramFiles(x86) (\\server\share) is a network path, which audit does not open`,
+		"LOCALAPPDATA (//server/local) is a network path",
+	} {
+		if !strings.Contains(fs[0].Detail, want) || strings.Count(fs[0].Detail, want) != 1 {
+			t.Errorf("detail %q lacks %q", fs[0].Detail, want)
+		}
+	}
+	e = map[string]string{"LOCALAPPDATA": "local"}
+	s = System{GOOS: "windows", Root: root, Home: "/home", Getenv: env(e), Run: (&recorder{}).run}
+	write(t, s.path("local/BraveSoftware/Brave-Browser/Application/brave.exe"), "")
+	if fs := Audit(context.Background(), s); len(fs) != 1 || fs[0].ID != "browser.none" || !strings.Contains(fs[0].Detail, "LOCALAPPDATA (local) is not an absolute path") {
+		t.Fatalf("relative: %+v", fs)
+	}
+}
+
 func TestNothingFound(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux", "windows", "freebsd"} {
 		s := System{GOOS: goos, Root: t.TempDir(), Home: "/h", Getenv: env(map[string]string{"SystemRoot": `C:\Windows`}), Run: (&recorder{}).run}

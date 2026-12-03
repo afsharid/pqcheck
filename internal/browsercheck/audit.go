@@ -20,13 +20,14 @@ const guideName = "browsers"
 // browser. With no browser found it returns one unknown finding.
 func Audit(ctx context.Context, s System) []finding.Finding {
 	var found []install
+	var skipped []string
 	switch s.GOOS {
 	case "darwin":
 		found = s.darwin(ctx)
 	case "linux":
 		found = s.linux(ctx)
 	case "windows":
-		found = s.windows(ctx)
+		found, skipped = s.windows(ctx)
 	}
 	var out []finding.Finding
 	for _, in := range merge(found) {
@@ -44,6 +45,9 @@ func Audit(ctx context.Context, s System) []finding.Finding {
 		})
 	}
 	for i := range out {
+		for _, n := range skipped {
+			out[i].Detail = strings.TrimSpace(out[i].Detail + " " + n + ".")
+		}
 		if out[i].Fix == "" {
 			out[i].Fix = guide.Fix("open "+ObserveURL+" in the browser to see the key exchange it negotiates", guideName)
 		}
