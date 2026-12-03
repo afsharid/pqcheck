@@ -26,9 +26,16 @@ as skipped, when the home directory is empty or relative. Sources: [FACTS](../FA
 
 ## Check by hand
 
+On macOS (iMessage PQ3 needs macOS 14.4 or later):
+
 ```sh
-sw_vers -productVersion        # macOS: 14.4 or later for PQ3
-dpkg-query -W signal-desktop   # Debian and Ubuntu
+sw_vers -productVersion
+```
+
+On Debian and Ubuntu:
+
+```sh
+dpkg-query -W signal-desktop
 ```
 
 ## What to do

@@ -20,8 +20,10 @@ X25519MLKEM768 and X25519 (see [FACTS](../FACTS.md), "OpenSSL").
 
 ## Check by hand
 
+On Windows, use `where openssl` in place of `which -a openssl`.
+
 ```sh
-which -a openssl          # Windows: where openssl
+which -a openssl
 openssl version
 openssl list -kem-algorithms
 ```

@@ -43,8 +43,10 @@ Linux:
 
 ```sh
 awk '$5 == "/"' /proc/self/mountinfo
-cat /sys/class/block/dm-*/dm/uuid    # CRYPT-LUKS1-… or CRYPT-LUKS2-…
+cat /sys/class/block/dm-*/dm/uuid
 ```
+
+A LUKS mapping's UUID starts with `CRYPT-LUKS1-` or `CRYPT-LUKS2-`.
 
 ## What to do
 

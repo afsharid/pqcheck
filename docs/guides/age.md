@@ -32,12 +32,14 @@ Sources: [FACTS](../FACTS.md), "age".
 
 ## Check by hand
 
-Count the identities of each kind without printing them:
+Count the identities of each kind without printing them. Set `f` to the
+file you use (below, the SOPS default on Linux); the first `grep` counts
+hybrid identities, the second X25519-only ones:
 
 ```sh
-f=~/.config/sops/age/keys.txt    # or the file you use
-grep -c '^AGE-SECRET-KEY-PQ-1' "$f"   # hybrid
-grep -c '^AGE-SECRET-KEY-1' "$f"      # X25519 only
+f=~/.config/sops/age/keys.txt
+grep -c '^AGE-SECRET-KEY-PQ-1' "$f"
+grep -c '^AGE-SECRET-KEY-1' "$f"
 age --version
 ```
 
@@ -52,14 +54,28 @@ age --version
    file first; the copy holds your secret keys too, so delete it after
    step 4. Append with `>>`: a single `>` replaces the file.
 
+   Set `f` to your identity file: `~/.config/sops/age/keys.txt` is the
+   SOPS default on Linux, and
+   `"$HOME/Library/Application Support/sops/age/keys.txt"` on macOS. The
+   commands after it run only while each one succeeds: they stop when
+   `$f` is not a file, copy it to `$f.backup`, make the new identity in
+   `new-keys.txt`, end the file's last line if it has no newline, append
+   the new identity, and only then delete `new-keys.txt`.
+
    ```sh
-   f=~/.config/sops/age/keys.txt   # or your identity file; SOPS on macOS: "$HOME/Library/Application Support/sops/age/keys.txt"
-   cp -p "$f" "$f.backup"
-   age-keygen -pq -o new-keys.txt
-   [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"   # end the last line if it has no newline
-   cat new-keys.txt >> "$f"
-   rm new-keys.txt
+   f=~/.config/sops/age/keys.txt
+   [ -f "$f" ] &&
+     cp -p "$f" "$f.backup" &&
+     age-keygen -pq -o new-keys.txt &&
+     { [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"; } &&
+     cat new-keys.txt >> "$f" &&
+     rm new-keys.txt
    ```
+
+   If it stops early, the commands after the failed one did not run:
+   compare `$f` with `$f.backup`, and if `new-keys.txt` exists it is your
+   only copy of the new identity, so append it by hand rather than run
+   `age-keygen` again (it does not overwrite `new-keys.txt`).
 
    Until step 4 the file holds both kinds, so pqcheck reports it
    `unprotected`.
