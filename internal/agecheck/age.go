@@ -1,0 +1,294 @@
+// Package agecheck reports whether the age identities kept where SOPS and
+// passage read them by default are post-quantum hybrid ones. It reads only
+// the start of each line; no key material leaves this package.
+package agecheck
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/guide"
+	"github.com/afsharid/pqcheck/internal/machine"
+	"github.com/afsharid/pqcheck/internal/regfile"
+)
+
+// ID and Title of the finding this package returns.
+const (
+	ID    = "files.age"
+	Title = "age identity key type"
+)
+
+const guideName = "age"
+
+// Identity kinds, by the prefix age itself tests (cmd/age/parse.go
+// parseIdentity; C2SP age.md; docs/FACTS.md, "age").
+const (
+	hybrid = "post-quantum hybrid (ML-KEM-768 + X25519)"
+	x25519 = "X25519"
+	plugin = "plugin"
+)
+
+// prefixes maps the start of an identity line to its kind. age compares
+// them case-sensitively, so a lowercase line is not one of them.
+var prefixes = []struct{ prefix, kind string }{
+	{"AGE-SECRET-KEY-PQ-1", hybrid},
+	{"AGE-SECRET-KEY-1", x25519},
+	{"AGE-PLUGIN-", plugin},
+}
+
+// Headers of a file age treats as an encrypted identity file
+// (cmd/age/parse.go parseIdentitiesFile), and of a PEM file it treats as
+// an SSH key.
+const (
+	encryptedPrefix = "age-encryption"
+	armorHeader     = "-----BEGIN AGE ENCRYPTED FILE-----"
+	pemPrefix       = "-----BEGIN"
+)
+
+// maxFile bounds an identity file read; a larger one is not judged.
+const maxFile = 1 << 20
+
+// maxClients bounds how many age executables are asked for a version.
+const maxClients = 4
+
+// location is one identity file a tool reads by default. path returns
+// the file on s, or a reason it has none.
+type location struct {
+	tool string
+	path func(s machine.System) (string, error)
+}
+
+// locations is the table of default identity files, each with its primary
+// source in docs/FACTS.md, "age". age itself has no default identity file.
+var locations = []location{
+	// SOPS, age/keysource.go: SOPS_AGE_KEY_FILE.
+	{"SOPS (SOPS_AGE_KEY_FILE)", func(s machine.System) (string, error) {
+		return envFile(s, "SOPS_AGE_KEY_FILE", "")
+	}},
+	// SOPS, age/keysource.go: getUserConfigDir() + "sops/age/keys.txt".
+	{"SOPS (default keys.txt)", func(s machine.System) (string, error) {
+		dir, err := userConfigDir(s)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(dir, "sops", "age", "keys.txt"), nil
+	}},
+	// passage, src/password-store.sh:
+	// IDENTITIES_FILE="${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}".
+	{"passage", func(s machine.System) (string, error) {
+		return envFile(s, "PASSAGE_IDENTITIES_FILE", filepath.Join(s.Home, ".passage", "identities"))
+	}},
+}
+
+// envFile returns the absolute file named by env, else def. A relative
+// value is refused, since pqcheck does not know the tool's directory.
+func envFile(s machine.System, env, def string) (string, error) {
+	v := s.Getenv(env)
+	switch {
+	case v == "" && def == "":
+		return "", fmt.Errorf("%s is not set", env)
+	case v == "":
+		return def, nil
+	case !machine.IsAbs(s, v):
+		return "", fmt.Errorf("%s is not an absolute path", env)
+	}
+	return v, nil
+}
+
+// userConfigDir follows SOPS's getUserConfigDir: XDG_CONFIG_HOME on macOS
+// when set, else Go's os.UserConfigDir rules for s.GOOS.
+func userConfigDir(s machine.System) (string, error) {
+	env, def := "XDG_CONFIG_HOME", filepath.Join(s.Home, ".config")
+	switch s.GOOS {
+	case "windows":
+		env, def = "APPDATA", ""
+	case "darwin":
+		def = filepath.Join(s.Home, "Library", "Application Support")
+	}
+	return envFile(s, env, def)
+}
+
+// limits is said in every finding's Detail.
+const limits = "pqcheck reads only the start of each line of the identity files SOPS and passage use by default; " +
+	"identities kept elsewhere, inside a plugin or hardware token, or in SOPS_AGE_KEY are not seen, " +
+	"and files already encrypted to an X25519 recipient stay exposed until they are re-encrypted."
+
+var errRefused = errors.New("agecheck: command not on the read-only list")
+
+// run allows exactly `<age> --version`, which prints the version and
+// returns before reading any file (cmd/age/age.go). bin comes from
+// machine.Executables; the runner itself refuses a relative name.
+func run(ctx context.Context, s machine.System, bin string, args ...string) ([]byte, error) {
+	if len(args) != 1 || args[0] != "--version" {
+		return nil, errRefused
+	}
+	base := strings.ToLower(bin[strings.LastIndexAny(bin, `/\`)+1:])
+	if base != "age" && base != "age.exe" {
+		return nil, errRefused
+	}
+	return s.Run(ctx, bin, args...)
+}
+
+// counts holds what one identity file held.
+type counts struct {
+	by    map[string]int
+	other int
+}
+
+func (c counts) total() int {
+	n := c.other
+	for _, v := range c.by {
+		n += v
+	}
+	return n
+}
+
+func (c counts) String() string {
+	var parts []string
+	for _, p := range prefixes {
+		if n := c.by[p.kind]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, p.kind))
+		}
+	}
+	if c.other > 0 {
+		parts = append(parts, fmt.Sprintf("%d of another type", c.other))
+	}
+	return fmt.Sprintf("%d identities: %s", c.total(), strings.Join(parts, ", "))
+}
+
+// classify counts the identity lines of data by prefix. It skips blank
+// lines and lines starting with "#", as age does. Nothing of a line other
+// than which prefix it starts with is kept.
+func classify(data []byte) counts {
+	c := counts{by: map[string]int{}}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		kind := ""
+		for _, p := range prefixes {
+			if strings.HasPrefix(line, p.prefix) {
+				kind = p.kind
+				break
+			}
+		}
+		if kind == "" {
+			c.other++
+			continue
+		}
+		c.by[kind]++
+	}
+	return c
+}
+
+// Audit returns one finding.
+func Audit(ctx context.Context, s machine.System) []finding.Finding {
+	f := finding.Finding{ID: ID, Title: Title, Status: finding.Unknown}
+	var notes []string
+	bins := machine.Executables(s, "age", maxClients)
+	for i, b := range bins {
+		v := "version not read"
+		if out, err := run(ctx, s, b, "--version"); err == nil {
+			v = firstLine(out)
+		}
+		if i == 0 {
+			f.Client, f.Version = b, v
+		} else {
+			notes = append(notes, fmt.Sprintf("also on PATH: %s (%s)", b, v))
+		}
+	}
+	if len(bins) == 0 {
+		notes = append(notes, "no age executable on PATH")
+	}
+
+	var seen []string   // evidence per file read
+	var blocks []string // why a file was not judged
+	total := counts{by: map[string]int{}}
+	done := map[string]bool{}
+	for _, l := range locations {
+		p, err := l.path(s)
+		if err != nil {
+			notes = append(notes, l.tool+": "+err.Error())
+			continue
+		}
+		if done[p] {
+			continue
+		}
+		done[p] = true
+		data, err := regfile.ReadFile(s.Path(p), maxFile)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			notes = append(notes, l.tool+": no "+p)
+			continue
+		case err != nil:
+			blocks = append(blocks, fmt.Sprintf("%s: %s could not be read (%s)", l.tool, p, reason(err)))
+			continue
+		}
+		head := bytes.TrimSpace(data[:min(len(data), 1024+len(armorHeader))])
+		switch {
+		case bytes.HasPrefix(data, []byte(encryptedPrefix)) || bytes.HasPrefix(head, []byte(armorHeader)):
+			blocks = append(blocks, fmt.Sprintf("%s: %s is an encrypted identity file, which pqcheck does not open", l.tool, p))
+			continue
+		case bytes.HasPrefix(head, []byte(pemPrefix)):
+			blocks = append(blocks, fmt.Sprintf("%s: %s is a PEM file (an SSH key), not judged", l.tool, p))
+			continue
+		}
+		c := classify(data)
+		if c.total() == 0 {
+			notes = append(notes, l.tool+": "+p+" holds no identity")
+			continue
+		}
+		seen = append(seen, fmt.Sprintf("%s: %s", p, c))
+		for k, v := range c.by {
+			total.by[k] += v
+		}
+		total.other += c.other
+	}
+
+	parts := append(blocks, notes...)
+	switch {
+	case total.by[x25519] > 0:
+		f.Status = finding.Unprotected
+		f.Evidence = strings.Join(seen, "; ")
+		f.Fix = guide.Fix("make a hybrid identity with `age-keygen` from age 1.3 or later, then re-encrypt your files to its recipient", guideName)
+	case total.by[hybrid] > 0 && total.by[plugin] == 0 && total.other == 0 && len(blocks) == 0:
+		f.Status = finding.Protected
+		f.Evidence = strings.Join(seen, "; ")
+	default:
+		if len(seen) > 0 {
+			parts = append(parts, "read: "+strings.Join(seen, "; "))
+		}
+		f.Fix = guide.Fix("check where your age identities are kept", guideName)
+	}
+	f.Detail = strings.Join(parts, "; ") + ". " + limits
+	return []finding.Finding{f}
+}
+
+// reason gives an error's cause without its text, which for an
+// os.PathError names only the path pqcheck already printed.
+func reason(err error) string {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	if errors.Is(err, regfile.ErrNotRegular) {
+		return "not a regular file"
+	}
+	return "too large or unreadable"
+}
+
+func firstLine(b []byte) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	line = strings.TrimSpace(line)
+	if len(line) > 80 {
+		line = line[:80]
+	}
+	return line
+}

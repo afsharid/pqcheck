@@ -3,7 +3,7 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH, browser, OpenSSL, disk and messaging audits, `fix`
+Status: early. The SSH, browser, OpenSSL, age, disk and messaging audits, `fix`
 for SSH, `verify ssh` and `verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
@@ -94,7 +94,7 @@ turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
 and Vivaldi are listed with their version and `unknown`. To see what a
 browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
 
-## `audit` for OpenSSL, disk and messaging
+## `audit` for OpenSSL, files, disk and messaging
 
 Each finding below without an automatic fix links its guide in
 [docs/guides](docs/guides).
@@ -105,6 +105,15 @@ Each finding below without an automatic fix links its guide in
   `unknown` when it could not be read (LibreSSL, macOS's `/usr/bin/openssl`,
   has no such list). It shows what the binary can do, not what a connection
   uses. [Guide](docs/guides/openssl.md).
+- `files.age`: the age identities in the files SOPS and passage read by
+  default (`SOPS_AGE_KEY_FILE`, `sops/age/keys.txt` in the user
+  configuration directory, `~/.passage/identities` or
+  `PASSAGE_IDENTITIES_FILE`), counted by line prefix without keeping any
+  key text. Any X25519 identity (`AGE-SECRET-KEY-1`) is `unprotected`;
+  `protected` needs every identity to be hybrid (`AGE-SECRET-KEY-PQ-1`)
+  and every file readable; plugin identities and encrypted identity files
+  are `unknown`. `age` itself runs only with `--version`.
+  [Guide](docs/guides/age.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
@@ -119,8 +128,8 @@ Each finding below without an automatic fix links its guide in
   PQ3 starts, is `unprotected`; everything else, Signal included, is
   `unknown`. [Guide](docs/guides/messaging.md).
 
-Each program runs by absolute path (`openssl`: each one found on PATH; the
-others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
+Each program runs by absolute path (`openssl` and `age`: each one found on
+PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
 output cap. Browser findings link [docs/guides/browsers.md](docs/guides/browsers.md).
 
 ## `verify tls`

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afsharid/pqcheck/internal/agecheck"
 	"github.com/afsharid/pqcheck/internal/browsercheck"
 	"github.com/afsharid/pqcheck/internal/diskcheck"
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -59,6 +60,12 @@ https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
 audit openssl: runs each openssl on PATH with version, list -kem-algorithms
 and list -signature-algorithms. protected when it lists ML-KEM; that shows
 what the binary can do, not what a connection uses.
+
+audit files: age identities in the files SOPS and passage read by default
+(SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),
+by line prefix only; no key text is kept. Any X25519 identity is
+unprotected; protected needs every identity to be AGE-SECRET-KEY-PQ-1. age
+itself is run only with --version.
 
 audit disk: whether the system volume is encrypted, and nothing about other
 volumes, the cipher or the key: macOS /usr/bin/fdesetup status, Windows
@@ -141,6 +148,7 @@ var (
 		fs = append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
 		m := machine.Real()
 		fs = append(fs, opensslcheck.Audit(ctx, m)...)
+		fs = append(fs, agecheck.Audit(ctx, m)...)
 		fs = append(fs, diskcheck.Audit(ctx, m)...)
 		return append(fs, msgcheck.Audit(ctx, m)...)
 	}

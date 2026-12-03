@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/afsharid/pqcheck/internal/agecheck"
 	"github.com/afsharid/pqcheck/internal/browsercheck"
 	"github.com/afsharid/pqcheck/internal/diskcheck"
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -48,6 +49,7 @@ func TestEveryFindingLinksAGuide(t *testing.T) {
 		var fs []finding.Finding
 		fs = append(fs, browsercheck.Audit(context.Background(), browsercheck.System(s))...)
 		fs = append(fs, opensslcheck.Audit(context.Background(), s)...)
+		fs = append(fs, agecheck.Audit(context.Background(), s)...)
 		fs = append(fs, diskcheck.Audit(context.Background(), s)...)
 		fs = append(fs, msgcheck.Audit(context.Background(), s)...)
 		for _, f := range fs {
@@ -59,7 +61,7 @@ func TestEveryFindingLinksAGuide(t *testing.T) {
 			seen[strings.SplitN(f.ID, ".", 2)[0]+" "+m[1]] = true
 		}
 	}
-	for _, want := range []string{"browser browsers", "openssl openssl", "disk disk", "messaging messaging"} {
+	for _, want := range []string{"browser browsers", "openssl openssl", "disk disk", "messaging messaging", "files age"} {
 		if !seen[want] {
 			t.Errorf("no finding linked %q; seen %v", want, seen)
 		}

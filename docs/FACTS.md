@@ -1493,6 +1493,79 @@ browser audit uses: XML is parsed in-process, a binary plist goes to
 package runs only that plutil form and `/usr/bin/dpkg-query` with the
 fixed arguments above; its allow-list refuses everything else.
 
+### age (read and observed 2026-12-03)
+
+Sources:
+
+- age v1.3.0 release notes (published 2025-12-27,
+  https://github.com/FiloSottile/age/releases/tag/v1.3.0): "age now has
+  native post-quantum recipients based on HPKE with a hybrid ML-KEM-768
+  KEM. The recipients start with `age1pq1...`, and the identities start
+  with `AGE-SECRET-KEY-PQ-1...`." and "To generate a post-quantum keypair:
+  `$ age-keygen -pq`".
+- age v1.4.0 release notes (published 2026-12-01,
+  https://github.com/FiloSottile/age/releases/tag/v1.4.0): "`age-keygen`
+  now defaults to post-quantum keys." and "you need to re-encrypt files
+  that were encrypted with legacy non-PQ keys."
+- C2SP `age.md` (C2SP/C2SP, 3a891f095edb6ea2d50330fd5b1b62b428011863),
+  "The MLKEM768-X25519 (i.e. X-Wing) hybrid post-quantum recipient type":
+  the identity is "encoded as Bech32 with HRP `AGE-SECRET-KEY-PQ-`".
+- FiloSottile/age main, 27282b6f4feedd127d810e21e119d1ca61fcbadb,
+  `cmd/age/parse.go`: `parseIdentity` tests `strings.HasPrefix(s,
+  "AGE-PLUGIN-")`, `"AGE-SECRET-KEY-1"` and `"AGE-SECRET-KEY-PQ-1"`
+  (case-sensitive); `parseIdentities` reads lines with `bufio.Scanner` and
+  skips `strings.HasPrefix(line, "#") || line == ""`;
+  `parseIdentitiesFile` peeks 1024 bytes plus the armor header and treats
+  the file as encrypted when `bytes.HasPrefix(p, "age-encryption")` or the
+  trimmed bytes start with the armor header, and as an SSH key when they
+  start with `-----BEGIN`. `cmd/age/age.go`: after `flag.Parse()`,
+  `if versionFlag { … fmt.Println(Version); return }`, before any input,
+  output or identity is opened.
+- getsops/sops main, e122fc94e6ff8ba1c121d4beaacfaf8f941adea3,
+  `age/keysource.go`: reads the file named by `SOPS_AGE_KEY_FILE` and also
+  `getUserConfigDir()` joined with `sops/age/keys.txt`; on darwin
+  `getUserConfigDir` returns `XDG_CONFIG_HOME` when set and not empty, else
+  `os.UserConfigDir()` (Go: `$XDG_CONFIG_HOME` or `~/.config` on Unix,
+  `~/Library/Application Support` on macOS, `%AppData%` on Windows). It
+  also reads `SOPS_AGE_KEY` and the output of `SOPS_AGE_KEY_CMD`, which
+  pqcheck does not. `parseRecipient` accepts `age1pq1` recipients.
+  `cmd/sops/main.go`: `updatekeys` "update the keys of SOPS files using
+  the config file"; `rotate` (flag `in-place, i`) "generate a new data
+  encryption key and reencrypt all values with the new key".
+- FiloSottile/passage main, 4e4c5ae14be91833791d45608f50868175c1490f,
+  `src/password-store.sh`:
+  `IDENTITIES_FILE="${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}"`;
+  recipients come from the nearest `.age-recipients`; usage
+  "`$PROGRAM reencrypt [--path=subfolder,-p subfolder]` Selectively
+  reencrypt existing passwords."
+- `age-keygen --help`, v1.4.0 (container below): usage
+  `age-keygen [-pq=false] [-o OUTPUT]`; "-pq=false  Generate a classic
+  X25519 key pair, instead of a post-quantum hybrid ML-KEM-768 + X25519
+  one."; "If OUTPUT already exists, it is not overwritten."
+
+Observed in Docker (`debian:trixie`, `--network none`, linux/arm64) with
+Debian's `age` 1.2.1-1+b5 and the release archive
+`age-v1.4.0-linux-arm64.tar.gz` (binary sha256
+`e4421cf4609c8a83ed592883e4db33e52749652dd112278acadd86af89cbebec`),
+each run as `env -i LC_ALL=C HOME=/tmp/h <age> --version </dev/null`
+between two listings of every path on the root file system (path, mtime,
+size, mode) and two process listings: 1.2.1 printed `1.2.1`, 1.4.0
+printed `v1.4.0`, both exit 0; 6913 entries before and after, no entry
+changed, no process left. In the same container, `age-keygen` from v1.4.0
+wrote `# created: …`, `# public key: age1pq1…` and a line starting
+`AGE-SECRET-KEY-PQ-1`; with `-pq=false` the lines start `age1` and
+`AGE-SECRET-KEY-1`. Only the prefixes were printed.
+
+`files.age` (`internal/agecheck`) runs only `<age> --version` for up to
+four `age` executables on the absolute PATH entries; the version is shown
+and never judged. It reads, through `regfile` with a 1 MiB cap, the SOPS
+and passage files above (an environment value is used only when it is an
+absolute path) and counts lines by those prefixes after the same skips as
+age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
+`protected` needs at least one `AGE-SECRET-KEY-PQ-1` line and no other
+kind, no plugin identity and no file it could not judge (unreadable,
+encrypted or PEM). Everything else is `unknown`.
+
 ### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
 
 The linux/arm64 build of commit 44b01fa, run as `env -i LC_ALL=C
@@ -1627,7 +1700,12 @@ Check each before relying on it.
 - RHEL point releases other than 9.8 and 10.0/10.1, and exact RHEL RPM
   releases: RHEL repositories need a subscription; CentOS Stream specs are
   used as proxies above.
-- age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
+- age: which kind of key a plugin identity (`AGE-PLUGIN-…`) holds; the
+  v1.3.0 notes say hybrid identities can be converted for
+  `age-plugin-pq`, so a plugin line may be post-quantum or not, and
+  pqcheck reports it `unknown`. rage's file handling and identities kept
+  in `SOPS_AGE_KEY`, `SOPS_AGE_KEY_CMD` or other places were not read.
+- GnuPG 2.5: Kyber key support.
 - Browser version locations not yet seen on a real machine: the
   `BLBeacon` `version` values of Chrome and Edge (Edge's value names are
   inherited from Chromium, no Microsoft source), Chrome and Edge under
