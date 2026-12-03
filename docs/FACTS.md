@@ -1573,7 +1573,10 @@ four `age` executables on the absolute PATH entries; the version is shown
 and never judged. It reads, through `regfile` with a 1 MiB cap, the SOPS
 and passage files above whole into memory (an environment value is used
 only when it is an absolute path; on Windows a drive path, see "Windows
-paths from PATH and the environment") and counts lines by those prefixes after the same skips as
+paths from PATH and the environment"; a default under the home directory
+is used only when the home is absolute, and an empty or relative home
+makes that location a file not read, so the finding is `unknown`) and
+counts lines by those prefixes after the same skips as
 age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
 `protected` needs at least one `AGE-SECRET-KEY-PQ-1` line and no other
 kind, no plugin identity and no file it could not judge (unreadable,

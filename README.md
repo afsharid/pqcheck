@@ -113,8 +113,9 @@ Each finding below without an automatic fix links its guide in
   `PASSAGE_IDENTITIES_FILE`), each read whole (up to 1 MiB) into memory and
   counted by line prefix without keeping any line text. Any X25519 identity (`AGE-SECRET-KEY-1`) is `unprotected`;
   `protected` needs every identity to be hybrid (`AGE-SECRET-KEY-PQ-1`)
-  and every file readable; plugin identities and encrypted identity files
-  are `unknown`. `age` itself runs only with `--version`.
+  and every file readable; plugin identities, encrypted identity files
+  and a default under an empty or relative home directory are `unknown`.
+  `age` itself runs only with `--version`.
   [Guide](docs/guides/age.md).
 - `files.gnupg`: the first `gpg` on PATH lists the public keys of
   `$GNUPGHOME` or `~/.gnupg` with options observed to write no file and

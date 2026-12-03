@@ -68,7 +68,8 @@ audit files: age identities in the files SOPS and passage read by default
 (SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),
 each read whole (up to 1 MiB) into memory and judged by how each line
 starts; no line text is kept. Any X25519 identity is
-unprotected; protected needs every identity to be AGE-SECRET-KEY-PQ-1. age
+unprotected; protected needs every identity to be AGE-SECRET-KEY-PQ-1 and,
+for the defaults under ~, an absolute home directory. age
 itself is run only with --version. GnuPG: the first gpg on PATH lists the
 public keys of $GNUPGHOME or ~/.gnupg (gpg --no-autostart --lock-never
 --trust-model always ... --with-colons --with-keygrip --list-keys; GnuPG
