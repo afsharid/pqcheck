@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -199,12 +200,38 @@ func handshakeDetail(addr string, err error) string {
 		return fmt.Sprintf("the server's certificate could not be verified (%v); pqcheck makes no claim about its key exchange", cv.Err)
 	}
 	msg := fmt.Sprintf("handshake with %s failed: %v", addr, err)
-	var ne net.Error
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+	if dropped(err, runtime.GOOS) {
 		msg += "; " + largeHelloHint
 	}
 	return msg
+}
+
+// Winsock error numbers (types_windows.go in Go's syscall package). On
+// Windows, syscall.ECONNRESET is a Go-invented value (APPLICATION_ERROR +
+// n in zerrors_windows.go), so a socket's WSAECONNRESET does not match it.
+const (
+	wsaeConnAborted syscall.Errno = 10053
+	wsaeConnReset   syscall.Errno = 10054
+)
+
+// dropped reports whether err means the connection ended under the
+// handshake: end of stream, a reset or abort, or a timeout. It compares
+// error numbers, never message text, which Windows localizes. goos selects
+// the numbering; tests pass "windows" on every system.
+func dropped(err error, goos string) bool {
+	var ne net.Error
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return true
+	}
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	if goos == "windows" {
+		return errno == wsaeConnReset || errno == wsaeConnAborted
+	}
+	return errno == syscall.ECONNRESET || errno == syscall.ECONNABORTED || errno == syscall.EPIPE
 }
 
 // godebugNote reports GODEBUG settings that remove hybrid groups. The

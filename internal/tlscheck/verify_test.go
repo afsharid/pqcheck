@@ -10,12 +10,16 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -433,5 +437,45 @@ func TestHelloConnReadsOwnClientHello(t *testing.T) {
 	}
 	if got := byByte.hello(); got == nil || len(got.groups) != len(h.groups) {
 		t.Fatalf("byte-wise parse %+v, want %+v", got, h)
+	}
+}
+
+// The hint on a dropped handshake is chosen by error number on every
+// system, Windows numbering included; the status stays unknown either way.
+func TestDroppedClassifiesByNumber(t *testing.T) {
+	wrap := func(e error) error {
+		return &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", e)}
+	}
+	cases := []struct {
+		name string
+		err  error
+		goos string
+		want bool
+	}{
+		{"windows WSAECONNABORTED", wrap(syscall.Errno(10053)), "windows", true},
+		{"windows WSAECONNRESET", wrap(syscall.Errno(10054)), "windows", true},
+		{"windows WSAECONNREFUSED", wrap(syscall.Errno(10061)), "windows", false},
+		{"windows 104 is not a reset there", wrap(syscall.Errno(104)), "windows", false},
+		{"host ECONNRESET", wrap(syscall.ECONNRESET), runtime.GOOS, runtime.GOOS != "windows"},
+		{"host ECONNABORTED", wrap(syscall.ECONNABORTED), runtime.GOOS, runtime.GOOS != "windows"},
+		{"unix 10054 is no errno", wrap(syscall.Errno(10054)), "linux", false},
+		{"EOF", fmt.Errorf("tls: %w", io.EOF), "windows", true},
+		{"unexpected EOF", io.ErrUnexpectedEOF, "linux", true},
+		{"deadline", context.DeadlineExceeded, "darwin", true},
+		{"other", errors.New("tls: handshake failure"), "windows", false},
+	}
+	for _, c := range cases {
+		if got := dropped(c.err, c.goos); got != c.want {
+			t.Errorf("%s: dropped = %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Message text plays no part: a localized message with the number gives
+	// the hint, the English text without it does not.
+	if !dropped(wrap(syscall.Errno(10053)), "windows") ||
+		dropped(errors.New("An established connection was aborted by the software in your host machine."), "windows") {
+		t.Error("classification depends on message text")
+	}
+	if d := handshakeDetail("127.0.0.1:1", wrap(syscall.Errno(10053))); runtime.GOOS == "windows" && !strings.Contains(d, "large post-quantum ClientHello") {
+		t.Errorf("detail %q", d)
 	}
 }
