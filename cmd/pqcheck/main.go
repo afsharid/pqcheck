@@ -38,6 +38,13 @@ places) gets its own finding with its path. pqcheck reads each client's
 default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
 without their own settings. Use verify ssh for a host that has some.
 
+audit browsers: reads the version of each installed browser from files,
+plutil, dpkg-query, rpm or reg.exe query, without starting it. Below the
+first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
+Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
+because a version is not an observation. Open
+https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
+
 verify ssh: reads the order, host name, port and known_hosts files of the
 first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
 then "connecting to host:port" before it connects, and makes one connection.
@@ -54,7 +61,8 @@ system's roots, and closes without sending application data. It offers the
 hybrids X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 and the
 classical groups x25519, secp256r1, secp384r1 and secp521r1. protected needs
 TLS 1.3, a hybrid group and a verified certificate. A classical group or TLS
-1.2 is unprotected; a certificate or connection failure is unknown. The result
+1.2 is unprotected (unknown if pqcheck's own ClientHello lacked a hybrid); a
+certificate or connection failure is unknown. The result
 covers that server and the network path, not your browser: browsers use their
 own TLS code (see audit). It connects directly, without a proxy.
 
