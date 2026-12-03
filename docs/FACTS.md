@@ -134,6 +134,19 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   `Include "<path>"` of a file holding `Match exec`, exits 0 and creates `M`.
   With `SHELL=/nonexistent/x` each exits 255 with `Shell "/nonexistent/x" is
   not executable` and creates nothing.
+- More spellings, re-checked 2026-12-03 on OpenSSH_10.5p1 (this Mac) with
+  `ssh -F cfg -o CanonicalizeHostname=no -G pqcheck.invalid` and the command
+  `touch M` (`\r` is a CR byte): `Match\rexec "…"`, `=Match exec "…"`,
+  `"" Match exec "…"`, and `Include\r<path>`, `=Include <path>`,
+  `"" Include <path>` of a file holding `Match exec`, and
+  `Include <dir>/[!x]*` where `<dir>/a` holds it. Each exits 0 and creates
+  `M`. Upstream reason (`V_10_5_P1`): `process_config_line_depth`
+  (`readconf.c`) takes the keyword with `strdelim` (`misc.c`
+  `strdelim_internal`, delimiters `" \t\r\n"`, `"` and `=`) and skips one
+  leading empty token.
+- In the `golang:1.27` image (`OpenSSH_10.0p2 Debian-7+deb13u4`), pqcheck's
+  `TestRealSSHMatchExecNeverRuns` positive control created the marker for
+  all 15 spellings in its tables, 2026-12-03.
 - `ssh -o 'KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512' -o
   CanonicalizeHostname=no -G pqcheck.invalid` exits 0 and prints
   `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`:
