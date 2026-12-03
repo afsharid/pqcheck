@@ -150,6 +150,8 @@ func TestFixFakeUndoRejectsTamperedRecord(t *testing.T) {
 		{"another backup name", func(t *testing.T, rec map[string]any, bak, victim string) {
 			rec["backup"] = "config.20000101T000000.000000000Z.bak"
 		}},
+		// Round 4, C4.
+		{"no owner read bit", func(t *testing.T, rec map[string]any, bak, victim string) { rec["mode"] = 0o200 }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

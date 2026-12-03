@@ -197,11 +197,14 @@ func writeStyle(goos string, exists bool) string {
 // the Windows in-place path everywhere.
 var styleFor = func(exists bool) string { return writeStyle(scanGOOS, exists) }
 
-// Test hooks: removeTemp removes a temporary file; exclWrite writes the
-// bytes of a file createExcl made; inPlaceOps are the steps of
-// writeInPlace after the old bytes were read.
+// Test hooks: pinOpen opens the file pinFile saw; removeTemp removes a
+// temporary file; tempWrite and
+// exclWrite write the bytes of a file writeTemp and createExcl made;
+// inPlaceOps are the steps of writeInPlace after the old bytes were read.
 var (
+	pinOpen    = os.Open
 	removeTemp = os.Remove
+	tempWrite  = (*os.File).Write
 	exclWrite  = (*os.File).Write
 	inPlaceOps = struct {
 		overwrite func(f *os.File, data []byte) error
@@ -226,32 +229,34 @@ func replaceFile(path, want string, id os.FileInfo, data []byte, perm os.FileMod
 	return renameOver(path, want, id, data, perm)
 }
 
-// writeTemp writes data to a new temporary file in dir, synced and closed.
+// writeTemp writes data to a new temporary file in dir, synced and closed,
+// and returns its path. On an error the path returned is the temporary
+// file it could not remove, or "".
 func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 	f, err := os.CreateTemp(dir, ".pqcheck-*.tmp")
 	if err != nil {
 		return "", err
 	}
 	tmp := f.Name()
-	fail := func(err error) (string, error) { f.Close(); os.Remove(tmp); return "", err }
+	fail := func(err error) (string, error) { f.Close(); return dropTemp(tmp), err }
 	if err := f.Chmod(perm); err != nil {
 		return fail(err)
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := tempWrite(f, data); err != nil {
 		return fail(err)
 	}
 	if err := f.Sync(); err != nil {
 		return fail(err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return "", err
+		return dropTemp(tmp), err
 	}
 	return tmp, nil
 }
 
 // expect checks that path is a regular file, the same file as id (unless
-// id is nil), with the sha256 want.
+// id is nil), with the sha256 want. id must come from pinFile: os.SameFile
+// then compares the file pqcheck read with the one at path now.
 func expect(path, want string, id os.FileInfo) error {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || (id != nil && !os.SameFile(id, fi)) {
@@ -261,6 +266,42 @@ func expect(path, want string, id os.FileInfo) error {
 		return errChanged
 	}
 	return nil
+}
+
+// pinFile returns the FileInfo and the bytes of the regular file at path,
+// both from one read-only handle, after os.Lstat saw a regular file there
+// and os.SameFile tied the two (a symlink swapped in between is refused
+// as errChanged). A FileInfo from a handle carries the file's identity at
+// once. One from os.Lstat on Windows keeps only the path, and os.SameFile
+// later opens whatever is at that path then (os/stat_windows.go,
+// os/types_windows.go; docs/FACTS.md), so it cannot tell that the file
+// was replaced. The handle is closed on return, before any rename or
+// removal: Windows refuses both on a file Go holds open.
+func pinFile(path string) (os.FileInfo, []byte, error) {
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !lfi.Mode().IsRegular() {
+		return nil, nil, errChanged
+	}
+	f, err := pinOpen(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
+		return nil, nil, errChanged
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return fi, data, nil
 }
 
 // dropTemp removes a temporary file and returns its path if that failed.
@@ -278,7 +319,7 @@ func dropTemp(tmp string) string {
 func renameOver(path, want string, id os.FileInfo, data []byte, perm os.FileMode) (string, error) {
 	tmp, err := writeTemp(filepath.Dir(path), data, perm)
 	if err != nil {
-		return "", err
+		return tmp, err
 	}
 	beforeReplace(path)
 	if err := expect(path, want, id); err != nil {
@@ -296,7 +337,7 @@ func renameOver(path, want string, id os.FileInfo, data []byte, perm os.FileMode
 func createNew(path string, data []byte, perm os.FileMode) (string, error) {
 	tmp, err := writeTemp(filepath.Dir(path), data, perm)
 	if err != nil {
-		return "", err
+		return tmp, err
 	}
 	beforeReplace(path)
 	err = os.Link(tmp, path)
@@ -448,15 +489,19 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 	m = manifest{Version: manifestVersion, Target: p.Target, Existed: p.exists, Mode: uint32(p.mode.Perm()), Written: sum(p.new)}
 	ts := fx.now().UTC().Format(stampLayout)
 	m.Time = ts
-	if m.Mode == 0 {
-		return m, "", "", fmt.Errorf("%w: %s has no permission bits set", errUnsafe, p.Target)
-	}
-	id, lerr := os.Lstat(p.Target)
-	cur, err := os.ReadFile(p.Target)
 	switch {
-	case p.exists && (lerr != nil || !id.Mode().IsRegular() || err != nil || !bytes.Equal(cur, p.old)):
+	case m.Mode == 0:
+		return m, "", "", fmt.Errorf("%w: %s has no permission bits set", errUnsafe, p.Target)
+	case p.exists && m.Mode&0o400 == 0:
+		return m, "", "", fmt.Errorf("%w: %s is not readable by its owner (mode %#o)", errUnsafe, p.Target, m.Mode)
+	}
+	// id is the file pqcheck reads now, pinned (pinFile): the replacement
+	// later writes only if that same file is still at the path.
+	id, cur, err := pinFile(p.Target)
+	switch {
+	case p.exists && (err != nil || !bytes.Equal(cur, p.old)):
 		return m, "", "", fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
-	case !p.exists && (!errors.Is(err, os.ErrNotExist) || !errors.Is(lerr, os.ErrNotExist)):
+	case !p.exists && !errors.Is(err, os.ErrNotExist):
 		return m, "", "", fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
 	}
 	sshDir := filepath.Dir(p.Target)
@@ -530,7 +575,10 @@ func readBackup(bdir string, m manifest) ([]byte, error) {
 func restore(m manifest, target, recPath string) (leftover string, err error) {
 	sshDir := filepath.Dir(target)
 	bdir := filepath.Join(sshDir, backupDir)
-	id, err := os.Lstat(target)
+	// id pins the file at target now (pinFile); the replacement below
+	// writes only if that same file, with the sha256 --apply wrote, is
+	// still there.
+	id, _, err := pinFile(target)
 	if err != nil {
 		return "", errChanged
 	}
@@ -730,12 +778,15 @@ func (fx Fixer) leftover(path string) {
 func latestRecord(target string) (manifest, string, error) {
 	bdir := filepath.Join(filepath.Dir(target), backupDir)
 	entries, err := os.ReadDir(bdir)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return manifest{}, "", os.ErrNotExist
+	}
+	if err != nil {
+		return manifest{}, "", fmt.Errorf("cannot list %s, so pqcheck does not know which undo record is the latest: %v", bdir, err)
 	}
 	var names []string
 	for _, e := range entries {
-		if isStamp(strings.TrimSuffix(strings.TrimPrefix(e.Name(), "config."), ".json")) && strings.HasSuffix(e.Name(), ".json") {
+		if _, ok := recordStamp(e.Name()); ok {
 			names = append(names, e.Name())
 		}
 	}
@@ -764,7 +815,7 @@ func latestRecord(target string) (manifest, string, error) {
 	if !samePath(m.Target, target) {
 		return bad("names " + m.Target)
 	}
-	ts := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(rec), "config."), ".json")
+	ts, _ := recordStamp(filepath.Base(rec))
 	switch {
 	case m.Existed && m.Backup != "config."+ts+".bak":
 		return bad(fmt.Sprintf("names the backup %q, not config.%s.bak", m.Backup, ts))
@@ -776,10 +827,20 @@ func latestRecord(target string) (manifest, string, error) {
 		return bad("has mode 0; pqcheck never writes one")
 	case m.Mode&^0o777 != 0:
 		return bad(fmt.Sprintf("has mode %#o, which is more than permission bits", m.Mode))
+	case m.Existed && m.Mode&0o400 == 0:
+		return bad(fmt.Sprintf("has mode %#o, without the owner's read bit; pqcheck never writes one", m.Mode))
 	case !isSHA256(m.Written):
 		return bad("has no sha256 of what pqcheck wrote")
 	}
 	return m, rec, nil
+}
+
+// recordStamp returns the time in an undo record's name, which must be
+// exactly config.<time>.json.
+func recordStamp(name string) (string, bool) {
+	s, ok1 := strings.CutPrefix(name, "config.")
+	s, ok2 := strings.CutSuffix(s, ".json")
+	return s, ok1 && ok2 && isStamp(s)
 }
 
 // isStamp reports whether s is a time in stampLayout, written as pqcheck

@@ -92,8 +92,11 @@ type target struct {
 // that do not exist are the same when their nearest existing ancestors are
 // the same directory (os.SameFile) and the parts below them are equal
 // (case-insensitive on Windows). A name with a ".." element is compared
-// by stat only: the system resolves it after any symlink before it, which
-// filepath.Clean does not.
+// by stat only, so the answer is the system's: POSIX resolves ".." after
+// following any symlink before it, which filepath.Clean does not; Windows
+// removes ".." and the element before it as text before it opens the path
+// (docs/FACTS.md), so there <home>\work\..\.ssh\config is
+// <home>\.ssh\config even when work is a link.
 func samePath(a, b string) bool {
 	if hasDotDot(a) || hasDotDot(b) {
 		fa, err1 := os.Stat(a)

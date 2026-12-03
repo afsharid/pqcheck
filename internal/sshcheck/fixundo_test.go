@@ -119,7 +119,7 @@ func TestFixFakeUndoRecordTargetElsewhere(t *testing.T) {
 	})
 
 	t.Run("dotdot through a symlink", func(t *testing.T) {
-		home, _, fx, out, written, bak := setup(t)
+		home, cfg, fx, out, written, bak := setup(t)
 		other := t.TempDir()
 		os.MkdirAll(filepath.Join(other, "sub"), 0o700)
 		symlinkOrSkip(t, filepath.Join(other, "sub"), filepath.Join(home, "work"))
@@ -131,7 +131,25 @@ func TestFixFakeUndoRecordTargetElsewhere(t *testing.T) {
 		})
 		beforeHome, beforeOther := tree(t, home), tree(t, other)
 		out.Reset()
-		if code := fx.Undo(context.Background()); code != FixExitNotDone {
+		code := fx.Undo(context.Background())
+		if runtime.GOOS == "windows" {
+			// Windows removes ".." and the element before it as text
+			// before it opens a path (docs/FACTS.md): the target names the
+			// checked config, which is restored; <other> is not touched.
+			if code != FixExitOK {
+				t.Fatalf("Windows: exit %d\n%s", code, out)
+			}
+			if got, _ := os.ReadFile(cfg); string(got) != orig {
+				t.Fatalf("Windows: the checked config is %q\n%s", got, out)
+			}
+			if tree(t, other) != beforeOther {
+				t.Fatalf("Windows: the other directory changed\n%s", out)
+			}
+			return
+		}
+		// POSIX resolves ".." after following work: the target is
+		// <other>/.ssh/config, another file, so the record is refused.
+		if code != FixExitNotDone {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		if tree(t, home) != beforeHome || tree(t, other) != beforeOther || !strings.Contains(out.String(), rec) {
@@ -153,8 +171,9 @@ func TestFixFakeUndoRecordTargetElsewhere(t *testing.T) {
 	})
 }
 
-// Y1. A name with ".." through a symlink is not the name filepath.Clean
-// makes of it, whether the file exists or not.
+// Y1. A name with ".." through a symlink: on POSIX it is not the name
+// filepath.Clean makes of it, whether the file exists or not; on Windows,
+// which removes ".." as text, an existing file is the same.
 func TestSamePathDotDot(t *testing.T) {
 	home, other := t.TempDir(), t.TempDir()
 	os.MkdirAll(filepath.Join(other, "sub"), 0o700)
@@ -167,8 +186,8 @@ func TestSamePathDotDot(t *testing.T) {
 	}
 	writeFile(t, direct, "a\n")
 	writeFile(t, filepath.Join(other, ".ssh", "config"), "a\n")
-	if samePath(viaLink, direct) {
-		t.Error("existing files: the same")
+	if got, want := samePath(viaLink, direct), runtime.GOOS == "windows"; got != want {
+		t.Errorf("existing files: samePath %v, want %v on %s", got, want, runtime.GOOS)
 	}
 	if !samePath(filepath.Join(home, ".ssh")+sep+".."+sep+filepath.Join(".ssh", "config"), direct) {
 		t.Error(".. through a plain directory: not the same")
@@ -572,12 +591,16 @@ func must[T any](v T, err error) T {
 // D9. write refuses a plan without permission bits, so pqcheck never
 // writes a record with mode 0.
 func TestWriteRefusesModeZero(t *testing.T) {
-	home, fx, _ := oneFake(t)
-	cfg := writeCfg(t, home, "x\n")
-	before := tree(t, home)
-	_, _, _, err := fx.write(FixPlan{Target: cfg, exists: true, old: []byte("x\n"), new: []byte("y\n")})
-	if !errors.Is(err, errUnsafe) || tree(t, home) != before {
-		t.Fatalf("err %v", err)
+	// 0: no permission bits; 0o200: an existing file without the owner's
+	// read bit (round 4, C4), a record --undo refuses.
+	for _, mode := range []os.FileMode{0, 0o200} {
+		home, fx, _ := oneFake(t)
+		cfg := writeCfg(t, home, "x\n")
+		before := tree(t, home)
+		_, _, _, err := fx.write(FixPlan{Target: cfg, exists: true, mode: mode, old: []byte("x\n"), new: []byte("y\n")})
+		if !errors.Is(err, errUnsafe) || tree(t, home) != before {
+			t.Fatalf("mode %#o: err %v", mode, err)
+		}
 	}
 }
 
@@ -662,6 +685,33 @@ func TestInSystemTreeForms(t *testing.T) {
 	}
 }
 
+// Every system: forms the rules above do not place in a system root
+// today. These rows record the current result, not the wanted one; the
+// limits are in docs/FACTS.md. A loopback administrative share names the
+// local drive by another server name, and winNorm drops a ".. " or "..."
+// element, which Windows may treat otherwise.
+func TestSystemTreeKnownLimits(t *testing.T) {
+	roots := []string{`C:\Windows`}
+	for p, want := range map[string]bool{
+		`\\localhost\C$\Windows`:         false,
+		`\\127.0.0.1\C$\Windows`:         false,
+		`\\?\UNC\localhost\C$\Windows\x`: false,
+		`C:\Users\.. \.. \Windows`:       false,
+	} {
+		if got := inSystemTree(p, roots); got != want {
+			t.Errorf("inSystemTree(%q) = %v; the recorded current result is %v", p, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		`C:\Users\me\.. \Windows`: "c:/users/me/windows",
+		`C:\Users\me\...\Windows`: "c:/users/me/windows",
+	} {
+		if got, _ := winNorm(in); got != want {
+			t.Errorf("winNorm(%q) = %q; the recorded current result is %q", in, got, want)
+		}
+	}
+}
+
 // O5. Every system, with the Windows rules: a home whose form pqcheck
 // cannot place is refused unless it is the account's; a home elsewhere is
 // not.
@@ -700,5 +750,161 @@ func TestFillSystemDrive(t *testing.T) {
 		if got := fillSystemDrive(c[0], c[1]); got != c[2] {
 			t.Errorf("fillSystemDrive(%q, %q) = %q", c[0], c[1], got)
 		}
+	}
+}
+
+// Round 4, A. FAKE ssh. Right before --undo replaces the config, it becomes
+// a hard link (or symlink) to another file with the bytes --apply wrote.
+// restore pins the file it checked (pinFile), so the other file is not
+// written: exit 1, the backup and the record stay. On POSIX os.Lstat
+// already pins the inode; on Windows only a handle does (docs/FACTS.md).
+func TestFixFakeUndoSwapBeforeReplace(t *testing.T) {
+	const orig = "KexAlgorithms curve25519-sha256\n"
+	for _, style := range []string{"this system", "in place"} {
+		for _, kind := range []string{"symlink", "hard link"} {
+			t.Run(style+"/"+kind, func(t *testing.T) {
+				if style == "in place" {
+					inPlaceEverywhere(t)
+				}
+				home, fx, out := oneFake(t)
+				cfg := writeCfg(t, home, orig)
+				if code := fx.Apply(context.Background()); code != FixExitOK {
+					t.Fatalf("apply exit %d\n%s", code, out)
+				}
+				written, _ := os.ReadFile(cfg)
+				other := writeFile(t, filepath.Join(home, "other"), string(written))
+				entries := backupEntries(t, home)
+				onReplace(t, func(p string) {
+					if !samePath(p, cfg) {
+						return
+					}
+					os.Remove(cfg)
+					if kind == "symlink" {
+						symlinkOrSkip(t, other, cfg)
+					} else if err := os.Link(other, cfg); err != nil {
+						t.Skipf("no hard link: %v", err)
+					}
+				})
+				out.Reset()
+				code := fx.Undo(context.Background())
+				if got, _ := os.ReadFile(other); string(got) != string(written) {
+					t.Fatalf("written through the %s: %q (exit %d)\n%s", kind, got, code, out)
+				}
+				if code != FixExitNotDone || !strings.Contains(out.String(), "changed after pqcheck wrote it") {
+					t.Fatalf("exit %d\n%s", code, out)
+				}
+				if left := backupEntries(t, home); strings.Join(left, "\n") != strings.Join(entries, "\n") {
+					t.Fatalf("backup directory: before %v, after %v", entries, left)
+				}
+			})
+		}
+	}
+}
+
+// Round 4, C1. A record name without the "config." prefix is not a
+// record: --undo finds none and changes nothing.
+func TestFixFakeUndoIgnoresUnprefixedRecord(t *testing.T) {
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "KexAlgorithms curve25519-sha256\n")
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("apply exit %d\n%s", code, out)
+	}
+	recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+	if len(recs) != 1 {
+		t.Fatalf("records %v", recs)
+	}
+	bare := filepath.Join(filepath.Dir(recs[0]), strings.TrimPrefix(filepath.Base(recs[0]), "config."))
+	if err := os.Rename(recs[0], bare); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, home)
+	out.Reset()
+	if code := fx.Undo(context.Background()); code != FixExitNotDone || !strings.Contains(out.String(), "no pqcheck backup found") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if tree(t, home) != before {
+		t.Fatalf("undo changed something\n%s", out)
+	}
+}
+
+// Round 4, C2. A backup directory pqcheck cannot list is not "no record":
+// --undo names it and the error, changes nothing and exits 1.
+func TestFixFakeUndoUnlistableBackupDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 000 on Windows sets only the read-only attribute, which does not stop listing a directory")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root lists a mode 000 directory")
+	}
+	home, fx, out := oneFake(t)
+	cfg := writeCfg(t, home, "KexAlgorithms curve25519-sha256\n")
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("apply exit %d\n%s", code, out)
+	}
+	written, _ := os.ReadFile(cfg)
+	bdir := filepath.Join(home, ".ssh", backupDir)
+	before := tree(t, bdir)
+	if err := os.Chmod(bdir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(bdir, 0o700) })
+	out.Reset()
+	code := fx.Undo(context.Background())
+	os.Chmod(bdir, 0o700)
+	if code != FixExitNotDone || !strings.Contains(out.String(), "cannot list "+bdir) {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if got, _ := os.ReadFile(cfg); string(got) != string(written) || tree(t, bdir) != before {
+		t.Fatalf("undo changed something\n%s", out)
+	}
+}
+
+// Round 4, C3. A temporary file whose write failed and that pqcheck cannot
+// remove is named in a note line; the result stays "not written", exit 1.
+func TestFixFakeFailedTempLeftNoted(t *testing.T) {
+	home, fx, out := oneFake(t)
+	oldWrite, oldRemove := tempWrite, removeTemp
+	var left string
+	tempWrite = func(f *os.File, data []byte) (int, error) { return 0, errors.New("injected write failure") }
+	removeTemp = func(p string) error {
+		if strings.Contains(filepath.Base(p), ".pqcheck-") {
+			left = p
+			return errors.New("injected remove failure")
+		}
+		return oldRemove(p)
+	}
+	t.Cleanup(func() { tempWrite, removeTemp = oldWrite, oldRemove; os.Remove(left) })
+	code := fx.Apply(context.Background())
+	if code != FixExitNotDone || !strings.Contains(out.String(), "not written") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if left == "" || !strings.Contains(out.String(), "could not remove its temporary file "+left) {
+		t.Fatalf("no note for %q\n%s", left, out)
+	}
+	if exists(filepath.Join(home, ".ssh", "config")) {
+		t.Fatalf("config created\n%s", out)
+	}
+}
+
+// Round 4, A. pinFile: a symlink swapped in between its os.Lstat and its
+// open is refused, on every system (on Windows os.SameFile loads the
+// Lstat side then, with FILE_FLAG_OPEN_REPARSE_POINT, so it gets the
+// link, not its target). The plain case returns the file's bytes.
+func TestPinFile(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, filepath.Join(dir, "config"), "a\n")
+	other := writeFile(t, filepath.Join(dir, "other"), "a\n")
+	if _, data, err := pinFile(p); err != nil || string(data) != "a\n" {
+		t.Fatalf("plain file: %q, %v", data, err)
+	}
+	old := pinOpen
+	t.Cleanup(func() { pinOpen = old })
+	pinOpen = func(name string) (*os.File, error) {
+		os.Remove(name)
+		symlinkOrSkip(t, other, name)
+		return old(name)
+	}
+	if _, _, err := pinFile(p); !errors.Is(err, errChanged) {
+		t.Fatalf("symlink swapped in before the open: %v", err)
 	}
 }
