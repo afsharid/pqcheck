@@ -4,13 +4,15 @@
 
 pqcheck runs each `openssl` on your PATH with `version`,
 `list -kem-algorithms` and `list -signature-algorithms`, and looks for
-ML-KEM names in the key encapsulation list (ML-KEM-512/768/1024,
-X25519MLKEM768, X448MLKEM1024, SecP256r1MLKEM768, SecP384r1MLKEM1024).
+ML-KEM names in the key encapsulation list: the hybrids X25519MLKEM768,
+X448MLKEM1024, SecP256r1MLKEM768 and SecP384r1MLKEM1024 (classical +
+post-quantum), and pure ML-KEM-512/768/1024.
 
-- `protected`: this binary lists an ML-KEM algorithm. The evidence quotes
-  the lines.
+- `protected`: this binary lists a hybrid ML-KEM algorithm. The evidence
+  quotes the hybrid lines.
 - `unprotected`: the list was read and has no ML-KEM entry.
-- `unknown`: the list could not be read. LibreSSL, which macOS ships as
+- `unknown`: the list lists pure ML-KEM only (pqcheck recommends hybrids),
+  or it could not be read. LibreSSL, which macOS ships as
   `/usr/bin/openssl`, has no `list -kem-algorithms` command.
 
 OpenSSL added ML-KEM in 3.5.0, whose default TLS key shares are
@@ -24,7 +26,8 @@ openssl version
 openssl list -kem-algorithms
 ```
 
-Look for `ML-KEM-768` or `X25519MLKEM768` in the last command's output.
+Look for `X25519MLKEM768` (or another hybrid above) in the last command's
+output. `ML-KEM-768` alone is not a hybrid.
 
 ## What to do
 

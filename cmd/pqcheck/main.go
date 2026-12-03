@@ -60,8 +60,9 @@ because a version is not an observation. Open
 https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
 
 audit openssl: runs each openssl on PATH with version, list -kem-algorithms
-and list -signature-algorithms. protected when it lists ML-KEM; that shows
-what the binary can do, not what a connection uses.
+and list -signature-algorithms. protected when it lists a hybrid ML-KEM
+group (X25519MLKEM768 and the like); pure ML-KEM alone is unknown. That
+shows what the binary can do, not what a connection uses.
 
 audit files: age identities in the files SOPS and passage read by default
 (SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),

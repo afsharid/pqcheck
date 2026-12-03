@@ -20,13 +20,18 @@ const (
 	Title = "OpenSSL ML-KEM availability"
 )
 
-// mlkemNames are the names under which OpenSSL 3.5 and later list ML-KEM
-// and its hybrids in `openssl list -kem-algorithms` (docs/FACTS.md,
-// "OpenSSL"). A listed entry with any of these names counts.
-var mlkemNames = []string{
+// hybridKEMNames are the hybrid (classical + ML-KEM) names OpenSSL 3.5
+// and later list in `openssl list -kem-algorithms` (docs/FACTS.md,
+// "OpenSSL"). A listed entry with any of these names makes the finding
+// protected.
+var hybridKEMNames = []string{"X25519MLKEM768", "X448MLKEM1024", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
+
+// pureKEMNames are the ML-KEM names without a classical part (docs/FACTS.md,
+// "OpenSSL"). Listed alone they are reported, not judged: pqcheck
+// recommends hybrids only.
+var pureKEMNames = []string{
 	"ML-KEM-512", "ML-KEM-768", "ML-KEM-1024",
 	"MLKEM512", "MLKEM768", "MLKEM1024",
-	"X25519MLKEM768", "X448MLKEM1024", "SecP256r1MLKEM768", "SecP384r1MLKEM1024",
 }
 
 // mldsaNames are the ML-DSA names in `openssl list -signature-algorithms`
@@ -100,11 +105,17 @@ func check(ctx context.Context, s machine.System, bin string) finding.Finding {
 		f.Fix = fix
 		return f
 	}
-	kem := matching(entries, mlkemNames)
+	hybrid, pure := matching(entries, hybridKEMNames), matching(entries, pureKEMNames)
 	f.Detail = mldsaDetail(ctx, s, bin) + " " + limits
-	if len(kem) > 0 {
+	switch {
+	case len(hybrid) > 0:
 		f.Status = finding.Protected
-		f.Evidence = "openssl list -kem-algorithms: " + strings.Join(kem, "; ")
+		f.Evidence = "openssl list -kem-algorithms: " + strings.Join(hybrid, "; ")
+		return f
+	case len(pure) > 0:
+		f.Detail = fmt.Sprintf("openssl list -kem-algorithms lists ML-KEM without a classical part (%s), no hybrid listed. %s",
+			strings.Join(pure, "; "), f.Detail)
+		f.Fix = guide.Fix("use an OpenSSL build that lists a hybrid ML-KEM group such as X25519MLKEM768", "openssl")
 		return f
 	}
 	f.Status = finding.Unprotected

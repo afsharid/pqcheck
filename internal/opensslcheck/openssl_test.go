@@ -112,8 +112,13 @@ func TestVerdicts(t *testing.T) {
 			"version": ver, "list -kem-algorithms": {out: fixture(t, "kem-3.5.9.txt")},
 			"list -signature-algorithms": {out: fixture(t, "sig-3.5.9.txt")},
 		}, finding.Protected, func(t *testing.T, f finding.Finding) {
-			if !strings.Contains(f.Evidence, "X25519MLKEM768 @ default") || !strings.Contains(f.Evidence, "ML-KEM-768") {
-				t.Errorf("evidence %q", f.Evidence)
+			for _, h := range []string{"X25519MLKEM768 @ default", "X448MLKEM1024 @ default", "SecP256r1MLKEM768 @ default", "SecP384r1MLKEM1024 @ default"} {
+				if !strings.Contains(f.Evidence, h) {
+					t.Errorf("evidence %q lacks %q", f.Evidence, h)
+				}
+			}
+			if strings.Contains(f.Evidence, "ML-KEM-768") {
+				t.Errorf("evidence %q holds a pure ML-KEM line", f.Evidence)
 			}
 			if !strings.HasPrefix(f.Version, "OpenSSL 3.5.9") || !strings.Contains(f.Detail, "ML-DSA-65") {
 				t.Errorf("version %q detail %q", f.Version, f.Detail)
@@ -152,6 +157,22 @@ func TestVerdicts(t *testing.T) {
 		}, finding.Protected, func(t *testing.T, f finding.Finding) {
 			if f.Version != "" || !strings.Contains(f.Detail, "not known") {
 				t.Errorf("version %q detail %q", f.Version, f.Detail)
+			}
+		}},
+		{"pure ML-KEM only", map[string]reply{
+			"version": ver, "list -kem-algorithms": {out: strings.Join(strings.SplitAfter(fixture(t, "kem-3.5.9.txt"), "\n")[:7], "")},
+			"list -signature-algorithms": {out: fixture(t, "sig-3.5.9.txt")},
+		}, finding.Unknown, func(t *testing.T, f finding.Finding) {
+			if f.Evidence != "" || !strings.Contains(f.Detail, "no hybrid listed") || !strings.Contains(f.Detail, "ML-KEM-768, MLKEM768") {
+				t.Errorf("evidence %q detail %q", f.Evidence, f.Detail)
+			}
+		}},
+		{"one hybrid among pure names", map[string]reply{
+			"version": ver, "list -kem-algorithms": {out: "  { 2.16.840.1.101.3.4.4.2, ML-KEM-768 } @ default\n  secp256r1mlkem768 @ x\n"},
+			"list -signature-algorithms": {},
+		}, finding.Protected, func(t *testing.T, f finding.Finding) {
+			if f.Evidence != "openssl list -kem-algorithms: secp256r1mlkem768 @ x" {
+				t.Errorf("evidence %q", f.Evidence)
 			}
 		}},
 		{"a name that only contains ML-KEM", map[string]reply{

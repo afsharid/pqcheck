@@ -1301,10 +1301,14 @@ the root file system (`find / -xdev … -printf '%p %T@ %s\n' | sort`, then
   is LibreSSL. The test fixtures in `internal/opensslcheck/testdata` are
   the two Docker outputs.
 
-`openssl.mlkem` (`internal/opensslcheck`) counts an entry whose names
-include one of ML-KEM-512/768/1024, MLKEM512/768/1024, X25519MLKEM768,
-X448MLKEM1024, SecP256r1MLKEM768 or SecP384r1MLKEM1024 (the names above).
-It reports ML-DSA-44/65/87 in Detail only. Every non-empty line must have
+`openssl.mlkem` (`internal/opensslcheck`) has two tables from the names
+above. An entry whose names include a hybrid, X25519MLKEM768,
+X448MLKEM1024, SecP256r1MLKEM768 or SecP384r1MLKEM1024, makes it
+`protected`, with the hybrid lines as Evidence (all four are listed by
+stock 3.5.9 above). Pure ML-KEM-512/768/1024 or MLKEM512/768/1024 without
+a hybrid is `unknown`, the names in Detail and "no hybrid listed"; no
+ML-KEM name at all is `unprotected`. It reports ML-DSA-44/65/87 in Detail
+only. Every non-empty line must have
 the form `  { names } @ provider` or `  NAME @ provider`, or the output is
 unknown. Listing ML-KEM shows what the binary can do, not that any
 connection uses it.

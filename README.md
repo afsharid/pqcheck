@@ -101,9 +101,11 @@ Each finding below without an automatic fix links its guide in
 
 - `openssl.mlkem`: each `openssl` on PATH, run with `version`,
   `list -kem-algorithms` and `list -signature-algorithms`. `protected` when
-  the list has an ML-KEM entry, `unprotected` when it was read without one,
-  `unknown` when it could not be read (LibreSSL, macOS's `/usr/bin/openssl`,
-  has no such list). It shows what the binary can do, not what a connection
+  the list has a hybrid ML-KEM entry (`X25519MLKEM768`, `X448MLKEM1024`,
+  `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), `unprotected` when it was read
+  without any ML-KEM entry, `unknown` when it lists pure ML-KEM only or
+  could not be read (LibreSSL, macOS's `/usr/bin/openssl`, has no such
+  list). It shows what the binary can do, not what a connection
   uses. [Guide](docs/guides/openssl.md).
 - `files.age`: the age identities in the files SOPS and passage read by
   default (`SOPS_AGE_KEY_FILE`, `sops/age/keys.txt` in the user
