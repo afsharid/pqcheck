@@ -743,8 +743,8 @@ git-for-windows/msys2-runtime `main` at 2fa60dfed72f45387dbc5be45752a4a6f80642d1
   then `HOMEDRIVE`+`HOMEPATH`, then `USERPROFILE` (winsup/cygwin/uinfo.cc
   `fetch_home_env`, lines 937-976, and `NSS_SCHEME_ENV`, line 747). Which
   scheme Git for Windows' shipped `/etc/nsswitch.conf` selects was not read
-  (the file was not found in git-for-windows/build-extra); CI logs its
-  `db_home` line from this round on.
+  (the file was not found in git-for-windows/build-extra); the runner's
+  copy says `db_home: env windows cygwin desc` (run 47147812867).
 
 Observed on this Mac (OpenSSH_10.5p1) and in Docker `golang:1.27`
 (OpenSSH_10.0p2 Debian-7+deb13u4), `ssh -v -o CanonicalizeHostname=no -G
@@ -809,19 +809,89 @@ Homebrew ssh is not installed on this Mac; not run.
   (`getProfilesDirectory`). Go does not expand `REG_EXPAND_SZ`; pqcheck
   refuses a value containing `%`.
 
+### CI runner, Windows (run 47147812867, 2026-12-03, commit 3c0effd)
+
+Observed on that runner image only. From `gh run view 47147812867 --log`,
+step "Windows ssh clients";
+https://github.com/afsharid/pqcheck/actions/runs/47147812867.
+
+- `C:\Windows\System32\OpenSSH\ssh.exe -V`: `OpenSSH_for_Windows_9.5p2,
+  LibreSSL 3.8.2`. With `-v -o CanonicalizeHostname=no -G pqcheck.invalid`
+  its release line is in the plain form (`OpenSSH_for_Windows_9.5p2, …`,
+  no `debug1: `), and no `Reading configuration data` line follows: the
+  runner has no config file it reads. `-Q kex` lists no hybrid; audit says
+  `unprotected`.
+- `C:\Program Files\Git\usr\bin\ssh.exe`: `debug1: OpenSSH_10.6p1, OpenSSL
+  3.5.9 29 Sep 2026`, then `debug1: Reading configuration data
+  /etc/ssh/ssh_config` (a POSIX path under Git's MSYS root); audit says
+  `protected`.
+- `C:\Program Files\Git\etc\nsswitch.conf`: `db_home: env windows cygwin
+  desc`. In the pwsh step `HOME` is empty and
+  `USERPROFILE=C:\Users\runneradmin`.
+- How either client writes a *user* config path in that log was not seen:
+  the runner has none. From this round the CI step "fix end to end
+  (Windows, Git ssh)" prints it for Git's ssh with `HOME` set.
+
+### The home ssh expands `~` with (checked 2026-12-03, V_10_0_P2)
+
+- The default `UserKnownHostsFile` is `~/.ssh/known_hosts ~/.ssh/known_hosts2`
+  (readconf.c lines 2893-2897, pathnames.h lines 75 and 77). ssh.c line 1556
+  expands it with `tilde_expand_filename(..., getuid())`, and misc.c
+  `tilde_expand` (line 1199) takes `getpwuid(uid)` (line 1239) and prefixes
+  `pw->pw_dir` (line 1247). This is the same `pw_dir` the user config is
+  read from (ssh.c line 579).
+- So `ssh -F none -G <name>` (no config file read; with `-v` it logs no
+  `Reading configuration data` line) prints the client's home in its
+  `userknownhostsfile` line. Observed in Docker `golang:1.27` (OpenSSH_10.0p2)
+  and `buildpack-deps:bookworm-scm` (OpenSSH_9.2p1): `/root/.ssh/known_hosts`
+  for root with `HOME=/root`, `HOME=/tmp/other` and `HOME` unset, and with a
+  user config setting `UserKnownHostsFile /x/y`; `/home/u/.ssh/known_hosts`
+  for user `u` with `HOME=/tmp`. On this Mac (OpenSSH_10.5p1) the account's
+  home with `HOME=/tmp` too.
+- An `Include` restores the including file's Host/Match state afterwards
+  (readconf.c line 2121 saves `*activep`, line 2144 restores it), so a line
+  added after an `Include` belongs to the block it follows in that file.
+
+### `fix` end to end (observed 2026-12-03)
+
+- `scripts/fix-e2e.sh`, Docker `golang:1.27` (OpenSSH_10.0p2) and
+  `buildpack-deps:bookworm-scm` (OpenSSH_9.2p1), normal user, `--network
+  none`: an existing classical config, a CRLF one, one with `HOME=/tmp/other`,
+  and none at all (classical default from a file in the container's
+  `/etc/ssh/ssh_config.d`) each go audit `[unprotected]` → `fix` (no byte
+  changed) → `fix --apply` exit 0 → `[protected]` → `fix --undo` exit 0 →
+  `cmp` identical (or `.ssh` gone again); modes 640 kept, new `.ssh` 700 and
+  config 600; `/etc/ssh` digests unchanged.
+- OpenSSH_9.2p1 there lists `sntrup761x25519-sha512@openssh.com` and no
+  `mlkem768x25519-sha256`, so the line it gets names sntrup only.
+
 ## Unverified
 
 Check each before relying on it.
 
-- Windows, first run in CI from this round: whether Win32-OpenSSH
-  (`OpenSSH_for_Windows_9.5p2` on the runner) and Git for Windows' ssh print
-  the release line, in which form (`debug1: OpenSSH_…` or plain
-  `OpenSSH_…`), and `Reading configuration data` lines with `-v -G`, and in
-  which path form (`__PROGRAMDATA__`, `C:\…`, `/c/…`, `/etc/…` under the
-  MSYS root).
-- Git for Windows' ssh: whether its user config follows `$HOME` (`db_home:
-  env`) or the account; pqcheck treats a user file ssh does not report
-  reading as `unknown`.
+- Win32-OpenSSH: whether it accepts `-F none` (the CI runner has not run it
+  yet); without it, pqcheck falls back to the account database for a home
+  with no config. Whether Git for Windows' ssh prints the `HOME` it uses in
+  `userknownhostsfile` (expected from `db_home: env`, seen only once the new
+  CI step runs).
+- Git for Windows' MSYS mount of `%TEMP%` as `/tmp`: pqcheck maps only
+  `/<drive>/…` and paths under Git's root, so a config under `%TEMP%` logged
+  as `/tmp/…` cannot be mapped and gives `unknown`. Not observed.
+- The first OpenSSH release that accepts a `^` prefix in `KexAlgorithms`
+  was not looked up. `fix` writes `^…` only when the line had no prefix
+  (new line) or already had `^`, and a client that refuses it fails the
+  check after the write, which rolls the change back.
+
+- Windows: the path form Win32-OpenSSH and Git for Windows' ssh use in
+  `Reading configuration data` for a user config (`C:\…`, `/c/…`) and for
+  Win32's system file (`__PROGRAMDATA__` or resolved). Run 47147812867
+  showed the release line forms and Git's `/etc/ssh/ssh_config` only (see
+  "CI runner, Windows (run 47147812867…)").
+- Git for Windows' ssh: whether its user config follows `$HOME`. Its
+  `nsswitch.conf` on the runner says `db_home: env windows cygwin desc`
+  (run 47147812867), and `env` takes `$HOME` first (uinfo.cc), but no run
+  has yet shown ssh reading a config under a `$HOME` it was given; pqcheck
+  treats a user file ssh does not report reading as `unknown`.
 
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
