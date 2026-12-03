@@ -711,10 +711,21 @@ git-for-windows/msys2-runtime `main` at 2fa60dfed72f45387dbc5be45752a4a6f80642d1
   (line 2576), so a missing or unopenable file is not logged; an opened one
   is logged as `debug("Reading configuration data %.200s", filename)`
   (line 2589). The path is cut at 200 bytes.
-- ssh.c line 1210 logs `debug("%s, %s", SSH_RELEASE, SSH_OPENSSL_VERSION)`
-  after `log_init` (line 1203) and before the first `process_config_files`
-  (line 1221). `-v` sets `options.log_level` before any file is read
-  (lines 926-929), so a config `LogLevel` does not silence these lines.
+- The release line comes in two forms (ssh.c, read at each tag):
+  - `V_8_9_P1` line 1143, `V_9_2_P1` line 1156, `V_9_6_P1` and `V_9_9_P1`
+    line 1205: `if (debug_flag) logit("%s, %s", SSH_RELEASE,
+    SSH_OPENSSL_VERSION);`, printed without a prefix: `OpenSSH_…`.
+  - `V_10_0_P1` and `V_10_0_P2` line 1210: `debug("%s, %s", SSH_RELEASE,
+    SSH_OPENSSL_VERSION);`, printed as `debug1: OpenSSH_…`.
+  - Tags between these were not read; pqcheck accepts either form.
+  - PowerShell/openssh-portable `latestw_all` (0172cc6, version.h
+    `SSH_WINDOWS_VERSION "OpenSSH_for_Windows_10.5"`) has the `debug()`
+    form at ssh.c line 1193. The 9.5p2 client on the CI runner was built
+    from an older branch that was not read.
+- In V_10_0_P2 the line follows `log_init` (line 1203) and precedes the
+  first `process_config_files` (line 1221). `-v` sets `options.log_level`
+  before any file is read (lines 926-929), so a config `LogLevel` does not
+  silence these lines.
 - A leading `~/` in `Include` goes through `glob(..., GLOB_TILDE)`
   (readconf.c line 2109); a relative user `Include` is prefixed with
   `~/.ssh/` (line 2103). OpenSSH's own glob expands `~` with `$HOME`, then
@@ -739,7 +750,8 @@ Observed on this Mac (OpenSSH_10.5p1) and in Docker `golang:1.27`
 (OpenSSH_10.0p2 Debian-7+deb13u4), `ssh -v -o CanonicalizeHostname=no -G
 pqcheck.invalid`:
 
-- Both print `debug1: OpenSSH_…` (the `ssh -V` text) first, then one
+- Both print the release line (the `ssh -V` text) first, as
+  `debug1: OpenSSH_…`, then one
   `debug1: Reading configuration data <path>` per file opened. Mac: the user
   config, a file it includes, `/etc/ssh/ssh_config`,
   `/etc/ssh/ssh_config.d/100-macos.conf`, `/etc/ssh/crypto.conf` (a symlink
@@ -758,6 +770,16 @@ pqcheck.invalid`:
   and as a normal user; the fixed tree gives `[unknown]` in all four, and
   keeps `[unprotected]` for a classical user config and `[protected]` with
   none.
+- Docker `buildpack-deps:bookworm-scm`, `ssh -V`: `OpenSSH_9.2p1
+  Debian-2+deb12u10, OpenSSL 3.0.22 25 Aug 2026`. The first stderr line of
+  `ssh -v -o CanonicalizeHostname=no -G pqcheck.invalid` is that text with
+  no prefix; the next is `debug1: Reading configuration data
+  /etc/ssh/ssh_config`. 5fc9d36 gives `[unknown]` for every case of
+  `scripts/account-home-repro.sh` there (D and E wrong); ea7ce05 gives
+  `[protected]` for B and C; 1d15fb2 passes all 14 cases in this image and
+  in `golang:1.27`. 9.2p1 refuses a config naming `mlkem768x25519-sha256`
+  even in a block that does not apply, so the script's probe block uses
+  `sntrup761x25519-sha512@openssh.com`.
 - Not checked: whether `sudo pqcheck audit` on macOS keeps the caller's
   `$HOME` (no sudo was run).
 
@@ -791,10 +813,12 @@ Homebrew ssh is not installed on this Mac; not run.
 
 Check each before relying on it.
 
-- Windows, first run in CI from this round: whether Win32-OpenSSH and Git
-  for Windows' ssh print `debug1: OpenSSH_…` and `Reading configuration
-  data` lines with `-v -G`, and in which path form (`__PROGRAMDATA__`,
-  `C:\…`, `/c/…`, `/etc/…` under the MSYS root).
+- Windows, first run in CI from this round: whether Win32-OpenSSH
+  (`OpenSSH_for_Windows_9.5p2` on the runner) and Git for Windows' ssh print
+  the release line, in which form (`debug1: OpenSSH_…` or plain
+  `OpenSSH_…`), and `Reading configuration data` lines with `-v -G`, and in
+  which path form (`__PROGRAMDATA__`, `C:\…`, `/c/…`, `/etc/…` under the
+  MSYS root).
 - Git for Windows' ssh: whether its user config follows `$HOME` (`db_home:
   env`) or the account; pqcheck treats a user file ssh does not report
   reading as `unknown`.
