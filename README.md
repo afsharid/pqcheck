@@ -95,9 +95,11 @@ Limits:
   signed it (golang.org/x/crypto checks the signature, principal and validity
   period). Without such a line the identity is not checked and a hybrid result
   stays `unknown`.
-- A known_hosts line that Go's `knownhosts` parser cannot read makes the
-  whole file unreadable for pqcheck; the identity is then not checked and a
-  hybrid result is `unknown`.
+- known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
+  lines it cannot parse. A skipped line (for example an `@revoked` entry in a
+  form it does not read) plays no part in the check. A file with no line it
+  can parse is unreadable, the identity is not checked and a hybrid result is
+  `unknown`.
 - OpenSSH 9.0 to 9.9 put `sntrup761x25519-sha512` first by default. pqcheck
   cannot run it, so `verify ssh` gives `unknown` with those clients. Check
   with `ssh -v <host> 2>&1 | grep 'kex: algorithm'`.

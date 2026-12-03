@@ -498,3 +498,19 @@ func TestVerifyHostCertificate(t *testing.T) {
 		}
 	}
 }
+
+// golang.org/x/crypto v0.59.0 knownhosts skips lines it cannot parse and
+// fails only when a file has no valid line (knownhosts.go, Read).
+func TestVerifyKnownHostsUnparsableLines(t *testing.T) {
+	s := startServer(t, hybrid)
+	bad := "badhost ssh-ed25519 not-base64!"
+	c := s.client(t, hybrid)
+	c.UserKnownHosts = []string{knownHostsFile(t, bad, s.line())}
+	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Protected {
+		t.Errorf("bad line next to a match: got %+v", r.f)
+	}
+	c.UserKnownHosts = []string{knownHostsFile(t, bad)}
+	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "known_hosts could not be read") {
+		t.Errorf("only bad lines: got %+v", r.f)
+	}
+}
