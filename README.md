@@ -33,8 +33,10 @@ command prints the usage and exits 0.
   Windows' `usr\bin\ssh.exe`. Paths that resolve to one file count once.
 - It reads each client's order with `ssh -G` for two placeholder names of
   different shape (`pqcheck.invalid`, `pqcheckdefaultprobe`), with DNS
-  canonicalization off. The result is the default for hosts without their own
-  settings. If the two names get different orders, the result is `unknown`.
+  canonicalization off. The result is the default: the order of a host that
+  no `Host` or `Match` pattern names. If any pattern other than `*` in your
+  config (or a file it includes) matches a placeholder name, or the two
+  names get different orders, the result is `unknown`.
   For a host with its own settings use `verify ssh`.
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;
@@ -87,6 +89,11 @@ Limits:
   of them comes before the negotiated algorithm, confirm with `ssh -v`.
 - A server may answer differently depending on the client version string;
   pqcheck's is `SSH-2.0-pqcheck`, not OpenSSH's.
+- Host key rules pqcheck applies: known_hosts (read only), `@cert-authority`,
+  `@revoked`, `HostKeyAlias`, `RequiredRSASize` and `CASignatureAlgorithms`.
+  With `RevokedHostKeys` set, a hybrid result is `unknown`, because pqcheck
+  does not read that file. Rules it does not apply: `CheckHostIP`,
+  `KnownHostsCommand`, `VerifyHostKeyDNS`.
 - It connects directly to the host name and port from `ssh -G`, even when your
   config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
   server only.
@@ -113,6 +120,11 @@ reports `unknown` without running `ssh -G`. It also runs ssh with `SHELL`
 pointing at a file that does not exist, so OpenSSH refuses a `Match exec` the
 scan missed. Windows' own OpenSSH ignores `SHELL` (it uses `system()`); there
 the scan is the guard.
+
+The scan reads only the forms it understands. A `Match` line containing
+`exec` anywhere, and any `Include` line outside a plain form, give `unknown`.
+It assumes `$HOME` (on Windows `%USERPROFILE%`) is the account's home
+directory, which is where ssh looks for `~/.ssh`.
 
 ## What pqcheck is not
 

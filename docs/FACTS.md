@@ -147,6 +147,23 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - In the `golang:1.27` image (`OpenSSH_10.0p2 Debian-7+deb13u4`), pqcheck's
   `TestRealSSHMatchExecNeverRuns` positive control created the marker for
   all 15 spellings in its tables, 2026-12-03.
+- `~` inside an Include path is literal, re-checked 2026-12-03 on
+  OpenSSH_10.5p1: `Include <tmp>/RUNNER~1/inc`, the same in double quotes,
+  and `Include <tmp>/d~/a~*` (each target holding `Match exec "touch M"`)
+  exit 0 and create `M`. `openbsd-compat/glob.c` `globtilde` (`V_10_5_P1`,
+  line 371) expands `~` only when it is the pattern's first character.
+- Host and Match patterns that name a probe host, re-checked 2026-12-03 on
+  OpenSSH_10.5p1 with `ssh -F c -o CanonicalizeHostname=no -G <name>`, where
+  `c` is `<line>`, then `KexAlgorithms mlkem768x25519-sha256`, `Host *`,
+  `KexAlgorithms curve25519-sha256`; all exit 0:
+  - `Host pqcheck.invalid pqcheckdefaultprobe`, `Host p*`, `Match host=pq*`,
+    `Match host "pq*,x"`: both probe names get `mlkem768x25519-sha256`,
+    `example.com` gets `curve25519-sha256`.
+  - `Ho"st"pqcheck.invalid`: `pqcheck.invalid` gets `mlkem768x25519-sha256`,
+    `pqcheckdefaultprobe` and `example.com` get `curve25519-sha256`.
+- Upstream `match.c` (`V_10_5_P1`) `match_pattern` treats `*` as any run and
+  `?` as one character; `match_pattern_list` lowercases the pattern when
+  asked (line 184), and `match_hostname` lowercases the host.
 - `ssh -o 'KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512' -o
   CanonicalizeHostname=no -G pqcheck.invalid` exits 0 and prints
   `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`:
@@ -349,6 +366,28 @@ Windows Server 2025 10.0.26100 Datacenter", not Windows 11.
   command ran, as `system()` predicts; Git's client `held=true, marker
   exists=false`. On Linux (`OpenSSH_10.2p1`) and macOS (`OpenSSH_10.5p1`)
   runners it held.
+
+### CI runner, Windows (run 47121214379, 2026-12-03, commit 523e0ec)
+
+Observed on that runner image only (`windows-2025-vs2026` 20261129.326.1,
+Windows Server 2025). From `gh run view 47121214379 --log`, `go test -v`,
+`TestRealSSHMatchExecNeverRuns`;
+https://github.com/afsharid/pqcheck/actions/runs/47121214379. The job failed
+on `TestPrescanFindsMatchExec` and `TestPrescanTable`: the temporary
+directory `C:\Users\RUNNER~1\…` hit pqcheck's then rule against `~`
+inside an Include path.
+
+- Windows' own ssh (`OpenSSH_for_Windows_9.5p2`): the positive control
+  created the marker for 14 of the 15 spellings. `Match 'exec' '…'` did not:
+  exit 255, `Unsupported Match attribute 'exec'`. With the prescan off
+  ("environment guard alone") the marker appeared for the same 14; the
+  guard held only where ssh had already refused the line.
+- Git for Windows' ssh (`OpenSSH_10.6p1`): the control created the marker
+  for all 9 `Match` spellings, including `Match 'exec' '…'`, and the guard
+  held for all 9. None of the 6 `Include` spellings, each naming a
+  `C:/Users/RUNNER~1/…` path, created the marker.
+- For both clients, audit and verify gave `unknown` and left no marker for
+  every spelling.
 
 ## Unverified
 
