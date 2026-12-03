@@ -142,12 +142,40 @@ func (sc *scanner) unchanged() error {
 // symlinks, from a read-only handle: unlike os.Stat on Windows, it carries
 // the file's identity from the moment it was taken.
 func statOpen(path string) (os.FileInfo, error) {
-	f, fi, err := regfile.Open(path)
+	f, fi, err := openConfig(path)
 	if err != nil {
 		return nil, err
 	}
 	f.Close()
 	return fi, nil
+}
+
+// openConfig opens an ssh config file for reading: a regular file, or, on
+// unix, the null device, which reads as an empty file (`ssh -F /dev/null`,
+// or a system config linked to it; docs/FACTS.md "ssh and /dev/null").
+// The device counts as the null device only when os.SameFile shows it is
+// os.DevNull, before and after the open; every other non-regular file is
+// refused, since reading a FIFO or a terminal can block.
+func openConfig(path string) (*os.File, os.FileInfo, error) {
+	f, fi, err := regfile.Open(path)
+	if err == nil || !errors.Is(err, regfile.ErrNotRegular) || scanGOOS == "windows" {
+		return f, fi, err
+	}
+	null, nerr := os.Stat(os.DevNull)
+	pfi, perr := os.Stat(path)
+	if nerr != nil || perr != nil || !os.SameFile(pfi, null) {
+		return nil, nil, err
+	}
+	f, oerr := os.Open(path)
+	if oerr != nil {
+		return nil, nil, oerr
+	}
+	ffi, serr := f.Stat()
+	if serr != nil || !os.SameFile(ffi, null) {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, ffi, nil
 }
 
 func sameAny(list []os.FileInfo, fi os.FileInfo) bool {

@@ -16,8 +16,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/afsharid/pqcheck/internal/regfile"
 )
 
 // Options are internal settings; the command line sets none of them.
@@ -359,7 +357,7 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 	if depth > 16 {
 		return fmt.Errorf("ssh config Include nesting deeper than 16 at %s", path)
 	}
-	f, fi, err := regfile.Open(path)
+	f, fi, err := openConfig(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

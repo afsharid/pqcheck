@@ -1175,6 +1175,29 @@ lines, 0 `--- FAIL`, 9 `--- SKIP`.
   `TestFixFakeLooseBackupDir`, `TestFixFakeUndoChecksDirsFirst`,
   `TestFixFakeUndoUnlistableBackupDir`, `TestPrescanUnreadableFile`.
 
+### ssh and `/dev/null` (observed 2026-12-03, Docker `--network none`)
+
+Run as a new user `u` with `chmod 700 ~/.ssh`, in `golang:1.27`
+(`OpenSSH_10.0p2 Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm`
+(`OpenSSH_9.2p1 Debian-2+deb12u10`), same results in both:
+
+- `ssh -F /dev/null -G h` exits 0 and prints the built-in
+  `kexalgorithms` line: OpenSSH reads the null device as an empty file.
+- `~/.ssh/config` a symlink to `/dev/null`: `ssh -G h` exits 255 with
+  `Bad owner or permissions on /home/u/.ssh/config`.
+- `~/.ssh/config` (mode 600) holding `Include /dev/null`: `ssh -G h`
+  exits 255 with `Bad owner or permissions on /dev/null`.
+
+OpenSSH checks owner and mode (no group or other write bit) on the user
+config and on every included file; `/dev/null` is mode 0666, so only the
+`-F` and system-config cases read it. pqcheck reads the null device as an
+empty file on unix in every case (`openConfig`,
+`internal/sshcheck/coverage.go`), and takes the verdict from `ssh -G`, so
+a client that refuses the file gives `unknown`. A device counts as the null
+device only when `os.SameFile` shows it is `os.DevNull`, before and after
+the open; `/dev/zero` and FIFOs stay refused (`devnull_unix_test.go`,
+`fifo_unix_test.go`).
+
 ## Unverified
 
 Check each before relying on it.
@@ -1214,7 +1237,7 @@ Check each before relying on it.
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
 - `audit` looks at each ssh config path with `os.Stat` and opens only a
-  regular file (`openRegular`, round 5), so a FIFO, device or directory
+  regular file or the null device (`regfile.Open`, `openConfig`), so a FIFO, device or directory
   gives `unknown` without being opened; a FIFO put at the path between
   that `os.Stat` and the open is still opened, and that open blocks. The
   window is not closed and not tested.
