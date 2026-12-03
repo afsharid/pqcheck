@@ -25,11 +25,13 @@ func TestRunKeepsOutputOnExitStatus(t *testing.T) {
 func TestRunMinimalEnvironment(t *testing.T) {
 	t.Setenv("PQCHECK_TEST_SECRET", "x")
 	t.Setenv("LD_PRELOAD", "/nonexistent.so")
+	t.Setenv("WG_HIDE_KEYS", "never")
 	out, err := Real().Run(context.Background(), sh, "-c", "env")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(out), "PQCHECK_TEST_SECRET") || strings.Contains(string(out), "LD_PRELOAD") || !strings.Contains(string(out), "LC_ALL=C") {
+	if strings.Contains(string(out), "PQCHECK_TEST_SECRET") || strings.Contains(string(out), "LD_PRELOAD") || !strings.Contains(string(out), "LC_ALL=C") ||
+		!strings.Contains(string(out), "WG_HIDE_KEYS=always") {
 		t.Fatalf("environment:\n%s", out)
 	}
 }

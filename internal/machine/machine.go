@@ -59,8 +59,13 @@ func Real() System {
 	}
 }
 
+// childEnv is the whole environment of every command pqcheck runs.
+// WG_HIDE_KEYS=always makes `wg show` print private and preshared keys as
+// "(hidden)" (wg(8); docs/FACTS.md, "WireGuard"); other programs ignore it.
+var childEnv = []string{"LC_ALL=C", "WG_HIDE_KEYS=always"}
+
 // run starts name with args and nothing else from this process: no PATH,
-// no inherited variables such as LD_PRELOAD (only LC_ALL=C, and on Windows
+// no inherited variables such as LD_PRELOAD (only childEnv, and on Windows
 // the SYSTEMROOT os/exec adds), standard input and standard error on the
 // null device, a timeout and a cap on the output it keeps.
 func run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -70,7 +75,7 @@ func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, RunTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = []string{"LC_ALL=C"}
+	cmd.Env = childEnv
 	out := &capped{max: MaxOutput}
 	cmd.Stdout = out
 	cmd.WaitDelay = time.Second
