@@ -163,12 +163,30 @@ func groupNameFor(st tls.ConnectionState) string {
 // handshake: the negotiated version and group, and what pqcheck's own
 // ClientHello offered (nil when it could not be read).
 func judge(version uint16, id tls.CurveID, h *hello) (finding.Status, string) {
-	if version != tls.VersionTLS13 {
-		if h != nil && h.offersVersion(tls.VersionTLS13) {
-			return finding.Unprotected, "the server chose " + tls.VersionName(version) +
-				" although pqcheck offered TLS 1.3; hybrid groups exist only in TLS 1.3 (RFC 10024)"
+	// missing lists what a classical verdict needs pqcheck to have offered:
+	// TLS 1.3 and every hybrid group in its table.
+	missing := func() []string {
+		var m []string
+		if h == nil {
+			return []string{"a ClientHello pqcheck could read"}
 		}
-		return finding.Unknown, "pqcheck could not confirm it offered TLS 1.3, so the server may not have had the choice"
+		if !h.offersVersion(tls.VersionTLS13) {
+			m = append(m, "TLS 1.3")
+		}
+		for _, g := range tlsGroupTable {
+			if g.Kind == Hybrid && !h.offersGroup(g.ID) {
+				m = append(m, g.Name)
+			}
+		}
+		return m
+	}
+	if version != tls.VersionTLS13 {
+		if m := missing(); len(m) > 0 {
+			return finding.Unknown, "the server chose " + tls.VersionName(version) + ", but pqcheck's ClientHello lacked " +
+				strings.Join(m, ", ") + ", so the server may support a hybrid group it could not choose"
+		}
+		return finding.Unprotected, "the server chose " + tls.VersionName(version) +
+			" although pqcheck offered TLS 1.3 and every hybrid group in its table; hybrid groups exist only in TLS 1.3 (RFC 10024)"
 	}
 	switch KindOf(id) {
 	case Hybrid:
@@ -177,14 +195,8 @@ func judge(version uint16, id tls.CurveID, h *hello) (finding.Status, string) {
 		}
 		return finding.Protected, "the server chose a hybrid post-quantum group"
 	case Classical:
-		var missing []string
-		for _, g := range tlsGroupTable {
-			if g.Kind == Hybrid && (h == nil || !h.offersGroup(g.ID)) {
-				missing = append(missing, g.Name)
-			}
-		}
-		if len(missing) > 0 {
-			return finding.Unknown, "pqcheck's ClientHello did not offer " + strings.Join(missing, ", ") +
+		if m := missing(); len(m) > 0 {
+			return finding.Unknown, "pqcheck's ClientHello lacked " + strings.Join(m, ", ") +
 				", so the server may support a hybrid group it could not choose"
 		}
 		return finding.Unprotected, "the server chose a classical group although pqcheck offered every hybrid group in its table"

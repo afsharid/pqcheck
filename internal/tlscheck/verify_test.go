@@ -296,7 +296,7 @@ func TestClassicalWithoutOfferedHybridIsUnknown(t *testing.T) {
 		}
 		v := Verifier{Log: io.Discard, Timeout: 5 * time.Second, roots: ca.pool, curves: curves}
 		f := v.Verify(context.Background(), srv.addr)
-		if f.Status != finding.Unknown || !strings.Contains(f.Detail, "did not offer") {
+		if f.Status != finding.Unknown || !strings.Contains(f.Detail, "lacked") {
 			t.Errorf("curves %v: got %+v", curves, f)
 		}
 	}
@@ -477,5 +477,31 @@ func TestDroppedClassifiesByNumber(t *testing.T) {
 	}
 	if d := handshakeDetail("127.0.0.1:1", wrap(syscall.Errno(10053))); runtime.GOOS == "windows" && !strings.Contains(d, "large post-quantum ClientHello") {
 		t.Errorf("detail %q", d)
+	}
+}
+
+// TLS 1.2 is unprotected only when pqcheck observably offered TLS 1.3 and
+// every hybrid group; otherwise the server may not have had the choice.
+func TestTLS12NeedsFullOffer(t *testing.T) {
+	h := &hello{versions: []uint16{tls.VersionTLS13, tls.VersionTLS12}, groups: []tls.CurveID{tls.X25519, tls.CurveP256}}
+	st, why := judge(tls.VersionTLS12, tls.CurveP256, h)
+	if st != finding.Unknown || !strings.Contains(why, "X25519MLKEM768") || !strings.Contains(why, "SecP384r1MLKEM1024") {
+		t.Errorf("classical-only offer: %s %q", st, why)
+	}
+	full := &hello{versions: []uint16{tls.VersionTLS13, tls.VersionTLS12}, groups: offered()}
+	if st, why := judge(tls.VersionTLS12, tls.CurveP256, full); st != finding.Unprotected {
+		t.Errorf("full offer: %s %q", st, why)
+	}
+	no13 := &hello{versions: []uint16{tls.VersionTLS12}, groups: offered()}
+	if st, why := judge(tls.VersionTLS12, tls.CurveP256, no13); st != finding.Unknown || !strings.Contains(why, "TLS 1.3") {
+		t.Errorf("no TLS 1.3 offer: %s %q", st, why)
+	}
+
+	ca := newCA(t)
+	s := startServer(t, &tls.Config{Certificates: []tls.Certificate{ca.good(t)}, MaxVersion: tls.VersionTLS12})
+	v := Verifier{Log: io.Discard, Timeout: 5 * time.Second, roots: ca.pool, curves: []tls.CurveID{tls.X25519, tls.CurveP256}}
+	f := v.Verify(context.Background(), s.addr)
+	if f.Status != finding.Unknown || !strings.Contains(f.Evidence, "TLS 1.2") || !strings.Contains(f.Detail, "lacked X25519MLKEM768") {
+		t.Errorf("TLS 1.2 server, classical-only offer: %+v", f)
 	}
 }

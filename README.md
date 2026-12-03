@@ -91,11 +91,12 @@ name you gave; there is no option to skip that. It offers the hybrids
 classical groups `x25519`, `secp256r1`, `secp384r1` and `secp521r1`.
 
 - `protected`: TLS 1.3, a hybrid group, and a verified certificate.
-- `unprotected`: the handshake completed with a classical group while
-  pqcheck offered every hybrid, or with TLS 1.2.
+- `unprotected`: the handshake completed with a classical group or with
+  TLS 1.2, while pqcheck's own ClientHello (which it reads back) offered
+  TLS 1.3 and every hybrid in its table.
 - `unknown`: the certificate did not verify, the connection failed or was
   dropped, the group is not in pqcheck's table, or pqcheck's ClientHello
-  lacked a hybrid (it reads what it actually sent; under Go 1.26 a
+  lacked TLS 1.3 or a hybrid (it reads what it actually sent; under Go 1.26 a
   `GODEBUG=tlsmlkem=0` setting removes them).
 
 What it proves and what it does not:
