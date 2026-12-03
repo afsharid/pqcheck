@@ -86,9 +86,23 @@ var winDirs = []struct{ env, dir, exe, key string }{
 	{"LOCALAPPDATA", `Vivaldi\Application`, "vivaldi.exe", "vivaldi"},
 }
 
-func (s System) darwin(ctx context.Context) []install {
+// homeSkipped is the note for a place under the home directory that was
+// not looked at, since the home is empty, relative or a network path
+// (machine.HomeDir).
+func homeSkipped(where string, err error) string {
+	return where + " was not looked in, since " + err.Error()
+}
+
+func (s System) darwin(ctx context.Context) ([]install, []string) {
 	var out []install
-	for _, base := range []string{s.path("/Applications"), s.path(s.Home, "Applications")} {
+	var skipped []string
+	bases := []string{s.path("/Applications")}
+	if home, err := machine.HomeDir(machine.System(s)); err == nil {
+		bases = append(bases, s.path(home, "Applications"))
+	} else {
+		skipped = append(skipped, homeSkipped("~/Applications", err))
+	}
+	for _, base := range bases {
 		for _, a := range macApps {
 			app := joinPath(base, a.app)
 			plist := joinPath(app, "Contents", "Info.plist")
@@ -102,11 +116,12 @@ func (s System) darwin(ctx context.Context) []install {
 			out = append(out, install{key: a.key, version: v, client: app, from: "CFBundleShortVersionString in " + plist})
 		}
 	}
-	return out
+	return out, skipped
 }
 
-func (s System) linux(ctx context.Context) []install {
+func (s System) linux(ctx context.Context) ([]install, []string) {
 	var out []install
+	var skipped []string
 	hasDpkg, hasRPM := s.exists(s.path(dpkgQuery)), s.exists(s.path(rpmBin))
 	for _, p := range linuxPackages {
 		if hasDpkg {
@@ -126,7 +141,12 @@ func (s System) linux(ctx context.Context) []install {
 		}
 	}
 	dirs := append([]string{}, linuxFirefoxINI...)
-	dirs = append(dirs, joinPath(s.Home, ".local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox"))
+	const flatpak = ".local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox"
+	if home, err := machine.HomeDir(machine.System(s)); err == nil {
+		dirs = append(dirs, joinPath(home, flatpak))
+	} else {
+		skipped = append(skipped, homeSkipped("~/"+flatpak, err))
+	}
 	for _, d := range dirs {
 		ini := s.path(d, "application.ini")
 		if !s.exists(ini) {
@@ -143,7 +163,7 @@ func (s System) linux(ctx context.Context) []install {
 		v, _ := snapVersion(y)
 		out = append(out, install{key: sn.key, version: snapUpstream(v), client: s.path("/snap", sn.name), from: "version in " + y + " (" + v + ")"})
 	}
-	return out
+	return out, skipped
 }
 
 // windows returns the installs found and, for each variable in winDirs

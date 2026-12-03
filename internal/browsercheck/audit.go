@@ -23,9 +23,9 @@ func Audit(ctx context.Context, s System) []finding.Finding {
 	var skipped []string
 	switch s.GOOS {
 	case "darwin":
-		found = s.darwin(ctx)
+		found, skipped = s.darwin(ctx)
 	case "linux":
-		found = s.linux(ctx)
+		found, skipped = s.linux(ctx)
 	case "windows":
 		found, skipped = s.windows(ctx)
 	}

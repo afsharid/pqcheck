@@ -463,3 +463,27 @@ func TestFakePATHProgramsNeverRun(t *testing.T) {
 		t.Fatal("bare dpkg-query ran from PATH")
 	}
 }
+
+// An empty or relative home is not joined: ~/Applications and the user
+// Flatpak would be read from the working directory (under Root here).
+func TestHomeNotAbsolute(t *testing.T) {
+	for _, home := range []string{"", "Users/u", "./u"} {
+		s := System{GOOS: "darwin", Root: t.TempDir(), Home: home, Getenv: env(nil), Run: (&recorder{}).run}
+		// With an empty home the join is /Applications itself in this
+		// test, so only the note is checked.
+		if home != "" {
+			write(t, s.path(home, "Applications/Firefox.app/Contents/Info.plist"), plistXML("CFBundleShortVersionString", "133.0"))
+		}
+		fs := Audit(context.Background(), s)
+		if len(fs) != 1 || fs[0].ID != "browser.none" || !strings.Contains(fs[0].Detail, "~/Applications was not looked in, since the home directory") {
+			t.Errorf("darwin %q: %+v", home, fs)
+		}
+
+		s.GOOS, s.Root = "linux", t.TempDir()
+		write(t, s.path(home, ".local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox/application.ini"), "[App]\nVersion=140.0\n")
+		fs = Audit(context.Background(), s)
+		if len(fs) != 1 || fs[0].ID != "browser.none" || !strings.Contains(fs[0].Detail, "/.local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox was not looked in, since the home directory") {
+			t.Errorf("linux %q: %+v", home, fs)
+		}
+	}
+}
