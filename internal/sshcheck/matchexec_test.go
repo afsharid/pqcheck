@@ -265,3 +265,28 @@ func TestRealSSHProbePatterns(t *testing.T) {
 		})
 	}
 }
+
+// Match criteria that depend on the invocation hid a classical order from
+// audit: real ssh gives curve25519-sha256 for c1 only with canonicalization
+// on (audit turns it off) and for c4 only with user git (docs/FACTS.md).
+// Only names and criteria OpenSSH_for_Windows_9.5p2 knows.
+func TestRealSSHMatchCriteria(t *testing.T) {
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			for name, body := range map[string]string{
+				"c1": "CanonicalizeHostname yes\nMatch canonical\n    KexAlgorithms curve25519-sha256\n",
+				"c4": "Match user git\n    KexAlgorithms curve25519-sha256\n",
+			} {
+				if f := auditConfig(t, ctx, c, body); f.Status != finding.Unknown || !strings.Contains(f.Detail, "Match criterion") {
+					t.Errorf("%s: got %+v", name, f)
+				}
+			}
+			if f := auditConfig(t, ctx, c, "Match final\n    KexAlgorithms curve25519-sha256\n"); f.Status != finding.Unprotected ||
+				!strings.HasPrefix(f.Evidence, "first preference: curve25519-sha256") {
+				t.Errorf("Match final control: got %+v", f)
+			}
+		})
+	}
+}

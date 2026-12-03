@@ -117,7 +117,7 @@ func unknownDetail(err error) string {
 	if errors.Is(err, errNoSSH) {
 		return errNoSSH.Error()
 	}
-	if errors.Is(err, errMatchExec) || errors.Is(err, errProbeMatch) || errors.Is(err, errInclude) {
+	if errors.Is(err, errMatchExec) || errors.Is(err, errProbeMatch) || errors.Is(err, errMatchCriterion) || errors.Is(err, errInclude) {
 		return err.Error()
 	}
 	return "could not read the effective SSH configuration: " + err.Error()

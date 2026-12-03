@@ -277,3 +277,59 @@ func TestWildMatch(t *testing.T) {
 		}
 	}
 }
+
+// audit's Match criterion rule: only criteria that answer the same for every
+// invocation with one host name (all, final, host, originalhost, localuser,
+// version) leave the default observable.
+func TestPrescanMatchCriteria(t *testing.T) {
+	e := newPrescanEnv(t)
+	probes := []string{placeholderA, placeholderB}
+	incUser := e.write("inc-user", "Match user git\n  KexAlgorithms curve25519-sha256\n")
+	refuse := []string{
+		"Match canonical",
+		"Match !canonical",
+		"Match final canonical",
+		"Match \"canonical\"",
+		"Match user git",
+		"Match host *.example.com user git",
+		"Match localnetwork 10.0.0.0/8",
+		"Match tagged work",
+		"Match command git*",
+		"Match sessiontype shell",
+		"Match futurecriterion x",
+		"Match host \"a b\" all",
+		"=Match canonical",
+		"Include " + incUser,
+	}
+	allow := []string{
+		"Match all",
+		"Match final all",
+		"Match final",
+		"Match host *.example.com",
+		"Match host=*.example.com",
+		"Match !host *.example.com",
+		"Match originalhost a,b",
+		"Match localuser alice",
+		"Match version OpenSSH_10*",
+		"Match all # user git",
+		"# Match canonical",
+		"Host canonical",
+		"HostName user.example.com",
+	}
+	body := "\n  KexAlgorithms curve25519-sha256\n"
+	for _, l := range refuse {
+		if err := prescanProbes("/fake/ssh", e.cfg(l+body), probes); !errors.Is(err, errMatchCriterion) {
+			t.Errorf("refuse %q: %v, want errMatchCriterion", l, err)
+		}
+	}
+	for _, l := range allow {
+		if err := prescanProbes("/fake/ssh", e.cfg(l+body), probes); err != nil {
+			t.Errorf("allow %q: %v", l, err)
+		}
+	}
+	// verify passes no probe names and does not apply the rule.
+	if err := prescan("/fake/ssh", e.cfg("Match canonical"+body)); err != nil {
+		t.Errorf("verify path: %v", err)
+	}
+	t.Logf("%d refused, %d allowed", len(refuse), len(allow))
+}

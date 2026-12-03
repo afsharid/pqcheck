@@ -244,6 +244,20 @@ var scanGOOS = runtime.GOOS
 // placeholder host, so the placeholder's order is not the default.
 var errProbeMatch = errors.New("a Host or Match pattern matches pqcheck's probe name; the default cannot be observed")
 
+// errMatchCriterion reports a Match criterion whose result can change with
+// how or where ssh is invoked (canonical, user, localnetwork, tagged, ...),
+// so the probe's order is not the default for every connection.
+var errMatchCriterion = errors.New("a Match criterion depends on how or where ssh is invoked; the default cannot be observed")
+
+// stableCriteria are the Match criteria audit can vouch for: they give the
+// same answer for every invocation with the same host name. The value says
+// whether the criterion takes an argument. Any other criterion, including
+// ones OpenSSH adds later, gives errMatchCriterion.
+var stableCriteria = map[string]bool{
+	"all": false, "final": false,
+	"host": true, "originalhost": true, "localuser": true, "version": true,
+}
+
 // prescan looks for "Match ... exec" in the files the client reads,
 // following Include. It runs nothing.
 func prescan(sshPath, configFile string) error { return prescanProbes(sshPath, configFile, nil) }
@@ -327,6 +341,11 @@ func (sc scanner) line(raw string) ([]string, error) {
 			}
 		}
 	}
+	if strings.HasPrefix(norm, "match") {
+		if err := sc.criteriaCheck(norm[len("match"):]); err != nil {
+			return nil, err
+		}
+	}
 	if strings.HasPrefix(norm, "include") {
 		return plainInclude(raw, scanGOOS)
 	}
@@ -356,6 +375,35 @@ func (sc scanner) probeCheck(rest string) error {
 			if wildMatch(p, strings.ToLower(name)) {
 				return fmt.Errorf("%w (pattern %q, probe name %s)", errProbeMatch, p, name)
 			}
+		}
+	}
+	return nil
+}
+
+// criteriaCheck walks the criteria after "match" (audit only). Parts are
+// cut at space, tab, CR and '='; a comma does not cut here. At each
+// criterion position leading '!' are dropped; '#' ends the walk, as ssh
+// stops at a comment; a stable criterion is passed, with its argument when
+// it takes one; anything else is errMatchCriterion. A part shifted by a
+// quoted space also lands here and gives unknown, which is accepted.
+func (sc scanner) criteriaCheck(rest string) error {
+	if len(sc.probes) == 0 {
+		return nil
+	}
+	parts := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\r' || r == '='
+	})
+	for i := 0; i < len(parts); i++ {
+		p := strings.TrimLeft(parts[i], "!")
+		if strings.HasPrefix(p, "#") {
+			return nil
+		}
+		takesArg, ok := stableCriteria[p]
+		if !ok {
+			return fmt.Errorf("%w (criterion %q)", errMatchCriterion, p)
+		}
+		if takesArg {
+			i++
 		}
 	}
 	return nil
