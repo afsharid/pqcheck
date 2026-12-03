@@ -1273,6 +1273,83 @@ the form `  { names } @ provider` or `  NAME @ provider`, or the output is
 unknown. Listing ML-KEM shows what the binary can do, not that any
 connection uses it.
 
+### Disk encryption: Linux LUKS (read and observed 2026-12-03)
+
+Sources:
+
+- cryptsetup `lib/libdevmapper.c`,
+  https://gitlab.com/cryptsetup/cryptsetup/-/raw/main/lib/libdevmapper.c:
+  "UUID has format: CRYPT-<devicetype>-[<uuid>-]<device name>", with the
+  examples `CRYPT-PLAIN-name` and
+  `CRYPT-LUKS1-00000000000000000000000000000000-name`; `dm_prepare_uuid`
+  drops the dashes of the LUKS UUID.
+- Linux `Documentation/ABI/testing/sysfs-block-dm`: `/sys/block/dm-<num>/dm/name`
+  "Read-only string containing mapped device name." and `dm/uuid`
+  "Read-only string containing DM-UUID or empty string if DM-UUID is not
+  set." (since 2.6.29).
+- Linux `Documentation/ABI/stable/sysfs-devices`: `/sys/devices/*/dev`
+  "Major and minor numbers … (in <major>:<minor> format)".
+- Linux `block/holder.c`: "/sys/block/dm-0/slaves/sda --> /sys/block/sda";
+  `block/genhd.c` creates a `slaves` directory for every disk (partitions
+  have none).
+- Linux `Documentation/filesystems/proc.rst` 3.5, `/proc/<pid>/mountinfo`:
+  the field list, ending in optional fields, a `-` separator, the file
+  system type and the mount source, as in
+  `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue`.
+
+Observed in a privileged `debian:trixie` container (cryptsetup 2.7.5,
+loop devices, `--network none`):
+
+- a LUKS2 mapping `l2`: `dm-0/dm/uuid` is
+  `CRYPT-LUKS2-35443b9097b04222b8d080df555293e8-l2`, `slaves/loop7`;
+- a LUKS1 mapping `l1`: `CRYPT-LUKS1-e5320421…-l1`, `slaves/loop8`;
+- a plain dm-crypt mapping `pl`: `CRYPT-PLAIN-pl`, `slaves/loop9`;
+- an LVM linear volume on `l2`: `LVM-testvgtestlv`, `slaves/dm-0`.
+
+`disk.luks` (`internal/diskcheck`) runs no program. It takes the last
+mountinfo line mounted on `/`, finds its block device in
+`/sys/class/block` by `<major>:<minor>` (or, for btrfs's anonymous 0:N,
+by resolving a `/dev/…` source), and walks `slaves` up to 8 levels. Every
+leaf of the chain must pass through a `CRYPT-LUKS1-` or `CRYPT-LUKS2-`
+mapping for `protected`; Evidence carries that prefix and the dm name, not
+the UUID. A chain read with no dm-crypt layer is `unprotected`; plain
+dm-crypt, a partial chain, an unreadable attribute and a root with no
+block device (overlay, tmpfs, ZFS) are `unknown`. It does not read the
+cipher, the key slots, the TPM binding or any other volume.
+
+### Disk encryption: macOS FileVault (read and observed 2026-12-03)
+
+- fdesetup(8), this Mac (macOS 27.2.1, build 26B131): "Some status related
+  commands can be run from a non-root session."; "The status command will
+  indicate if FileVault is On or Off."; under `isactive`: "Will return
+  status 1 if FileVault is Off". The page gives no exit status for
+  `status`.
+- `/usr/bin/fdesetup` (root:wheel, 1278432 bytes), run as
+  `env -i LC_ALL=C HOME=<new temp dir> /usr/bin/fdesetup status` from a
+  non-root session, printed `FileVault is On.` and exited 0; the temp HOME
+  was empty before and after.
+
+`disk.filevault` runs `/usr/bin/fdesetup status` and reports `protected`
+only for exactly `FileVault is On.` with exit 0, `unprotected` only for
+exactly `FileVault is Off.` with exit 0 or 1, `unknown` otherwise
+(encryption in progress, another language, any other exit).
+
+### Disk encryption: Windows BitLocker (read 2026-12-03)
+
+- Microsoft Learn, "manage-bde status" (updated 2026-02-16),
+  https://learn.microsoft.com/windows-server/administration/windows-commands/manage-bde-status:
+  syntax `manage-bde -status [<drive>] [-protectionaserrorlevel] …`; it
+  lists the reported items "Conversion status", "Protection status" and
+  "Lock status", without the exact strings.
+
+`disk.bitlocker` runs `%SystemRoot%\System32\manage-bde.exe -status
+<%SystemDrive%>` (SystemDrive must be one letter and a colon) and reads
+the `Conversion Status` and `Protection Status` lines, decoding UTF-16 if
+needed. `protected` needs `Protection On` and `Fully Encrypted` with exit
+0; `unprotected` needs `Protection Off` and `Fully Decrypted` with exit 0;
+everything else, suspended protection and output in another language
+included, is `unknown`. It does not use `System.Volume.BitLockerProtection`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -1369,4 +1446,17 @@ Check each before relying on it.
   default off on a given machine. pqcheck reads none of them; browser
   results at or above the threshold stay `unknown`.
 - Signal and iMessage: which versions enable their post-quantum protocols.
+- The exact `manage-bde -status` strings on a real Windows system
+  (`Protection On`, `Protection Off`, `Fully Encrypted`, `Fully Decrypted`,
+  `Conversion Status`, `Protection Status`), its encoding, and that it
+  fails without an administrator token. The unit test fixtures are written
+  from the Microsoft Learn item names, not from output. CI logs the
+  runner's output.
+- Whether `fdesetup status` writes any file outside the HOME it is given,
+  and its output and exit status when FileVault is off or converting.
+  Only the On case was observed, on one Mac, and only the temp HOME was
+  compared; macOS cannot be run in Docker.
+- `disk.luks` finds the root device under `/sys/class/block` rather than
+  `/sys/dev/block/<major>:<minor>`; both are documented sysfs ABI, the
+  first was observed in the container above.
 - WireGuard: post-quantum options (preshared key, Rosenpass, vendor tunnels).
