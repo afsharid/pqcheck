@@ -1415,6 +1415,17 @@ The package reads XML property lists only; a binary one is not passed to
 plutil and the version is left unread. It runs only
 `/usr/bin/dpkg-query` with the fixed arguments above.
 
+### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
+
+The linux/arm64 build of commit 44b01fa, run as `env -i LC_ALL=C
+HOME=/tmp/h PATH=… pqcheck audit --json` with standard input closed and a
+before/after listing of the root file system: on `golang:1.27`,
+`openssl.mlkem` is `protected` (OpenSSL 3.5.9); on
+`buildpack-deps:bookworm-scm` it is `unprotected` (OpenSSL 3.0.22). On
+both, `disk.luks` is `unknown` (`/ is overlay on overlay (0:122)`) and
+`messaging.signal` is `unknown` (not found); exit 1. No file differed
+except the listing files in `/tmp`.
+
 ## Unverified
 
 Check each before relying on it.
