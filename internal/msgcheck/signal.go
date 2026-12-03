@@ -73,7 +73,13 @@ func judgeSignal(in install) finding.Finding {
 func signalDarwin(ctx context.Context, s machine.System) ([]install, []string) {
 	var out []install
 	var looked []string
-	for _, base := range []string{"/Applications", filepath.Join(s.Home, "Applications")} {
+	bases := []string{"/Applications"}
+	if home, err := machine.HomeDir(s); err == nil {
+		bases = append(bases, filepath.Join(home, "Applications"))
+	} else {
+		looked = append(looked, homeNotLooked("~/Applications/Signal.app", err))
+	}
+	for _, base := range bases {
 		app := s.Path(base, "Signal.app")
 		looked = append(looked, app)
 		plist := filepath.Join(app, "Contents", "Info.plist")
@@ -88,6 +94,13 @@ func signalDarwin(ctx context.Context, s machine.System) ([]install, []string) {
 		out = append(out, in)
 	}
 	return out, looked
+}
+
+// homeNotLooked names a place under the home directory that was not
+// looked in, since the home is empty, relative or a network path
+// (machine.HomeDir).
+func homeNotLooked(where string, err error) string {
+	return "not " + where + ", since " + err.Error()
 }
 
 func signalLinux(ctx context.Context, s machine.System) ([]install, []string) {
@@ -112,7 +125,14 @@ func signalLinux(ctx context.Context, s machine.System) ([]install, []string) {
 		}
 		out = append(out, in)
 	}
-	for _, d := range []string{"/var/lib/flatpak/app/org.signal.Signal", filepath.Join(s.Home, ".local/share/flatpak/app/org.signal.Signal")} {
+	dirs := []string{"/var/lib/flatpak/app/org.signal.Signal"}
+	const flatpak = ".local/share/flatpak/app/org.signal.Signal"
+	if home, err := machine.HomeDir(s); err == nil {
+		dirs = append(dirs, filepath.Join(home, flatpak))
+	} else {
+		looked = append(looked, homeNotLooked("~/"+flatpak, err))
+	}
+	for _, d := range dirs {
 		dir := s.Path(d)
 		looked = append(looked, dir)
 		if machine.Exists(dir) {

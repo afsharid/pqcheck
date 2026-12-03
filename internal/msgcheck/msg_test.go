@@ -369,3 +369,28 @@ func TestBelow(t *testing.T) {
 		t.Fatal("not cut")
 	}
 }
+
+// An empty or relative home is not joined: ~/Applications and the user
+// Flatpak would be read from the working directory (under Root here).
+func TestSignalHomeNotAbsolute(t *testing.T) {
+	for _, home := range []string{"", "home/u", "./u"} {
+		var calls []string
+		s := newSys(t, "darwin", nil, &reply{out: "7.41.0\n"}, &calls)
+		s.Home = home
+		if home != "" { // an empty home would join to /Applications itself here
+			write(t, s.Path(home, "Applications/Signal.app/Contents/Info.plist"), plist("CFBundleShortVersionString", "7.40.1"))
+		}
+		fs := byID(Audit(context.Background(), s), IDSignal)
+		if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not ~/Applications/Signal.app, since the home directory") {
+			t.Errorf("darwin %q: %+v", home, fs)
+		}
+
+		s = newSys(t, "linux", nil, nil, &calls)
+		s.Home = home
+		os.MkdirAll(s.Path(home, ".local/share/flatpak/app/org.signal.Signal"), 0o755)
+		fs = byID(Audit(context.Background(), s), IDSignal)
+		if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not ~/.local/share/flatpak/app/org.signal.Signal, since the home directory") {
+			t.Errorf("linux %q: %+v", home, fs)
+		}
+	}
+}
