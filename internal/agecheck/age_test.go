@@ -289,3 +289,37 @@ func TestClassifyKeepsNoText(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// An empty or relative home is not joined to the defaults: the files would
+// be read from the working directory. Hybrid identities wait where a
+// relative join would land (under Root in tests), so a finding that read
+// them would be protected.
+func TestHomeNotAbsolute(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, home := range []string{"", "home/u", "."} {
+			var calls []string
+			s := newSys(t, goos, map[string]string{"APPDATA": "/ad"}, &calls)
+			s.Home = home
+			write(t, s.Path("/ad/sops/age/keys.txt"), pqLine+"\n")
+			for _, rel := range []string{".config/sops/age/keys.txt", "Library/Application Support/sops/age/keys.txt", ".passage/identities"} {
+				write(t, s.Path(home, rel), pqLine+"\n")
+			}
+			f := one(t, s)
+			if f.Status != finding.Unknown || !strings.Contains(f.Detail, "the home directory") {
+				t.Errorf("%s %q: %+v", goos, home, f)
+			}
+		}
+	}
+	// With every location named by an absolute variable the home is not
+	// needed.
+	for _, goos := range []string{"linux", "darwin"} {
+		var calls []string
+		s := newSys(t, goos, map[string]string{"XDG_CONFIG_HOME": "/x", "PASSAGE_IDENTITIES_FILE": "/p"}, &calls)
+		s.Home = ""
+		write(t, s.Path("/x/sops/age/keys.txt"), pqLine+"\n")
+		write(t, s.Path("/p"), pqLine+"\n")
+		if f := one(t, s); f.Status != finding.Protected {
+			t.Errorf("%s: %+v", goos, f)
+		}
+	}
+}

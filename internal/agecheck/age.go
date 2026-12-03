@@ -115,26 +115,33 @@ func envFile(s machine.System, env, def string) (string, error) {
 	return v, nil
 }
 
-// inHome joins elem to the home directory, unless the home is a network
-// path on Windows.
+// inHome joins elem to the home directory, unless the home is empty,
+// relative or a network path (machine.HomeDir).
 func inHome(s machine.System, elem ...string) (string, error) {
-	if machine.IsNetwork(s, s.Home) {
-		return "", fmt.Errorf("the home directory %s is a network path, which audit does not open", s.Home)
+	home, err := machine.HomeDir(s)
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(append([]string{s.Home}, elem...)...), nil
+	return filepath.Join(append([]string{home}, elem...)...), nil
 }
 
 // userConfigDir follows SOPS's getUserConfigDir: XDG_CONFIG_HOME on macOS
-// when set, else Go's os.UserConfigDir rules for s.GOOS.
+// when set, else Go's os.UserConfigDir rules for s.GOOS. A default under
+// a home directory that is not usable is an error when the variable is
+// unset.
 func userConfigDir(s machine.System) (string, error) {
-	env, def := "XDG_CONFIG_HOME", filepath.Join(s.Home, ".config")
-	switch s.GOOS {
-	case "windows":
-		env, def = "APPDATA", ""
-	case "darwin":
-		def = filepath.Join(s.Home, "Library", "Application Support")
+	if s.GOOS == "windows" {
+		return envFile(s, "APPDATA", "")
 	}
-	return envFile(s, env, def)
+	sub := []string{".config"}
+	if s.GOOS == "darwin" {
+		sub = []string{"Library", "Application Support"}
+	}
+	def, err := inHome(s, sub...)
+	if err != nil && s.Getenv("XDG_CONFIG_HOME") == "" {
+		return "", err
+	}
+	return envFile(s, "XDG_CONFIG_HOME", def)
 }
 
 // limits is said in every finding's Detail.
