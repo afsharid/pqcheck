@@ -179,15 +179,20 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	// A certificate is the user's own when any keygrip of any of its keys
 	// has a file; every grip is checked, so the order of the listing does
 	// not change the result.
+	// A name whose link has no target also makes the certificate the
+	// user's own, but pqcheck cannot tell what it pointed to, so it never
+	// supports protected.
 	whole := make([]bool, len(keys)) // a file for every keygrip of the key
 	mine := map[int]bool{}
 	errs := map[string]bool{}
+	dangling := false
 	for i, k := range keys {
-		n := secretFiles(local, k.grips, errs)
+		n, d := secretFiles(local, k.grips, errs)
 		whole[i] = n == len(k.grips)
-		if n > 0 {
+		if n > 0 || d {
 			mine[k.cert] = true
 		}
+		dangling = dangling || d
 	}
 	if len(errs) > 0 {
 		var why []string
@@ -246,11 +251,16 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 		notes = append(notes, fmt.Sprintf("%d of the %d own usable encryption keys without a secret key file here", nNoFile, n))
 	}
 	notes = append(notes, fmt.Sprintf("not counted: %d encryption keys in certificates with no secret key file here (others' keys), %d revoked, expired or disabled", nNotOwn, nUnusable))
+	if dangling {
+		notes = append(notes, danglingNote)
+	}
 
 	switch {
 	case nClassical > 0:
 		f.Status, f.Evidence = finding.Unprotected, ev
 		f.Fix = guide.Fix("add a post-quantum encryption subkey with GnuPG 2.5 or later and retire the classical ones", guideName)
+	case dangling:
+		return unknown(ev)
 	case nHybrid > 0 && nOther == 0:
 		f.Status, f.Evidence = finding.Protected, ev
 	default:
@@ -305,17 +315,28 @@ func keyboxd(home, shown string) string {
 	return ""
 }
 
+// danglingNote says why a name in private-keys-v1.d keeps the finding
+// from protected.
+const danglingNote = "a name in private-keys-v1.d is a link with no target, so pqcheck cannot tell which key it stood for and does not report protected"
+
 // secretFiles counts the keygrips that have a regular file in
 // private-keys-v1.d. Every name is followed through symlinks and checked;
-// no file is opened. A missing file is not counted; a name that is not a
-// regular file, or one that cannot be checked, goes into errs, since
-// pqcheck then cannot tell.
-func secretFiles(home string, grips []string, errs map[string]bool) int {
-	n := 0
+// no file is opened. A missing name is not counted. A link with no target
+// is not counted either, but sets dangling. A name that is not a regular
+// file, or one that cannot be checked, goes into errs, since pqcheck then
+// cannot tell.
+func secretFiles(home string, grips []string, errs map[string]bool) (n int, dangling bool) {
 	for _, g := range grips {
-		fi, err := os.Stat(filepath.Join(home, "private-keys-v1.d", g+".key"))
+		name := filepath.Join(home, "private-keys-v1.d", g+".key")
+		fi, err := os.Stat(name)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			switch _, err := os.Lstat(name); {
+			case err == nil:
+				dangling = true
+			case !errors.Is(err, fs.ErrNotExist):
+				errs["a file in private-keys-v1.d could not be checked"] = true
+			}
 		case err != nil:
 			errs["a file in private-keys-v1.d could not be checked"] = true
 		case !fi.Mode().IsRegular():
@@ -324,7 +345,7 @@ func secretFiles(home string, grips []string, errs map[string]bool) int {
 			n++
 		}
 	}
-	return n
+	return n, dangling
 }
 
 // key is one pub or sub record with the grp record that follows it.

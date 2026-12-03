@@ -458,3 +458,74 @@ func TestOwnCertificate(t *testing.T) {
 		})
 	}
 }
+
+// A link in private-keys-v1.d with no target makes its certificate the
+// user's own but never supports protected: classical keys still give
+// unprotected, and otherwise the finding is unknown.
+func TestDanglingLink(t *testing.T) {
+	A, B, C, D, E, F := grip('A'), grip('B'), grip('C'), grip('D'), grip('E'), grip('F')
+	ed := func(validity, g string) []string { return []string{pub(validity, "22", "scESC", "ed25519"), grp(g)} }
+	ky := func(g ...string) []string { return []string{sub("-", "8", "e", "ky768_cv25519"), grp(g...)} }
+	cv := func(g string) []string { return []string{sub("-", "18", "e", "cv25519"), grp(g)} }
+	cat := func(parts ...[]string) []string {
+		var all []string
+		for _, p := range parts {
+			all = append(all, p...)
+		}
+		return all
+	}
+	key := func(s machine.System, g string) string { return s.Path("/home/u/.gnupg/private-keys-v1.d", g+".key") }
+	cases := []struct {
+		name     string
+		listing  []string
+		own      []string
+		dangling []string
+		dir      string
+		want     finding.Status
+		texts    []string
+	}{
+		{"1: classical certificate of dangling links next to a hybrid one", cat(ed("-", A), cv(B), ed("-", C), ky(D, E)), []string{C, D, E}, []string{A, B}, "",
+			finding.Unprotected, []string{"2 own usable encryption keys: 1 ECDH (cv25519), 1 Kyber", "1 of the 2 own usable encryption keys without a secret key file here", "not counted: 0 encryption keys", "a link with no target"}},
+		{"2: hybrid certificate of dangling links only", cat(ed("-", A), ky(B, C)), nil, []string{A, B, C}, "",
+			finding.Unknown, []string{"1 own usable encryption keys: 1 Kyber", "1 of the 1 own usable", "a link with no target"}},
+		{"3: hybrid certificate with files and one dangling link in another", cat(ed("-", A), ky(B, C), ed("-", D), ky(E, F)), []string{A, B, C}, []string{D}, "",
+			finding.Unknown, []string{"2 own usable encryption keys: 2 Kyber", "1 of the 2 own usable", "a link with no target"}},
+		{"4: dangling classical subkey link in an own certificate", cat(ed("-", A), cv(B), ky(C, D)), []string{A, C, D}, []string{B}, "",
+			finding.Unprotected, []string{"1 ECDH (cv25519)", "1 of the 2 own usable", "a link with no target"}},
+		{"5: a revoked primary does not carry over to the next certificate", cat(ed("r", A), cv(B), ed("-", C), cv(D)), []string{C, D}, nil, "",
+			finding.Unprotected, []string{"1 own usable encryption keys: 1 ECDH (cv25519)", "1 revoked, expired or disabled"}},
+		{"6: a directory in a later, not own certificate outweighs a classical one", cat(ed("-", A), cv(B), ed("-", C), ky(D, E)), []string{A, B}, nil, E,
+			finding.Unknown, []string{"not a regular file"}},
+		{"7: only the primary has a file, hybrid subkey without one", cat(ed("-", A), ky(B, C)), []string{A}, nil, "",
+			finding.Protected, []string{"1 own usable encryption keys: 1 Kyber", "1 of the 1 own usable encryption keys without a secret key file here"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if len(c.dangling) > 0 && runtime.GOOS == "windows" {
+				t.Skip("symlinks need a privilege Windows runners do not grant by default")
+			}
+			f := &fake{version: v25, listing: strings.Join(c.listing, "\n") + "\n"}
+			s := sys(t, "linux", f, c.own...)
+			os.MkdirAll(s.Path("/home/u/.gnupg/private-keys-v1.d"), 0o700)
+			for _, g := range c.dangling {
+				if err := os.Symlink(s.Path("/nowhere", g), key(s, g)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.dir != "" {
+				if err := os.Mkdir(key(s, c.dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := one(t, s)
+			if got.Status != c.want {
+				t.Fatalf("%s: %+v", got.Status, got)
+			}
+			for _, want := range c.texts {
+				if !strings.Contains(got.Evidence+"; "+got.Detail, want) {
+					t.Errorf("no %q in %+v", want, got)
+				}
+			}
+		})
+	}
+}
