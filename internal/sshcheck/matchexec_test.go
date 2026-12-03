@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,40 +196,71 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 	}
 }
 
+// clientKex returns the client's `ssh -Q kex` list. Test configs that real
+// ssh parses may name only algorithms the client lists: ssh -G exits 255 on
+// an unknown KexAlgorithms name even in a block that does not apply
+// (docs/FACTS.md), and OpenSSH before 9.9, such as Windows' 9.5p2, lists no
+// mlkem768x25519-sha256.
+func clientKex(t *testing.T, ctx context.Context, c string) []string {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, c, "-Q", "kex").Output()
+	if err != nil {
+		t.Logf("%s -Q kex: %v", c, err)
+		return nil
+	}
+	return strings.Fields(string(out))
+}
+
+// auditConfig runs audit for one client with the given config text.
+func auditConfig(t *testing.T, ctx context.Context, c, body string) finding.Finding {
+	t.Helper()
+	cfg := filepath.ToSlash(filepath.Join(t.TempDir(), "config"))
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})
+	if len(fs) != 1 {
+		t.Fatalf("%q: %d findings", body, len(fs))
+	}
+	return fs[0]
+}
+
 // Host or Match patterns that name the probe hosts made audit report a
 // wrong protected (found by review on 523e0ec). With each, real ssh gives
-// example.com curve25519-sha256 but the probes mlkem768x25519-sha256.
+// example.com curve25519-sha256 but the probes mlkem768x25519-sha256. The
+// prescan stops these four before ssh parses them, so their mlkem name is
+// harmless on any client.
 func TestRealSSHProbePatterns(t *testing.T) {
 	tail := "\n    KexAlgorithms mlkem768x25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n"
 	for _, c := range realClients(t) {
 		t.Run(c, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			run := func(head string) finding.Finding {
-				cfg := filepath.ToSlash(filepath.Join(t.TempDir(), "config"))
-				if err := os.WriteFile(cfg, []byte(head+tail), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				fs := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})
-				if len(fs) != 1 {
-					t.Fatalf("%q: %d findings", head, len(fs))
-				}
-				return fs[0]
-			}
 			for _, head := range []string{
 				"Host pqcheck.invalid pqcheckdefaultprobe",
 				"Host p*",
 				"Match host=pq*",
 				"Match host \"pq*,x\"",
 			} {
-				if f := run(head); f.Status != finding.Unknown || !strings.Contains(f.Detail, "probe name") {
+				if f := auditConfig(t, ctx, c, head+tail); f.Status != finding.Unknown || !strings.Contains(f.Detail, "probe name") {
 					t.Errorf("%q: got %+v", head, f)
 				}
 			}
 			// Control: a block for another host leaves the default classical.
-			if f := run("Host github.com"); f.Status != finding.Unprotected ||
+			// Only names every client lists.
+			control := "Host github.com\n    KexAlgorithms diffie-hellman-group14-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n"
+			if f := auditConfig(t, ctx, c, control); f.Status != finding.Unprotected ||
 				!strings.HasPrefix(f.Evidence, "first preference: curve25519-sha256") {
 				t.Errorf("control: got %+v", f)
+			}
+			// Second control with the hybrid, only where the client lists it.
+			if slices.Contains(clientKex(t, ctx, c), "mlkem768x25519-sha256") {
+				if f := auditConfig(t, ctx, c, "Host github.com"+tail); f.Status != finding.Unprotected ||
+					!strings.HasPrefix(f.Evidence, "first preference: curve25519-sha256") {
+					t.Errorf("mlkem control: got %+v", f)
+				}
+			} else {
+				t.Logf("%s lists no mlkem768x25519-sha256; mlkem control skipped", c)
 			}
 		})
 	}
