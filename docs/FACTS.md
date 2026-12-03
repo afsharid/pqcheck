@@ -119,6 +119,22 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` printed
   `kex: algorithm: sntrup761x25519-sha512`.
 
+### Docker image `golang:1.27` (observed 2026-12-03, linux/arm64)
+
+Observed in that image only; it says nothing about other Linux systems.
+Image digest `sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5`,
+Debian GNU/Linux 13 (trixie), go1.27.4.
+
+- `ssh -V`: `OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.9 29 Sep 2026`.
+- `ssh -G pqcheck.invalid` kexalgorithms: `mlkem768x25519-sha256,
+  sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,
+  curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,
+  ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,
+  diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,
+  diffie-hellman-group14-sha256`.
+- `pqcheck verify ssh github.com` there: `negotiated mlkem768x25519-sha256;
+  host key ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`.
+
 ## Unverified
 
 Check each before relying on it.
