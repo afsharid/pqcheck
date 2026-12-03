@@ -47,13 +47,18 @@ jobs:
           Get-Command ssh -All | Format-Table -AutoSize Source, Version
           $builtin = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
           if (Test-Path $builtin) {
+            # ssh -V writes to stderr; 2>&1 keeps it in the log.
             & $builtin -V 2>&1 | Write-Output
-            & $builtin -Q kex
-            & $builtin -G pqcheck.invalid 2>$null | Select-String '^kexalgorithms '
+            if ($LASTEXITCODE -ne 0) { Write-Output "ssh -V exit $LASTEXITCODE"; exit 1 }
+            $kex = & $builtin -Q kex
+            if ($LASTEXITCODE -ne 0 -or -not $kex) { Write-Output "ssh -Q kex exit $LASTEXITCODE or empty"; exit 1 }
+            $kex | Write-Output
+            $g = & $builtin -G pqcheck.invalid 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $g) { Write-Output "ssh -G exit $LASTEXITCODE or empty"; exit 1 }
+            $g | Select-String '^kexalgorithms '
           } else {
             Write-Output "no $builtin"
           }
-          $global:LASTEXITCODE = 0
           ./pqcheck-ci.exe audit --json | Tee-Object -FilePath audit-pwsh.json
           $code = $LASTEXITCODE
           Write-Output "exit code: $code"
