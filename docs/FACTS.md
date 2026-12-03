@@ -1213,6 +1213,11 @@ Check each before relying on it.
 - Windows: whether the in-place write keeps an ACL with inherited entries,
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
+- `audit` looks at each ssh config path with `os.Stat` and opens only a
+  regular file (`openRegular`, round 5), so a FIFO, device or directory
+  gives `unknown` without being opened; a FIFO put at the path between
+  that `os.Stat` and the open is still opened, and that open blocks. The
+  window is not closed and not tested.
 - Windows, outside the test hooks: whether `pinFile` refuses a file
   replaced by a real concurrent process (the swaps of job 144532355144,
   above, are made by the test hooks `beforeReplace` and `pinOpen` at fixed
