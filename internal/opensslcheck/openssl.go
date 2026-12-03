@@ -6,10 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -71,58 +68,12 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	return out
 }
 
-// executables returns the openssl executables on PATH in PATH order, each
-// file once (compared through symlinks). Relative PATH entries are skipped.
-func executables(s machine.System) []string {
-	sep, name := ":", "openssl"
-	if s.GOOS == "windows" {
-		sep, name = ";", "openssl.exe"
-	}
-	var out []string
-	seen := map[string]bool{}
-	for _, dir := range strings.Split(s.Getenv("PATH"), sep) {
-		if !isAbs(s, dir) {
-			continue
-		}
-		p := filepath.Join(dir, name)
-		local := s.Path(p)
-		fi, err := os.Stat(local)
-		// The execute bits are checked where the file system has them.
-		if err != nil || !fi.Mode().IsRegular() || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0) {
-			continue
-		}
-		key := local
-		if r, err := filepath.EvalSymlinks(local); err == nil {
-			key = r
-		}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, p)
-		if len(out) == maxClients {
-			break
-		}
-	}
-	return out
-}
+// executables returns the distinct openssl executables on PATH, in PATH
+// order (machine.Executables).
+func executables(s machine.System) []string { return machine.Executables(s, "openssl", maxClients) }
 
-// isAbs reports whether a PATH entry is absolute on s. On Windows that is a
-// drive path (C:\ or C:/) or a UNC path; tests, which set Root, may also
-// use a leading slash.
-func isAbs(s machine.System, dir string) bool {
-	if s.GOOS != "windows" {
-		return strings.HasPrefix(dir, "/")
-	}
-	if len(dir) >= 3 && dir[1] == ':' && (dir[2] == '\\' || dir[2] == '/') {
-		c := dir[0] | 0x20
-		return c >= 'a' && c <= 'z'
-	}
-	if strings.HasPrefix(dir, `\\`) {
-		return true
-	}
-	return s.Root != "" && strings.HasPrefix(dir, "/")
-}
+// isAbs reports whether a PATH entry is absolute on s (machine.IsAbs).
+func isAbs(s machine.System, dir string) bool { return machine.IsAbs(s, dir) }
 
 func run(ctx context.Context, s machine.System, bin string, args ...string) ([]byte, error) {
 	for _, a := range allowed {
