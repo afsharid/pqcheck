@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/winreg"
 )
 
 // System is the machine the audit reads. Tests replace every field.
@@ -47,7 +49,7 @@ func Real() System {
 			cmd.Env = []string{"LC_ALL=C"}
 			return cmd.Output()
 		},
-		RegRead: readRegistry,
+		RegRead: winreg.String,
 	}
 }
 
