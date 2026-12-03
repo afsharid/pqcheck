@@ -179,6 +179,8 @@ func TestBitLocker(t *testing.T) {
 	}
 	for name, e := range map[string]map[string]string{
 		"relative SystemRoot": {"SystemRoot": `Windows`, "SystemDrive": "C:"},
+		"drive-relative":      {"SystemRoot": `C:Windows`, "SystemDrive": "C:"},
+		"double slash":        {"SystemRoot": "//win", "SystemDrive": "C:"},
 		"odd SystemDrive":     {"SystemRoot": "/win", "SystemDrive": "C: & calc"},
 		"no SystemDrive":      {"SystemRoot": "/win"},
 		"missing tool":        env,
@@ -193,17 +195,59 @@ func TestBitLocker(t *testing.T) {
 	}
 }
 
-func TestWinAbs(t *testing.T) {
-	for _, c := range []struct {
-		root, p string
-		want    bool
+func TestBitLockerSystemRoot(t *testing.T) {
+	for name, c := range map[string]struct {
+		root, reg string
+		regErr    error
+		runs      bool
+		detail    string
 	}{
-		{"", `C:\Windows`, true}, {"", "c:/Windows", true}, {"", "C:", false}, {"", `\Windows`, false},
-		{"", "/win", false}, {"/r", "/win", true}, {"", `\\srv\x`, false}, {"", "", false},
+		"UNC":              {root: `\\srv\share\Windows`, detail: "network path"},
+		"forward UNC":      {root: "//srv/share/Windows", detail: "network path"},
+		"device":           {root: `\\?\C:\Windows`, detail: "network path"},
+		"dot-dot":          {root: `/win\..\x`, detail: "not in a form"},
+		"dot-dot slash":    {root: "/win/../x", detail: "not in a form"},
+		"registry differs": {root: "/win", reg: `D:\Windows`, detail: "differs from the registry"},
+		"registry matches": {root: "/win", reg: `/WIN\`, runs: true},
+		"registry unread":  {root: "/win", regErr: errors.New("access denied"), runs: true},
+		"registry not set": {root: "/win", regErr: errors.New("absent"), runs: true},
 	} {
-		if got := winAbs(machine.System{Root: c.root}, c.p); got != c.want {
-			t.Errorf("%q root %q: %v", c.p, c.root, got)
-		}
+		t.Run(name, func(t *testing.T) {
+			var calls []call
+			s := newSys(t, "windows", map[string]string{"SystemRoot": c.root, "SystemDrive": "C:"}, bdeOn, nil, &calls)
+			var asked []string
+			s.RegRead = func(k, v string) (string, error) {
+				asked = append(asked, k+" "+v)
+				return c.reg, c.regErr
+			}
+			write(t, s.Path(`/win\System32\manage-bde.exe`), "")
+			f := one(t, s)
+			if c.runs != (len(calls) == 1) || (c.runs && f.Status != finding.Protected) || (!c.runs && f.Status != finding.Unknown) {
+				t.Fatalf("%+v calls %+v", f, calls)
+			}
+			if !strings.Contains(f.Detail, c.detail) {
+				t.Fatalf("detail %q, want %q", f.Detail, c.detail)
+			}
+			if c.reg != "" && (len(asked) != 1 || asked[0] != regCurrentVersion+" SystemRoot") {
+				t.Fatalf("registry reads %q", asked)
+			}
+		})
+	}
+}
+
+func TestDecodeOddUTF16(t *testing.T) {
+	even := utf16le("Protection Status: Protection On\r\n")
+	if got := decode([]byte(even)); !strings.Contains(got, "Protection On") {
+		t.Fatalf("even: %q", got)
+	}
+	if got := decode([]byte(even + "x")); got != "" {
+		t.Fatalf("odd: %q", got)
+	}
+	var calls []call
+	s := newSys(t, "windows", map[string]string{"SystemRoot": "/win", "SystemDrive": "C:"}, utf16le(strings.ReplaceAll(bdeOn, "\n", "\r\n"))+"x", nil, &calls)
+	write(t, s.Path(`/win\System32\manage-bde.exe`), "")
+	if f := one(t, s); f.Status != finding.Unknown || f.Evidence != "" {
+		t.Fatalf("%+v", f)
 	}
 }
 

@@ -1441,6 +1441,14 @@ needed. `protected` needs `Protection On` and `Fully Encrypted` with exit
 0; `unprotected` needs `Protection Off` and `Fully Decrypted` with exit 0;
 everything else, suspended protection and output in another language
 included, is `unknown`. It does not use `System.Volume.BitLockerProtection`.
+A `SystemRoot` that is a network path (two leading slashes or
+backslashes), has a `..` element, or differs, ignoring case and a
+trailing separator, from the REG_SZ value
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `SystemRoot` is
+`unknown` and manage-bde is not run. When that value cannot be read, the
+environment's `SystemRoot` is used as before (see "Unverified"). Output
+that holds a NUL byte but has an odd length is not decoded and is
+`unknown`.
 
 ### Messaging (read and observed 2026-12-03)
 
@@ -1878,6 +1886,11 @@ Check each before relying on it.
   non-default UserProgramFiles), its Windows uninstall registry key, and
   whether the installed release used the electron-builder rules read on
   the main branch, and who publishes the Snap and Flatpak packages.
+- The registry value `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
+  `SystemRoot`: name and REG_SZ type from memory of Windows, no primary
+  source read and not observed on a runner. If it is missing, of another
+  type or unreadable, `disk.bitlocker` falls back to the environment's
+  `SystemRoot`, which whoever starts pqcheck can set.
 - `manage-bde -status` on an encrypted volume: the strings `Protection On`
   and `Fully Encrypted` have not been observed (only `Protection Off` and
   `Fully Decrypted`, run 47197062702), nor the byte encoding pqcheck
