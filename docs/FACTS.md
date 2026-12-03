@@ -130,11 +130,99 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - The same guard held under `OpenSSH_10.0p2 Debian-7+deb13u4` in the
   `golang:1.27` image (pqcheck's `TestRealSSHMatchExecNeverRuns`).
 - Windows' own OpenSSH runs `Match exec` with `system(cmd)` and ignores
-  `SHELL`: `readconf.c` `execute_in_shell`, lines 540-541, `#ifdef WINDOWS
-  return system(cmd);`, PowerShell/openssh-portable commit
-  `0172cc6adb99d8b4324b8f0391b5b1fd6f39b2c6` (branch `latestw_all`).
-  pqcheck therefore also scans the config files for `Match ... exec` before
-  it runs `ssh -G`.
+  `SHELL`: see "Win32-OpenSSH" below. pqcheck therefore scans the config files
+  for `Match ... exec` before it runs `ssh -G`, on every system.
+
+### Win32-OpenSSH (read 2026-12-03)
+
+Sources: `https://raw.githubusercontent.com/PowerShell/openssh-portable/<tag>/<file>`,
+fetched with `curl` (exit 0); GitHub API through `gh api`.
+
+- `Match exec` ignores `SHELL`. `readconf.c` `execute_in_shell`:
+  `#ifdef WINDOWS` / `return system(cmd);` at lines 541-542 (`v9.5.0.0`),
+  543-544 (`v9.8.3.0`), 546-547 (`v10.0.0.0`), 540-541 (`v10.4.0.0`).
+  In `v10.4.0.0`, `contrib/win32/win32compat/inc/stdlib.h` line 7 is
+  `#define system w32_system`, and `contrib/win32/win32compat/misc.c`
+  `w32_system` (line 2119) calls `_wsystem(command_w)` (line 2132).
+- Hybrid key exchange first appears in the Windows build at `v10.0.0.0`:
+  - `contrib/win32/openssh/config.h.vs` defines neither `USE_MLKEM768X25519`
+    nor `USE_SNTRUP761X25519` in `v9.5.0.0` and `v9.8.3.0`; it defines both in
+    `v10.0.0.0` (lines 1772, 1775) and `v10.4.0.0` (lines 1777, 1780).
+  - `myproposal.h`: `v9.8.3.0` has a `#ifdef WINDOWS` block (line 27) whose
+    `KEX_SERVER_KEX` starts `curve25519-sha256`. `v9.5.0.0` has no such block
+    and starts with `sntrup761x25519-sha512@openssh.com`, but `kex.c` lines
+    119-120 compile that entry only under `USE_SNTRUP761X25519`, and
+    `readconf.c` line 2818 filters the default list with
+    `match_filter_allowlist(KEX_CLIENT_KEX, all_kex)`; the effective default
+    therefore starts `curve25519-sha256` (read from source, not run).
+    `v10.0.0.0` and `v10.4.0.0` start `mlkem768x25519-sha256`,
+    `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`.
+- Releases (https://github.com/PowerShell/Win32-OpenSSH/releases):
+  `10.4.0.0p1-Preview` (2026-10-20, "Upstream changes from OpenSSH 10.1p1,
+  10.2p1, 10.3p1, and 10.4p1"), `10.0.0.0p2-Preview` (2025-10-27, "Fix #2391:
+  add support for mlkem768x25519-sha256 and sntrup761x25519-sha512"),
+  `v9.8.3.0p2-Preview` (2025-04-18). Each body begins "This is a
+  preview-release (non-production ready)".
+- winget: `manifests/m/Microsoft/OpenSSH/Preview/10.4.0.0/Microsoft.OpenSSH.Preview.yaml`
+  in https://github.com/microsoft/winget-pkgs says `PackageIdentifier:
+  Microsoft.OpenSSH.Preview`, `PackageVersion: 10.4.0.0`. The project wiki
+  (Install-Win32-OpenSSH) says Preview releases are on WinGet from release
+  8.9.1.0. The supported build is the in-box Feature on Demand, serviced by
+  Windows Update (Microsoft Learn, "Microsoft supports and services this
+  version through Windows Update", https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse).
+- Configuration paths. Microsoft Learn, "OpenSSH Server configuration"
+  (ms.date 2025-08-05,
+  https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_server_configuration):
+  the client reads "-F", then "%userprofile%\.ssh\config", then
+  "%programdata%\ssh\ssh_config".
+
+### Linux OpenSSH client versions (read 2026-12-03)
+
+Package pages, fetched with `curl`:
+
+| Distribution | `openssh-client(s)` | Source |
+|---|---|---|
+| Debian 12 bookworm | `1:9.2p1-2+deb12u10` | https://packages.debian.org/bookworm/openssh-client |
+| Debian 13 trixie | `1:10.0p1-7+deb13u4` (its `ssh -V` prints `OpenSSH_10.0p2 Debian-7+deb13u4`, see the Docker entry) | https://packages.debian.org/trixie/openssh-client |
+| Ubuntu 24.04 noble | `1:9.6p1-3ubuntu13.20` | https://packages.ubuntu.com/noble-updates/openssh-client |
+| Ubuntu 26.04 resolute | `1:10.2p1-2ubuntu3.8` | https://packages.ubuntu.com/resolute-updates/openssh-client |
+| Fedora 44 | `openssh-10.2p1-16.fc44` (FEDORA-2026-a2ed02274a, stable 2026-10-24) | https://bodhi.fedoraproject.org/updates/?packages=openssh&releases=F44&status=stable |
+| Fedora 45 | `openssh-10.6p1-1.fc45` (FEDORA-2026-844fdf9ca7, stable 2026-11-25) | same, `releases=F45` |
+| RHEL 9.8 | OpenSSH 9.9 ("over OpenSSH 8.7, which was provided in RHEL 9.7") | https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/9.8_release_notes/new-features |
+| RHEL 10 | OpenSSH 9.9 | https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/whats_new-rhel_10_0_new_features_and_enhancements_security |
+| Arch Linux | `10.6p2-1` (built 2026-11-12) | https://archlinux.org/packages/core/x86_64/openssh/json/ |
+| openSUSE Leap 16.1 | `openssh-clients-10.3p1-160100.2.4` | https://download.opensuse.org/distribution/leap/16.1/repo/oss/x86_64/ |
+| openSUSE Leap 16.0 | `openssh-clients-10.0p2-160000.2.2` (base repo) | https://download.opensuse.org/distribution/leap/16.0/repo/oss/x86_64/ |
+
+### Linux system-wide KexAlgorithms (read 2026-12-03)
+
+- Fedora and RHEL: `0011-openssh-8.7p1-redhat.patch`
+  (https://src.fedoraproject.org/rpms/openssh/raw/f45/f/0011-openssh-8.7p1-redhat.patch)
+  adds to `ssh_config` `Include /etc/ssh/ssh_config.d/*.conf` (line 34) and
+  `Match final all` (line 43) with `Include
+  /etc/crypto-policies/back-ends/openssh.config` (line 45). `Match final
+  all` is not `exec`; pqcheck's prescan passes it.
+- crypto-policies `tests/outputs/DEFAULT-openssh.txt` at the commit each
+  package spec names in `%global git_commit`
+  (https://gitlab.com/redhat-crypto/fedora-crypto-policies/-/raw/<commit>/tests/outputs/DEFAULT-openssh.txt):
+  - Fedora 44 (`19878fea4c5f…`, spec branch `f44`), Fedora 45
+    (`6488aefe8b46…`, `f45`) and CentOS Stream 10 (`4dcd294c74c0…`, `c10s`):
+    `KexAlgorithms mlkem768x25519-sha256,mlkem768nistp256-sha256,mlkem1024nistp384-sha384,curve25519-sha256,…`.
+    pqcheck cannot run the second and third, so `verify ssh` reports
+    `unknown` when one of them would come before the negotiated algorithm.
+  - CentOS Stream 9 (`65b74f7c0a5f…`, `c9s`): `KexAlgorithms
+    curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,…`,
+    classical only.
+- RHEL 10.1 release notes: hybrid ML-KEM is "enabled in LEGACY, DEFAULT,
+  and FUTURE cryptographic policies with the highest priorities"
+  (https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/whats_new-rhel_10_1_new_features_and_enhancements_security).
+  RHEL 9.8 release notes: `mlkem768x25519-sha256` for OpenSSH comes "when you
+  use the PQ system-wide cryptographic policy".
+- Debian 12 and 13: `ssh_config` on salsa.debian.org branches `bookworm` and
+  `trixie` has no `KexAlgorithms` line. Ubuntu 24.04 and 26.04:
+  `debian/patches/debian-config.patch` on branches `ubuntu/noble-updates` and
+  `ubuntu/resolute-updates` adds no `KexAlgorithms` line. Arch Linux:
+  `PKGBUILD` lines 99-101 only prepend `Include /etc/ssh/ssh_config.d/*.conf`.
 
 ### CI runners (run 47111717374, 2026-12-03, commit 2e40db7)
 
@@ -213,7 +301,13 @@ Check each before relying on it.
 
 - Windows: which OpenSSH version ships with current Windows 11, and whether
   it offers `mlkem768x25519-sha256`. Windows TLS (Schannel) hybrid support.
-- Linux: default OpenSSH and OpenSSL versions per major distribution.
+- Linux: default OpenSSL versions per distribution. Not looked up this round.
+- openSUSE Leap 16.1: whether `openssh-clients` includes the crypto-policies
+  back end in `ssh_config`. Its package sources on build.opensuse.org were not
+  reachable to the researcher (HTTP 403), and pqcheck did not check them.
+- RHEL point releases other than 9.8 and 10.0/10.1, and exact RHEL RPM
+  releases: RHEL repositories need a subscription; CentOS Stream specs are
+  used as proxies above.
 - Whether Go's `crypto/tls` exposes the negotiated group in
   `ConnectionState`, and from which Go version.
 - age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
