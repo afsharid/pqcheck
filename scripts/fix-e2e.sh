@@ -5,6 +5,9 @@
 # config byte for byte as before (cmp), for an existing config, a CRLF
 # config, and no config at all (the classical default then comes from a
 # file in the container's /etc/ssh/ssh_config.d, which fix must not touch).
+# The written KexAlgorithms line must start with the first hybrid of the
+# client's built-in default: mlkem768x25519-sha256 on OpenSSH 10, an
+# sntrup761x25519-sha512 name on OpenSSH 9.
 #
 # Usage: scripts/fix-e2e.sh [image...]   (needs docker and go)
 set -eu
@@ -20,6 +23,11 @@ echo "== $image"
 docker run --rm --network none -v "$bin:/pq:ro" "$image" sh -eu -c '
 command -v ssh >/dev/null || { echo "FAIL no ssh in this image"; exit 1; }
 ssh -V
+case "$(ssh -V 2>&1)" in
+OpenSSH_1[0-9].*) want_first=mlkem768x25519-sha256 ;;
+OpenSSH_9.*) want_first="sntrup761x25519-sha512*" ;;
+*) echo "FAIL no expected first hybrid for $(ssh -V 2>&1)"; exit 1 ;;
+esac
 # The bind mount keeps the host mode (0700 on Linux); see account-home-repro.sh.
 install -m 0755 /pq/pqcheck /usr/local/bin/pqcheck
 useradd -m u
@@ -51,6 +59,13 @@ roundtrip() { # roundtrip <label> <printf body or empty for none> [HOME override
 	if [ -n "$body" ]; then cmp -s /tmp/orig /home/u/.ssh/config && r=same || r=changed; check "$label: fix writes nothing" same "$r"; fi
 	[ "$(ls -la /home/u)" = "$home0" ] && r=same || r=changed; check "$label: home after fix" same "$r"
 	c=$(code "$envs pqcheck fix --apply"); check "$label: apply exit" 0 "$c"; show_on_fail 0 "$c"
+	line=$(grep -m1 "^+.*KexAlgorithms" /tmp/fixout | tr -d "\r" | sed "s/^+[[:space:]]*KexAlgorithms[[:space:]]*//" || true)
+	echo "     written: KexAlgorithms $line"
+	first=$(printf "%s\n" "$line" | sed "s/^\^//" | cut -d, -f1)
+	case "$first" in $want_first) r=yes ;; *) r="no ($first)" ;; esac
+	check "$label: written line starts with $want_first" yes "$r"
+	tr -d "\r" < /home/u/.ssh/config | sed "s/^[[:space:]]*//" | grep -qxF "KexAlgorithms $line" && r=yes || r=no
+	check "$label: that line is in the file" yes "$r"
 	check "$label: audit after apply" "[protected]" "$(verdict "$envs")"
 	if [ -n "$body" ]; then
 		check "$label: mode kept" 640 "$(stat -c %a /home/u/.ssh/config)"

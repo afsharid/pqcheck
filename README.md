@@ -229,6 +229,13 @@ What it writes, and where:
   own OpenSSH 9.5 next to Git's ssh) means no line at all; `fix` says
   which client lacks one. An ssh program pqcheck did not find that reads
   the same file must know these names too.
+- Their order: first those in the built-in default of the first client
+  that is not yet protected, in that order (`ssh -F none -o
+  CanonicalizeHostname=no -G pqcheck.invalid`, which reads no config file
+  and opens no connection), then the rest in the order of pqcheck's table
+  (`internal/sshcheck/algos.go`). The order `ssh -Q kex` lists names in is
+  not a preference and is not used. When `-F none -G` fails or prints no
+  `kexalgorithms` line, the table order alone is used and the plan says so.
 - The smallest edit: if a `KexAlgorithms` line already sets the default
   (before any `Host` or `Match` line, or in a `Host *` block), its value
   gets the hybrids in front of its own names, its `^` kept; otherwise one
