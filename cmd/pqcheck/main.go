@@ -15,6 +15,7 @@ import (
 	"github.com/afsharid/pqcheck/internal/finding"
 	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
+	"github.com/afsharid/pqcheck/internal/tlscheck"
 )
 
 const usage = `pqcheck — post-quantum protection check for personal computers
@@ -25,6 +26,9 @@ Usage:
       Writes no file and opens no network connection.
   pqcheck verify ssh [--json] [--ssh <path>] <host>
       Runs one real SSH key exchange with host and reports what was negotiated.
+  pqcheck verify tls [--json] <host[:port]>
+      Runs one real TLS handshake with host (port 443 by default) and reports
+      the key exchange group it negotiated.
   pqcheck fix
       Not implemented yet.
 
@@ -43,6 +47,16 @@ password or agent request. A hybrid result is protected only when nothing
 pqcheck skipped comes before it and the host key matches your known_hosts.
 It connects directly, even when your config sets ProxyJump or ProxyCommand.
 
+verify tls: prints "connecting to host:port", makes one TCP connection and one
+TLS handshake with Go's crypto/tls, verifies the certificate against your
+system's roots, and closes without sending application data. It offers the
+hybrids X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 and the
+classical groups x25519, secp256r1, secp384r1 and secp521r1. protected needs
+TLS 1.3, a hybrid group and a verified certificate. A classical group or TLS
+1.2 is unprotected; a certificate or connection failure is unknown. The result
+covers that server and the network path, not your browser: browsers use their
+own TLS code (see audit). It connects directly, without a proxy.
+
 ssh -G never runs commands from your config here: a config that needs
 "Match exec" gives unknown.
 
@@ -57,6 +71,9 @@ var (
 	}
 	verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
 		return sshcheck.Verifier{Log: log, SSH: sshPath}.Verify(ctx, host)
+	}
+	verifyTLS = func(ctx context.Context, target string, log io.Writer) finding.Finding {
+		return tlscheck.Verifier{Log: log}.Verify(ctx, target)
 	}
 )
 
@@ -125,9 +142,12 @@ func audit(args []string, stdout, stderr io.Writer) int {
 }
 
 func verify(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "ssh" {
-		fmt.Fprintf(stderr, "pqcheck verify: want \"verify ssh <host>\"\n\n%s", usage)
+	if len(args) == 0 || (args[0] != "ssh" && args[0] != "tls") {
+		fmt.Fprintf(stderr, "pqcheck verify: want \"verify ssh <host>\" or \"verify tls <host[:port]>\"\n\n%s", usage)
 		return report.ExitUsage
+	}
+	if args[0] == "tls" {
+		return verifyTLSCmd(args[1:], stdout, stderr)
 	}
 	fs := newFlagSet("verify ssh", stderr)
 	asJSON := fs.Bool("json", false, "print findings as JSON")
@@ -144,6 +164,27 @@ func verify(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	return emit([]finding.Finding{verifySSH(ctx, pos[0], *sshPath, stderr)}, *asJSON, stdout, stderr)
+}
+
+func verifyTLSCmd(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("verify tls", stderr)
+	asJSON := fs.Bool("json", false, "print findings as JSON")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(stderr, "pqcheck verify tls: want exactly one host[:port], for example: pqcheck verify tls example.com")
+		return report.ExitUsage
+	}
+	if _, _, err := tlscheck.ParseTarget(pos[0]); err != nil {
+		fmt.Fprintln(stderr, "pqcheck verify tls:", err)
+		return report.ExitUsage
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return emit([]finding.Finding{verifyTLS(ctx, pos[0], stderr)}, *asJSON, stdout, stderr)
 }
 
 // emit renders findings and returns the exit code for them.

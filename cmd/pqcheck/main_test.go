@@ -69,6 +69,16 @@ func TestUsageErrors(t *testing.T) {
 		{"verify", "ssh", "a", "b"},
 		{"verify", "ssh", "--nosuch", "a"},
 		{"verify", "ssh", "-oProxyCommand=x"},
+		{"verify", "tls"},
+		{"verify", "tls", "a", "b"},
+		{"verify", "tls", "--nosuch", "a"},
+		{"verify", "tls", "-x"},
+		{"verify", "tls", "--", "-x"},
+		{"verify", "tls", "https://example.com"},
+		{"verify", "tls", "example.com/path"},
+		{"verify", "tls", "exa mple.com"},
+		{"verify", "tls", "example.com\n"},
+		{"verify", "tls", "example.com:0"},
 	} {
 		if code, _, _ := runArgs(args...); code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
@@ -81,6 +91,7 @@ func TestHelpExitsZero(t *testing.T) {
 		{"help"}, {"--help"}, {"-h"},
 		{"audit", "--help"}, {"audit", "-h"}, {"verify", "--help"}, {"verify", "ssh", "--help"},
 		{"verify", "ssh", "github.com", "-h"}, {"fix", "--help"},
+		{"verify", "tls", "--help"}, {"verify", "tls", "example.com", "-h"},
 	} {
 		code, out, _ := runArgs(args...)
 		if code != 0 || !strings.Contains(out, "Exit codes:") {
@@ -122,5 +133,33 @@ func TestOutputWriteErrorExitsTwo(t *testing.T) {
 	stubAudit(t, finding.Finding{Status: finding.Protected, Evidence: "e"})
 	if code := run([]string{"audit"}, failWriter{}, io.Discard); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
+	}
+}
+
+func TestVerifyTLSArgs(t *testing.T) {
+	old := verifyTLS
+	t.Cleanup(func() { verifyTLS = old })
+	var got string
+	verifyTLS = func(_ context.Context, target string, _ io.Writer) finding.Finding {
+		got = target
+		return finding.Finding{ID: "tls.verify", Status: finding.Protected, Evidence: "negotiated X25519MLKEM768 (0x11EC), TLS 1.3"}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"verify", "tls", "example.com"}, "example.com"},
+		{[]string{"verify", "tls", "--json", "example.com:8443"}, "example.com:8443"},
+		{[]string{"verify", "tls", "[::1]:443", "--json"}, "[::1]:443"},
+	} {
+		got = ""
+		if code, _, errOut := runArgs(c.args...); code != 0 || got != c.want {
+			t.Errorf("%v: exit %d target %q stderr %q", c.args, code, got, errOut)
+		}
+	}
+	code, out, _ := runArgs("verify", "tls", "--json", "example.com")
+	var fs []finding.Finding
+	if err := json.Unmarshal([]byte(out), &fs); err != nil || code != 0 || len(fs) != 1 || fs[0].Status != finding.Protected {
+		t.Fatalf("exit %d output %q err %v", code, out, err)
 	}
 }
