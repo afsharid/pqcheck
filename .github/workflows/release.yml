@@ -180,6 +180,21 @@ jobs:
           esac
           echo "HOST_BINARY=$host" >> "$GITHUB_ENV"
           : > "$RUNNER_TEMP/installed.txt"
+      - name: README's signature check, Windows form (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        working-directory: art/dist
+        run: |
+          Copy-Item ..\allowed_signers allowed_signers
+          $exe = 'pqcheck_windows_amd64.exe'
+          cmd /c "C:\Windows\System32\OpenSSH\ssh-keygen.exe -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS"
+          if ($LASTEXITCODE -ne 0) { Write-Output "ssh-keygen exit $LASTEXITCODE"; exit 1 }
+          $got = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $line = Select-String " $exe`$" SHA256SUMS
+          Write-Output "Get-FileHash: $got"
+          Write-Output "SHA256SUMS:   $line"
+          if (@($line).Count -ne 1 -or -not $line.Line.StartsWith($got.ToLower() + '  ')) { Write-Output 'hashes differ'; exit 1 }
+          Remove-Item allowed_signers
 
       - name: serve the release on 127.0.0.1 (Linux, macOS)
         if: runner.os != 'Windows'
@@ -240,6 +255,17 @@ jobs:
           $env:PQCHECK_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bin-pwsh-file'
           ./install.ps1
           Add-Content -Path (Join-Path $env:RUNNER_TEMP 'installed.txt') -Value (Join-Path $env:PQCHECK_INSTALL_DIR 'pqcheck.exe')
+
+      # Information only: whether copies written by install.ps1 carry the
+      # Mark of the Web (docs/FACTS.md, Unverified).
+      - name: Mark of the Web on the installed copies (Windows, information)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($f in Get-Content (Join-Path $env:RUNNER_TEMP 'installed.txt')) {
+            $z = Get-Item -LiteralPath $f -Stream Zone.Identifier -ErrorAction SilentlyContinue
+            if ($z) { Write-Output "$f has Zone.Identifier" } else { Write-Output "$f has no Zone.Identifier" }
+          }
 
       - name: Homebrew formula from a local tap (macOS)
         if: runner.os == 'macOS'
