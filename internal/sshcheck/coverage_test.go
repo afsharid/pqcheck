@@ -220,7 +220,7 @@ func TestCoverSymlink(t *testing.T) {
 	if err := sc.file(real, dir, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := sc.cover(readReport{understood: true, files: []string{link}}, ""); err != nil {
+	if _, err := sc.cover(readReport{understood: true, files: []string{link}}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(sc.scanned) != 1 {
@@ -240,7 +240,7 @@ func TestCoverWindowsSpellings(t *testing.T) {
 	}
 	for _, v := range []string{strings.ToUpper(p), strings.ReplaceAll(p, `\`, "/"), strings.ToLower(strings.ReplaceAll(p, `\`, "/"))} {
 		n := len(sc.scanned)
-		if err := sc.cover(readReport{understood: true, files: []string{v}}, ""); err != nil || len(sc.scanned) != n {
+		if _, err := sc.cover(readReport{understood: true, files: []string{v}}, ""); err != nil || len(sc.scanned) != n {
 			t.Errorf("%s: err %v, scanned %d -> %d", v, err, n, len(sc.scanned))
 		}
 	}
@@ -361,5 +361,81 @@ func TestLookupAccountHomeIgnoresHOME(t *testing.T) {
 	t.Setenv("USERPROFILE", t.TempDir())
 	if got, err := lookupAccountHome(); err != nil || got != want {
 		t.Fatalf("with another HOME: %q, %v; want %q", got, err, want)
+	}
+}
+
+// The release line must come before the first "Reading configuration
+// data" line; a log in another order is not one pqcheck knows.
+func TestParseReadReportOrder(t *testing.T) {
+	for name, rel := range releaseLines {
+		if r := parseReadReport(readPrefix + "/a\n" + rel); r.understood {
+			t.Errorf("%s after Reading: understood", name)
+		}
+	}
+}
+
+// Fake ssh: a scanned file changes, or is replaced, while ssh -G runs.
+// ssh may then have read content the scan never saw.
+func TestAuditFakeSSHFileChangesDuringRun(t *testing.T) {
+	fakeAccountHome(t, t.TempDir())
+	for _, mode := range []string{"content", "replaced"} {
+		cfg := writeFile(t, filepath.Join(t.TempDir(), "config"), "Host *\n    KexAlgorithms mlkem768x25519-sha256\n")
+		fakeSSHRaw(t, func(args ...string) (string, string, error) {
+			if args[0] == "-V" {
+				return "", "OpenSSH_fake\n", nil
+			}
+			switch mode {
+			case "content":
+				writeFile(t, cfg, "Host *\n    KexAlgorithms mlkem768x25519-sha256\nMatch exec true\n")
+			case "replaced":
+				tmp := writeFile(t, cfg+".new", "Host *\n    KexAlgorithms mlkem768x25519-sha256\n")
+				if err := os.Rename(tmp, cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return mlkemG, fakeRelease + readPrefix + cfg + "\n", nil
+		})
+		// A replaced file is a new file to os.SameFile: the first run's
+		// report then names an unscanned file, and the second run another.
+		f := auditOne(t, Options{ConfigFile: cfg})
+		want := map[string]string{"content": "changed while pqcheck read it", "replaced": "could not confirm"}[mode]
+		if f.Status != finding.Unknown || !strings.Contains(f.Detail, want) {
+			t.Errorf("%s: got %+v", mode, f)
+		}
+	}
+}
+
+// Fake ssh: the first run reads a file the prescan had not scanned; pqcheck
+// scans it and decides from a second run. If that run reads yet another
+// new file, the result is unknown.
+func TestAuditFakeSSHSecondRun(t *testing.T) {
+	fakeAccountHome(t, t.TempDir())
+	cfg := writeFile(t, filepath.Join(t.TempDir(), "config"), "")
+	extra := writeFile(t, filepath.Join(t.TempDir(), "sys", "ssh_config"), "Host *\n    KexAlgorithms mlkem768x25519-sha256\n")
+	another := writeFile(t, filepath.Join(t.TempDir(), "sys2", "ssh_config"), "Host x\n")
+	for _, grow := range []bool{false, true} {
+		runs := 0
+		fakeSSHRaw(t, func(args ...string) (string, string, error) {
+			if args[0] == "-V" {
+				return "", "OpenSSH_fake\n", nil
+			}
+			runs++
+			e := fakeRelease + readPrefix + cfg + "\n" + readPrefix + extra + "\n"
+			if grow && runs%2 == 0 {
+				e += readPrefix + another + "\n"
+			}
+			return mlkemG, e, nil
+		})
+		f := auditOne(t, Options{ConfigFile: cfg})
+		// Two runs per placeholder; a failed first placeholder stops there.
+		if want := map[bool]int{false: 4, true: 2}[grow]; runs != want {
+			t.Errorf("grow=%v: %d ssh -G runs, want %d", grow, runs, want)
+		}
+		switch {
+		case !grow && f.Status != finding.Protected:
+			t.Errorf("second run agrees: got %+v", f)
+		case grow && (f.Status != finding.Unknown || !strings.Contains(f.Detail, "second")):
+			t.Errorf("second run grows: got %+v", f)
+		}
 	}
 }

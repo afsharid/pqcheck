@@ -1,6 +1,7 @@
 package sshcheck
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -37,20 +38,23 @@ var errCoverage = errors.New("pqcheck could not confirm that it checked every ss
 type readReport struct {
 	// files are the paths in the order ssh logged them, each once.
 	files []string
-	// understood is true when the release line was seen, so the log is in
-	// the expected form. A run that reads no file at all is understood with
-	// no files; one whose log pqcheck cannot read is not understood.
+	// understood is true when the release line was seen before any
+	// "Reading configuration data" line, so the log is in the expected
+	// form. A run that reads no file at all is understood with no files;
+	// one whose log pqcheck cannot read is not understood.
 	understood bool
 }
 
 func parseReadReport(stderr string) readReport {
 	var r readReport
+	readSeen := false
 	for _, line := range strings.Split(stderr, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if isReleaseLine(line) {
+		if isReleaseLine(line) && !readSeen {
 			r.understood = true
 		}
 		if p, ok := strings.CutPrefix(line, readPrefix); ok && p != "" {
+			readSeen = true
 			dup := false
 			for _, f := range r.files {
 				dup = dup || f == p
@@ -67,36 +71,64 @@ func parseReadReport(stderr string) readReport {
 // reading must be one pqcheck scanned (the same file, compared with
 // os.SameFile, so symlinks, case and separators do not matter); a file it
 // did not scan is scanned now, without following its Include lines, whose
-// files ssh reports on their own. user, the file pqcheck takes for the user
-// configuration, must be among the reported files when it exists.
-func (sc *scanner) cover(rep readReport, user string) error {
+// files ssh reports on their own, and counted in added. user, the file
+// pqcheck takes for the user configuration, must be among the reported
+// files when it exists.
+func (sc *scanner) cover(rep readReport, user string) (added int, err error) {
 	if !rep.understood {
-		return fmt.Errorf("%w: `ssh -v -G` printed no %q line, so pqcheck cannot tell which config files it read", errCoverage, releasePrefix+"...")
+		return 0, fmt.Errorf("%w: `ssh -v -G` printed no %q line before the config files it read, so pqcheck cannot tell which config files it read", errCoverage, releasePrefix+"...")
 	}
 	var read []os.FileInfo
 	for _, p := range rep.files {
 		if len(p) >= debugPathMax {
-			return fmt.Errorf("%w: ssh reports reading a config file whose path it cut to %d bytes: %s", errCoverage, debugPathMax, p)
+			return added, fmt.Errorf("%w: ssh reports reading a config file whose path it cut to %d bytes: %s", errCoverage, debugPathMax, p)
 		}
 		local, ok := sc.localPath(p)
 		if !ok {
-			return fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot map to a file", errCoverage, p)
+			return added, fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot map to a file", errCoverage, p)
 		}
 		fi, err := os.Stat(local)
 		if err != nil {
-			return fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot open: %v", errCoverage, p, err)
+			return added, fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot open: %v", errCoverage, p, err)
 		}
 		read = append(read, fi)
-		if sameAny(sc.scanned, fi) {
+		if sc.wasScanned(fi) {
 			continue
 		}
 		if err := sc.file(local, "", -1); err != nil {
-			return err
+			return added, err
 		}
+		added++
 	}
 	if user != "" {
 		if fi, err := os.Stat(user); err == nil && !sameAny(read, fi) {
-			return fmt.Errorf("%w: %s exists and pqcheck takes it for your user config, but ssh does not report reading it", errCoverage, user)
+			return added, fmt.Errorf("%w: %s exists and pqcheck takes it for your user config, but ssh does not report reading it", errCoverage, user)
+		}
+	}
+	return added, nil
+}
+
+func (sc *scanner) wasScanned(fi os.FileInfo) bool {
+	for _, s := range sc.scanned {
+		if os.SameFile(s.info, fi) {
+			return true
+		}
+	}
+	return false
+}
+
+// unchanged reports an error when a scanned file is no longer the same
+// file or no longer has the content the scan read: ssh may then have read
+// something the scan did not.
+func (sc *scanner) unchanged() error {
+	for _, s := range sc.scanned {
+		fi, err := os.Stat(s.path)
+		if err != nil || !os.SameFile(fi, s.info) {
+			return fmt.Errorf("%w: %s was replaced while pqcheck read it", errCoverage, s.path)
+		}
+		data, err := os.ReadFile(s.path)
+		if err != nil || sha256.Sum256(data) != s.sum {
+			return fmt.Errorf("%w: %s changed while pqcheck read it", errCoverage, s.path)
 		}
 	}
 	return nil

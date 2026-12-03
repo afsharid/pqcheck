@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,15 +133,36 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 	}
 	args = append(args, extra...)
 	args = append(args, "-v", "-G", host)
-	o, e, err := runSSH(ctx, path, args...)
-	if err != nil {
-		if errors.Is(err, errMatchExec) {
-			return Client{}, err
+	runG := func() ([]byte, []byte, error) {
+		o, e, err := runSSH(ctx, path, args...)
+		if err != nil && !errors.Is(err, errMatchExec) {
+			err = fmt.Errorf("ssh -G: %w", err)
 		}
-		return Client{}, fmt.Errorf("ssh -G: %w", err)
+		return o, e, err
+	}
+	o, e, err := runG()
+	if err != nil {
+		return Client{}, err
 	}
 	if !opts.skipPrescan {
-		if err := sc.cover(parseReadReport(string(e)), user); err != nil {
+		added, err := sc.cover(parseReadReport(string(e)), user)
+		if err != nil {
+			return Client{}, err
+		}
+		if added > 0 {
+			// The first run read a file the prescan had not scanned; it is
+			// scanned now, and the answer comes from a second run.
+			if o, e, err = runG(); err != nil {
+				return Client{}, err
+			}
+			if added, err = sc.cover(parseReadReport(string(e)), user); err != nil {
+				return Client{}, err
+			}
+			if added > 0 {
+				return Client{}, fmt.Errorf("%w: the second `ssh -v -G` run read a file the first did not", errCoverage)
+			}
+		}
+		if err := sc.unchanged(); err != nil {
 			return Client{}, err
 		}
 	}
@@ -305,9 +328,19 @@ func prescanProbes(sshPath, configFile string, probes []string) error {
 type scanner struct {
 	probes  []string
 	sshPath string
-	// scanned holds every file opened, for cover.
-	scanned []os.FileInfo
+	// scanned holds every file opened, for cover and unchanged.
+	scanned []scannedFile
 }
+
+// scannedFile is one file as the prescan read it.
+type scannedFile struct {
+	path string
+	info os.FileInfo
+	sum  [sha256.Size]byte
+}
+
+// maxConfigSize bounds one config file pqcheck reads.
+const maxConfigSize = 4 << 20
 
 // roots scans every root and returns the user configuration path.
 func (sc *scanner) roots(sshPath, configFile string) (string, error) {
@@ -332,10 +365,19 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil {
-		sc.scanned = append(sc.scanned, fi)
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
 	}
-	bs := bufio.NewScanner(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	if err != nil {
+		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
+	}
+	if len(data) > maxConfigSize {
+		return fmt.Errorf("ssh config %s is larger than %d bytes", path, maxConfigSize)
+	}
+	sc.scanned = append(sc.scanned, scannedFile{path: path, info: fi, sum: sha256.Sum256(data)})
+	bs := bufio.NewScanner(bytes.NewReader(data))
 	bs.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for n := 1; bs.Scan(); n++ {
 		pats, err := sc.line(bs.Text())
