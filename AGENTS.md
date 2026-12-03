@@ -53,15 +53,18 @@ A wrong `protected` harms the user more than a missing check does.
 2. Read `docs/FACTS.md` before writing any claim about an algorithm, a tool
    version or an operating system default. Move a claim from "Unverified" to
    "Verified" only with a command output or a primary source link.
-3. Work on a branch named `phase-N-<slug>`. Commit small, staged by explicit path.
-4. A phase is done when every "Done when" line in `docs/PLAN.md` holds and
-   `make check` exits 0. Tick the boxes in the same commit.
-5. Merge to `main` with `git merge --no-ff --no-edit <branch>`.
-6. The repository has no remote yet. Creating one, pushing and publishing a
-   release are the owner's decisions; stop and ask.
+3. Work on a branch named `phase-N-<slug>`, one branch and one pull request per phase. Commit small, staged by explicit path.
+4. Before every push run `make check` and `gitleaks git`; both must exit 0. No secret, `.env` file or credential enters a commit.
+5. Push the branch to `origin` (the private GitHub repository `pqcheck`) and open a pull request against `main`. Fix red CI jobs.
+6. A phase is done when every "Done when" line in `docs/PLAN.md` holds, `make check` exits 0 and CI is green on macOS, Linux and Windows. Tick the boxes in the same pull request.
+7. Merge with `git merge --no-ff --no-edit <branch>` and push `main`. Then take the next phase, through Phase 5, without asking.
+8. Windows is tested by CI only. If a Windows failure survives three fix attempts, leave the box open, write the reason in the report and move to the next task.
+9. If CI minutes run out, remove the macOS job from the CI matrix (macOS is tested locally) and say so in the report.
+10. Owner approval is required for exactly three actions: making the repository public, publishing a GitHub release, and submitting to Homebrew, winget or any other package repository. In Phase 5 prepare everything, do not run these three steps, write their commands in the report and wait.
 
 ## Writing
 
 Repository content is English. Reports to the owner are Turkish. Each report
-starts with the commands run and their exit codes, then lists assumptions made
-and what the checks leave unproven.
+starts with the commands run and their exit codes, then gives the pull request
+and CI links, the assumptions made and what the checks leave unproven. After
+Phase 5 give the final report and stop.

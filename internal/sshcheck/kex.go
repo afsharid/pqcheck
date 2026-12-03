@@ -1,9 +1,11 @@
-// Package sshcheck audits the OpenSSH client's key exchange preference.
+// Package sshcheck audits the OpenSSH client's key exchange preference and
+// verifies what a server negotiates.
 package sshcheck
 
 import (
 	"context"
-	"os/exec"
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -11,29 +13,24 @@ import (
 
 const (
 	id    = "ssh.kex"
-	title = "SSH key exchange preference"
+	title = "SSH key exchange default"
+
+	// Two placeholder names of different shape. A Host pattern such as
+	// "*.invalid" or "*-*" in the user's config matches only one of them;
+	// different orders then show the default is not one order. .invalid is
+	// reserved (RFC 2606).
+	placeholderA = "pqcheck.invalid"
+	placeholderB = "pqcheckdefaultprobe"
+
+	scope = "this is the default for hosts without their own settings; run `pqcheck verify ssh <host>` for a host that has some"
 )
 
-// hybridKex lists the OpenSSH key exchange names that combine a classical
-// exchange with a post-quantum KEM. Source: docs/FACTS.md.
-var hybridKex = map[string]bool{
-	"mlkem768x25519-sha256":              true,
-	"mlkem768nistp256-sha256":            true,
-	"mlkem1024nistp384-sha384":           true,
-	"sntrup761x25519-sha512":             true,
-	"sntrup761x25519-sha512@openssh.com": true,
-}
+// noCanonicalize keeps `ssh -G` from looking names up in DNS
+// (CanonicalizeHostname, docs/FACTS.md). audit opens no connection.
+var noCanonicalize = []string{"-o", "CanonicalizeHostname=no"}
 
 // ParseKex returns the ordered key exchange list from `ssh -G` output.
-func ParseKex(sshG string) []string {
-	for _, line := range strings.Split(sshG, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if ok && strings.EqualFold(key, "kexalgorithms") {
-			return strings.Split(strings.TrimSpace(value), ",")
-		}
-	}
-	return nil
-}
+func ParseKex(sshG string) []string { return ParseG(sshG).Kex }
 
 // Classify judges an ordered key exchange list. The client's first entry
 // decides: SSH picks the first client algorithm the server also supports,
@@ -45,33 +42,83 @@ func Classify(kex []string) finding.Finding {
 		f.Detail = "no kexalgorithms line in `ssh -G` output"
 		return f
 	}
-	f.Evidence = "first preference: " + kex[0]
-	if hybridKex[kex[0]] {
+	f.Evidence = "first preference: " + kex[0] + "; effective order: " + strings.Join(kex, ",")
+	switch KindOf(kex[0]) {
+	case Hybrid:
 		f.Status = finding.Protected
-		f.Detail = "the client prefers a hybrid post-quantum exchange; run `pqcheck verify` to see what a server negotiates"
+		f.Detail = "the client prefers a hybrid post-quantum exchange; " + scope
+		return f
+	case Unlisted:
+		f.Status = finding.Unknown
+		f.Detail = "the first preference is not in pqcheck's key exchange table"
 		return f
 	}
 	f.Status = finding.Unprotected
-	f.Fix = "put a hybrid exchange first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512"
-	for _, k := range kex[1:] {
-		if hybridKex[k] {
-			f.Detail = "a hybrid exchange (" + k + ") is available but a classical one is preferred"
-			return f
+	var hybrids []string
+	for _, k := range kex {
+		if KindOf(k) == Hybrid {
+			hybrids = append(hybrids, k)
 		}
 	}
-	f.Detail = "this OpenSSH client offers no hybrid exchange; upgrade OpenSSH"
+	if len(hybrids) == 0 {
+		f.Detail = "this client's effective list has no hybrid exchange; check `ssh -Q kex` for one this client supports, and upgrade OpenSSH if there is none"
+		return f
+	}
+	// Only names this client already lists: a name it does not know would
+	// make ssh refuse the config.
+	f.Fix = "put the hybrid exchanges first in the user SSH config: KexAlgorithms ^" + strings.Join(hybrids, ",")
+	f.Detail = "a hybrid exchange (" + hybrids[0] + ") is available but a classical one is preferred; " + scope
 	return f
 }
 
-// Audit asks the local ssh client for its effective configuration.
-// `ssh -G` resolves configuration only; it opens no connection.
-func Audit(ctx context.Context) finding.Finding {
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "pqcheck.invalid").Output()
-	if err != nil {
-		return finding.Finding{
-			ID: id, Title: title, Status: finding.Unknown,
-			Detail: "could not run `ssh -G`: " + err.Error(),
-		}
+// Audit returns one finding per ssh client found. `ssh -V` and `ssh -G`
+// resolve configuration only; they open no connection and run no command
+// from the configuration.
+func Audit(ctx context.Context, opts Options) []finding.Finding {
+	clients := opts.Clients
+	if clients == nil {
+		clients = Clients()
 	}
-	return Classify(ParseKex(string(out)))
+	if len(clients) == 0 {
+		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH)}}
+	}
+	var out []finding.Finding
+	for _, path := range clients {
+		out = append(out, auditClient(ctx, path, opts))
+	}
+	return out
+}
+
+func auditClient(ctx context.Context, path string, opts Options) finding.Finding {
+	version, _ := Version(ctx, path)
+	opts.probes = []string{placeholderA, placeholderB}
+	f := func() finding.Finding {
+		a, err := Resolve(ctx, path, placeholderA, opts, noCanonicalize...)
+		if err != nil {
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+		}
+		b, err := Resolve(ctx, path, placeholderB, opts, noCanonicalize...)
+		if err != nil {
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+		}
+		if !slices.Equal(a.Kex, b.Kex) {
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown,
+				Detail: "your config gives " + placeholderA + " and " + placeholderB +
+					" different key exchange orders, so there is no single default to report; run `pqcheck verify ssh <host>` for each host you use"}
+		}
+		return Classify(a.Kex)
+	}()
+	f.Client = path
+	f.Version = version
+	return f
+}
+
+func unknownDetail(err error) string {
+	if errors.Is(err, errNoSSH) {
+		return errNoSSH.Error()
+	}
+	if errors.Is(err, errMatchExec) || errors.Is(err, errProbeMatch) || errors.Is(err, errMatchCriterion) || errors.Is(err, errInclude) {
+		return err.Error()
+	}
+	return "could not read the effective SSH configuration: " + err.Error()
 }

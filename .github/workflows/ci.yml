@@ -15,10 +15,53 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test ./...
-      - run: go build ./cmd/pqcheck
+      # -v keeps the real-ssh Match exec test's per-client log in the output.
+      - run: go test -v -count=1 ./...
+      - run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
+      # Puts this runner's audit evidence in the log. Exit 0 or 1 with valid
+      # JSON passes; 2 or more (usage error, crash) fails the job.
+      - name: audit --json on this runner
+        shell: bash
+        run: |
+          command -v ssh && ssh -V || true
+          set +e
+          ./pqcheck-ci audit --json > audit.json
+          code=$?
+          set -e
+          cat audit.json
+          echo "exit code: $code"
+          if [ "$code" -ge 2 ]; then exit 1; fi
+          py=$(command -v python3 || command -v python)
+          "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
+      # The bash step above finds Git for Windows' ssh first. This one shows
+      # every ssh on PATH and the Windows OpenSSH client itself.
+      - name: Windows ssh clients
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-Command ssh -All | Format-Table -AutoSize Source, Version
+          $builtin = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+          if (Test-Path $builtin) {
+            # ssh -V writes to stderr; 2>&1 keeps it in the log.
+            & $builtin -V 2>&1 | Write-Output
+            if ($LASTEXITCODE -ne 0) { Write-Output "ssh -V exit $LASTEXITCODE"; exit 1 }
+            $kex = & $builtin -Q kex
+            if ($LASTEXITCODE -ne 0 -or -not $kex) { Write-Output "ssh -Q kex exit $LASTEXITCODE or empty"; exit 1 }
+            $kex | Write-Output
+            $g = & $builtin -G pqcheck.invalid 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $g) { Write-Output "ssh -G exit $LASTEXITCODE or empty"; exit 1 }
+            $g | Select-String '^kexalgorithms '
+          } else {
+            Write-Output "no $builtin"
+          }
+          ./pqcheck-ci.exe audit --json | Tee-Object -FilePath audit-pwsh.json
+          $code = $LASTEXITCODE
+          Write-Output "exit code: $code"
+          if ($code -ge 2) { exit 1 }
+          $null = Get-Content audit-pwsh.json -Raw | ConvertFrom-Json
+          exit 0

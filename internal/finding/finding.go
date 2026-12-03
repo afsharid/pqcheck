@@ -20,6 +20,11 @@ type Finding struct {
 	Title    string `json:"title"`
 	Status   Status `json:"status"`
 	Evidence string `json:"evidence"`
-	Detail   string `json:"detail,omitempty"`
-	Fix      string `json:"fix,omitempty"`
+	// Version is the observed version of the tool the check inspected, for
+	// example the first line of `ssh -V`. It never decides Status.
+	Version string `json:"version,omitempty"`
+	// Client is the absolute path of the program the check inspected.
+	Client string `json:"client,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Fix    string `json:"fix,omitempty"`
 }

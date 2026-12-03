@@ -4,78 +4,191 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
 )
 
 const usage = `pqcheck — post-quantum protection check for personal computers
 
 Usage:
-  pqcheck audit [--json]   read-only: report each item as protected, unprotected or unknown
-  pqcheck fix [--apply]    show the changes that would protect each item; --apply writes them
-  pqcheck verify           open real connections and report the negotiated algorithms
+  pqcheck audit [--json]
+      Read-only. Reports each item as protected, unprotected or unknown.
+      Writes no file and opens no network connection.
+  pqcheck verify ssh [--json] [--ssh <path>] <host>
+      Runs one real SSH key exchange with host and reports what was negotiated.
+  pqcheck fix
+      Not implemented yet.
 
-Exit codes: 0 every item protected, 1 some item unprotected or unknown, 2 usage error.
+audit ssh: every ssh client found (each one on PATH, plus the usual install
+places) gets its own finding with its path. pqcheck reads each client's
+default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
+without their own settings. Use verify ssh for a host that has some.
+
+verify ssh: reads the order, host name, port and known_hosts files of the
+first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
+then "connecting to host:port" before it connects, and makes one connection.
+It offers your order minus the algorithms pqcheck cannot run
+(sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops right
+after the server's host key signature verifies: it sends no user name, key,
+password or agent request. A hybrid result is protected only when nothing
+pqcheck skipped comes before it and the host key matches your known_hosts.
+It connects directly, even when your config sets ProxyJump or ProxyCommand.
+
+ssh -G never runs commands from your config here: a config that needs
+"Match exec" gives unknown.
+
+Exit codes: 0 every item protected, 1 some item unprotected or unknown,
+2 usage error or output that could not be written.
 `
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+// Checks the commands run. Tests replace them.
+var (
+	auditChecks = func(ctx context.Context) []finding.Finding {
+		return sshcheck.Audit(ctx, sshcheck.Options{})
 	}
-	switch os.Args[1] {
+	verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
+		return sshcheck.Verifier{Log: log, SSH: sshPath}.Verify(ctx, host)
+	}
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// wantsHelp reports whether args ask for help before any "--".
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return false
+		case "-h", "-help", "--help", "help":
+			return true
+		}
+	}
+	return false
+}
+
+// run executes one command and returns its exit code.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return report.ExitUsage
+	}
+	switch args[0] {
+	case "audit", "verify", "fix":
+		if wantsHelp(args[1:]) {
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
+	}
+	switch args[0] {
 	case "audit":
-		os.Exit(audit(len(os.Args) > 2 && os.Args[2] == "--json"))
-	case "fix", "verify":
-		fmt.Fprintf(os.Stderr, "pqcheck %s: not implemented yet (see docs/PLAN.md)\n", os.Args[1])
-		os.Exit(2)
-	case "help", "-h", "--help":
-		fmt.Print(usage)
+		return audit(args[1:], stdout, stderr)
+	case "verify":
+		return verify(args[1:], stdout, stderr)
+	case "fix":
+		fmt.Fprintln(stderr, "pqcheck fix: not implemented yet (see docs/PLAN.md)")
+		return report.ExitUsage
+	case "help", "-h", "-help", "--help":
+		fmt.Fprint(stdout, usage)
+		return 0
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		fmt.Fprintf(stderr, "pqcheck: unknown command %q\n\n%s", args[0], usage)
+		return report.ExitUsage
 	}
 }
 
-func audit(asJSON bool) int {
+func audit(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("audit", stderr)
+	asJSON := fs.Bool("json", false, "print findings as JSON")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(pos) != 0 {
+		fmt.Fprintf(stderr, "pqcheck audit: unexpected argument %q\n", pos[0])
+		return report.ExitUsage
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return emit(auditChecks(ctx), *asJSON, stdout, stderr)
+}
 
-	findings := []finding.Finding{
-		sshcheck.Audit(ctx),
+func verify(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "ssh" {
+		fmt.Fprintf(stderr, "pqcheck verify: want \"verify ssh <host>\"\n\n%s", usage)
+		return report.ExitUsage
+	}
+	fs := newFlagSet("verify ssh", stderr)
+	asJSON := fs.Bool("json", false, "print findings as JSON")
+	sshPath := fs.String("ssh", "", "ssh client whose configuration to use (default: first ssh on PATH)")
+	pos, err := parse(fs, args[1:])
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(pos) != 1 || pos[0] == "" || strings.HasPrefix(pos[0], "-") {
+		fmt.Fprintln(stderr, "pqcheck verify ssh: want exactly one host, for example: pqcheck verify ssh github.com")
+		return report.ExitUsage
 	}
 
-	code := 0
-	for _, f := range findings {
-		if f.Status != finding.Protected {
-			code = 1
-		}
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return emit([]finding.Finding{verifySSH(ctx, pos[0], *sshPath, stderr)}, *asJSON, stdout, stderr)
+}
+
+// emit renders findings and returns the exit code for them.
+func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int {
+	format := report.Text
 	if asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(findings); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 2
-		}
-		return code
+		format = report.JSON
 	}
-	for _, f := range findings {
-		fmt.Printf("[%s] %s\n", f.Status, f.Title)
-		if f.Evidence != "" {
-			fmt.Printf("  evidence: %s\n", f.Evidence)
-		}
-		if f.Detail != "" {
-			fmt.Printf("  detail:   %s\n", f.Detail)
-		}
-		if f.Fix != "" {
-			fmt.Printf("  fix:      %s\n", f.Fix)
-		}
+	if err := report.Render(stdout, findings, format); err != nil {
+		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		return report.ExitUsage
 	}
-	return code
+	return report.ExitCode(findings)
+}
+
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("pqcheck "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	return fs
+}
+
+// parse accepts flags before, between and after positional arguments and
+// returns the positional ones. A "--" ends flag parsing.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+// parseExit maps a parse error to an exit code: 0 for -h, 2 otherwise.
+func parseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return report.ExitUsage
 }
