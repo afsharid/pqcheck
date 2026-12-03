@@ -1504,6 +1504,52 @@ both, `disk.luks` is `unknown` (`/ is overlay on overlay (0:122)`) and
 `messaging.signal` is `unknown` (not found); exit 1. No file differed
 except the listing files in `/tmp`.
 
+### CI run 47197062702 (2026-12-03, commit 34030f2)
+
+Jobs: macOS 144577994474 (`macos-26-arm64` 20261130.0538.1), Linux
+144577995195 (`ubuntu-26.04` 20261129.15.1), Windows 144577995229
+(`windows-2025-vs2026` 20261123.321.1); all green. Each audit step listed
+the runner home before and after `pqcheck audit --json`.
+
+- macOS: `/usr/bin/fdesetup status` printed `FileVault is Off.`,
+  `fdesetup exit: 0`. `disk.filevault` was `unprotected`, Evidence
+  `fdesetup status: FileVault is Off. (exit 0)`. Home: 6726 entries before,
+  6726 after, no change.
+- Linux: the `/` line of `/proc/self/mountinfo` was
+  `28 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard,…`.
+  `disk.luks` was `unprotected`, Evidence `/ is ext4 on /dev/root (259:1);
+  chain nvme0n1p1; no dm-crypt LUKS layer`. Home: 3158 before, 3158 after,
+  no change.
+- Windows: `manage-bde.exe -status C:` (Git Bash, as the runner's
+  administrator account) printed, in English, after the banner
+  `BitLocker Drive Encryption: Configuration Tool version 10.0.26100`,
+  `Volume C: [Windows]` and `[OS Volume]`, these fields:
+
+  | Field | Value |
+  | --- | --- |
+  | Size | 149.89 GB |
+  | BitLocker Version | None |
+  | Conversion Status | Fully Decrypted |
+  | Percentage Encrypted | 0.0% |
+  | Encryption Method | None |
+  | Protection Status | Protection Off |
+  | Lock Status | Unlocked |
+  | Identification Field | None |
+  | Key Protectors | None Found |
+
+  and `manage-bde exit: 0`. `disk.bitlocker` was `unprotected`, Evidence
+  `manage-bde -status C:: Conversion Status: Fully Decrypted; Protection
+  Status: Protection Off`. Home: 463 before, 463 after, no change. The log
+  shows text as GitHub's log viewer stores it; it does not show which of
+  pqcheck's two decoding paths (UTF-8 or UTF-16) ran, only that the
+  fields parsed.
+
+These runs confirm the `unprotected` values on each system. No run showed
+`FileVault is On.`, `Protection On` or `Fully Encrypted`, so the
+`protected` rules stay as they were: the FileVault one rests on this Mac's
+own output ("Disk encryption: macOS FileVault"); the BitLocker one rests on
+Microsoft's field names only and has not been observed.
+
 ## Unverified
 
 Check each before relying on it.
