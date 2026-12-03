@@ -85,13 +85,14 @@ a system ssh directory, on POSIX one you do not own, and on Windows a home in
 a system directory that is not your profile or whose form pqcheck cannot
 place (a device or volume path, C:x). It keeps a backup with the same
 permission bits in .ssh/pqcheck-backup and checks the file again right
-before it replaces it, which narrows the window for a concurrent edit but
+before it replaces it (still the file it read, with the same content), which narrows the window for a concurrent edit but
 does not close it. On POSIX it writes through a rename; on Windows it
 rewrites the file in place, which keeps its ACL but is not atomic: a write
 that fails part way is exit 3 unless the old bytes were written back and
 read back the same. It rolls back unless every such client then reads the file and reports protected.
 --undo restores the content byte for byte and the permission bits, not ACLs
-or extended attributes, and leaves a file changed since --apply untouched.
+or extended attributes, and leaves a file changed or replaced since --apply
+untouched.
 It checks the directories before it reads the undo record and restores only
 the file it checked. With --ssh it looks only in the home that client
 reports; if it reports none, --undo restores nothing and exits 1 (run it

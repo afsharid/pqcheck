@@ -277,11 +277,15 @@ What it writes, and where:
    `pqcheck-backup` must be a plain directory and, on POSIX, yours and not
    writable by group or others. If a file with this run's backup or record
    name exists already, `fix` writes nothing and leaves that file alone.
-3. Reads the file again right before it replaces it: if it is no longer a
-   regular file with the content pqcheck read, it writes nothing, removes
-   the backup and the record, and exits 1 ("changed after pqcheck read
-   it"). A new file is created with a hard link that fails when the name
-   exists ("appeared"). This narrows the window for a concurrent edit; it
+3. Reads the file again right before it replaces it: if it is no longer
+   the file pqcheck read (the same file, not a hard link or symlink to
+   another one with the same bytes) with the content pqcheck read, it
+   writes nothing, removes the backup and the record, and exits 1
+   ("changed after pqcheck read it"). pqcheck takes the file's identity
+   from an open handle when it reads the file: on Windows Go's `os.Lstat`
+   keeps only the path, and comparing it later would look at whatever is
+   there then. A new file is created with a hard link that fails when the
+   name exists ("appeared"). This narrows the window for a concurrent edit; it
    does not close it: an edit between that last read and the write is lost.
    - POSIX: the new content goes to a temporary file in `.ssh`, then a
      rename, so an interrupted write leaves the old file whole. The result
@@ -310,22 +314,34 @@ now refuses can still be undone. A client that reports no home gets a
 `note` line. With `--ssh <path>` it looks only in the home that client
 reports; if that client reports none, it restores nothing and exits 1 with
 the reason (run `fix --undo` without `--ssh`). Before it reads an undo
-record it applies the home and directory rules of `--apply` step 1 and 2
-(not a symlink, yours on POSIX, `pqcheck-backup` not writable by group or
-others, not a Windows system directory), and it restores only the file it
-checked: the record's target must name that same file. A target with a `..`
-element is compared by the file it reaches, not as text. It restores the latest backup's content
-byte for byte and its permission bits, and removes the backup. It does not
-restore an ACL, owner or extended attribute: on POSIX the file `--apply`
-wrote is a new file and had already lost them; on Windows the file is
-written in place both ways and keeps its ACL; a file `--apply` created is removed, with a
-`.ssh` it created when that is empty. A file that changed since `--apply`
-wrote it is left alone; `fix --undo` names the backup instead and exits 1.
+record it checks that `.ssh` is a plain directory (yours on POSIX), that
+the home resolves and is not a Windows system directory, and that
+`pqcheck-backup` passes the rule of step 2; the system ssh directories of
+step 1 are not checked on undo. A backup directory it cannot list is an
+error (exit 1), not "no backup". It restores only the file it checked: the
+record's target must name that same file. A target with a `..` element is
+compared by the file the system opens for it: POSIX resolves `..` after
+any symlink before it, so `<home>/work/../.ssh/config` with `work` a link
+is another file and the record is refused; Windows removes `..` and the
+element before it as text, so there it is `<home>\.ssh\config`. It
+restores the latest backup's content byte for byte and its permission
+bits, and removes the backup. It does not restore an ACL, owner or
+extended attribute: on POSIX the file `--apply` wrote is a new file and
+had already lost them; on Windows the file is written in place both ways
+and keeps its ACL; a file `--apply` created is removed, with a `.ssh` it
+created when that is empty. A file that changed since `--apply` wrote it,
+or that was replaced by another file since `--undo` read it, is left
+alone; `fix --undo` names the backup instead and exits 1. The file's
+identity is taken when `--undo` (or the rollback of step 4) reads it, not
+when `--apply` wrote it: a file swapped in between with the bytes pqcheck
+wrote is not told apart.
 So does an undo record or backup pqcheck does not accept: another record
 version, a backup name other than the record's own `config.<time>.bak`, a
 backup that is a symlink, is not yours (POSIX) or does not have the
-recorded digest, or a mode with more than permission bits. Without a
-backup it exits 1. Run it again to undo an earlier `--apply`.
+recorded digest, or a mode with more than permission bits or, for a file
+that existed, without the owner's read bit (`--apply` refuses to write such
+a record). Without a backup it exits 1. Run it again to undo an earlier
+`--apply`.
 
 Windows limits: pqcheck reads no ACL, so ownership of `.ssh`, `config`,
 `pqcheck-backup` and the backup is not checked there; the write is not
@@ -337,7 +353,9 @@ clients that read the same file still count.
 
 What it does not prove: the Windows partial-write paths (write back, read
 back, close) are tested with injected failures on every system, not with a
-failing disk. The result covers the clients pqcheck found and
+failing disk. That a hard link swapped in before the replacement is seen on
+Windows is shown by the Windows CI job only; on POSIX `os.Lstat` already
+gives the inode. The result covers the clients pqcheck found and
 hosts without settings of their own; `verify ssh <host>` shows what a
 server negotiates. `fix` opens no network connection.
 
