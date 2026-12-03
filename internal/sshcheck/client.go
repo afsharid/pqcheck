@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -41,6 +42,10 @@ type Client struct {
 	UserKnownHosts   []string
 	GlobalKnownHosts []string
 	Proxy            string // proxyjump or proxycommand, if set
+	// Host key rules OpenSSH applies that pqcheck checks too.
+	RevokedHostKeys       string   // revokedhostkeys, "none" or a path
+	RequiredRSASize       int      // requiredrsasize, 0 if absent
+	CASignatureAlgorithms []string // casignaturealgorithms, nil if absent
 }
 
 var (
@@ -165,6 +170,12 @@ func ParseG(out string) Client {
 			c.UserKnownHosts = strings.Fields(value)
 		case "globalknownhostsfile":
 			c.GlobalKnownHosts = strings.Fields(value)
+		case "revokedhostkeys":
+			c.RevokedHostKeys = value
+		case "requiredrsasize":
+			c.RequiredRSASize, _ = strconv.Atoi(value)
+		case "casignaturealgorithms":
+			c.CASignatureAlgorithms = splitList(value)
 		case "proxyjump", "proxycommand":
 			if value != "" && !strings.EqualFold(value, "none") && c.Proxy == "" {
 				c.Proxy = key + " " + value

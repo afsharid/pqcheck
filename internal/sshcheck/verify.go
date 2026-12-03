@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
@@ -113,6 +114,7 @@ const (
 	khUnchecked khState = iota // no entry, no file, or no key of this type
 	khMatch
 	khConflict // a different key of the same type, or a revoked key
+	khRefused  // OpenSSH would refuse the key under the user's config
 )
 
 type hostCheck struct {
@@ -221,6 +223,34 @@ func (kh knownHosts) check(remote net.Addr, key ssh.PublicKey) hostCheck {
 	}
 }
 
+// applyHostKeyRules applies the host key settings from `ssh -G` that would
+// make OpenSSH refuse a key pqcheck accepted, or that pqcheck cannot check.
+func applyHostKeyRules(c Client, key ssh.PublicKey, hc hostCheck) hostCheck {
+	keys := []ssh.PublicKey{key}
+	if cert, ok := key.(*ssh.Certificate); ok {
+		keys = []ssh.PublicKey{cert.Key, cert.SignatureKey}
+		if c.CASignatureAlgorithms != nil && cert.Signature != nil &&
+			!slices.Contains(c.CASignatureAlgorithms, cert.Signature.Format) {
+			return hostCheck{khRefused, hc.note + fmt.Sprintf("; host certificate signed with %s, which CASignatureAlgorithms does not list", cert.Signature.Format)}
+		}
+	}
+	if c.RequiredRSASize > 0 {
+		for _, k := range keys {
+			cp, ok := k.(ssh.CryptoPublicKey)
+			if !ok {
+				continue
+			}
+			if rk, ok := cp.CryptoPublicKey().(*rsa.PublicKey); ok && rk.N.BitLen() < c.RequiredRSASize {
+				return hostCheck{khRefused, hc.note + fmt.Sprintf("; RSA key of %d bits is below RequiredRSASize %d", rk.N.BitLen(), c.RequiredRSASize)}
+			}
+		}
+	}
+	if hc.state == khMatch && c.RevokedHostKeys != "" && !strings.EqualFold(c.RevokedHostKeys, "none") {
+		return hostCheck{khUnchecked, hc.note + "; RevokedHostKeys is set; pqcheck does not read it"}
+	}
+	return hc
+}
+
 // keyTypeOf maps a host key algorithm to the key type known_hosts stores.
 func keyTypeOf(algo string) string {
 	switch algo {
@@ -317,6 +347,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		HostKeyCallback: func(_ string, remote net.Addr, key ssh.PublicKey) error {
 			seen = key
 			hc = kh.check(remote, key)
+			hc = applyHostKeyRules(c, key, hc)
 			return errStop
 		},
 	}
@@ -358,6 +389,9 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 // judge applies the evidence rule to the negotiated algorithm x, the
 // skipped names before it and the known_hosts result.
 func judge(x string, skipped []string, hc hostCheck) (finding.Status, string) {
+	if hc.state == khRefused {
+		return finding.Unknown, "OpenSSH would refuse this host key under your config: " + hc.note
+	}
 	if hc.state == khConflict {
 		return finding.Unknown, "the server's host key does not match what known_hosts records, so pqcheck cannot say whose exchange this was"
 	}

@@ -46,7 +46,11 @@ func newEd25519(t *testing.T) ssh.Signer {
 
 func startServer(t *testing.T, kex ...string) *testServer {
 	t.Helper()
-	signer := newEd25519(t)
+	return startServerWith(t, newEd25519(t), kex...)
+}
+
+func startServerWith(t *testing.T, signer ssh.Signer, kex ...string) *testServer {
+	t.Helper()
 	s := &testServer{hostKey: signer.PublicKey()}
 	cfg := &ssh.ServerConfig{
 		Config:           ssh.Config{KeyExchanges: kex},
@@ -512,5 +516,75 @@ func TestVerifyKnownHostsUnparsableLines(t *testing.T) {
 	c.UserKnownHosts = []string{knownHostsFile(t, bad)}
 	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "known_hosts could not be read") {
 		t.Errorf("only bad lines: got %+v", r.f)
+	}
+}
+
+func TestVerifyRequiredRSASize(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startServerWith(t, signer, hybrid)
+	for size, want := range map[int]finding.Status{3072: finding.Unknown, 1024: finding.Protected, 0: finding.Protected} {
+		c := s.client(t, hybrid)
+		c.HostKeys = []string{ssh.KeyAlgoRSASHA512}
+		c.RequiredRSASize = size
+		r := verifyWith(t, s, c, nil)
+		if r.f.Status != want {
+			t.Errorf("requiredrsasize %d: got %+v", size, r.f)
+		}
+		if want == finding.Unknown && !strings.Contains(r.f.Evidence, "below RequiredRSASize 3072") {
+			t.Errorf("requiredrsasize %d: evidence %q", size, r.f.Evidence)
+		}
+	}
+}
+
+func TestVerifyRevokedHostKeysSet(t *testing.T) {
+	s := startServer(t, hybrid, classical)
+	c := s.client(t, hybrid)
+	c.RevokedHostKeys = "/etc/ssh/revoked_keys"
+	r := verifyWith(t, s, c, nil)
+	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "RevokedHostKeys is set; pqcheck does not read it") {
+		t.Fatalf("hybrid: got %+v", r.f)
+	}
+	c.Kex = []string{classical}
+	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Unprotected {
+		t.Fatalf("classical: got %+v", r.f)
+	}
+	c.Kex, c.RevokedHostKeys = []string{hybrid}, "none"
+	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Protected {
+		t.Fatalf("none: got %+v", r.f)
+	}
+}
+
+func TestVerifyCASignatureAlgorithms(t *testing.T) {
+	ca := newEd25519(t)
+	s := startCertServer(t, ca)
+	host, port, _ := net.SplitHostPort(s.addr)
+	kh := knownHostsFile(t, "@cert-authority "+knownhosts.Normalize(s.addr)+" "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ca.PublicKey()))))
+	for name, c := range map[string]struct {
+		list []string
+		want finding.Status
+	}{
+		"listed":   {[]string{"ssh-ed25519", "rsa-sha2-512"}, finding.Protected},
+		"unlisted": {[]string{"rsa-sha2-512", "ecdsa-sha2-nistp256"}, finding.Unknown},
+		"absent":   {nil, finding.Protected},
+	} {
+		cl := Client{Hostname: host, Port: port, Kex: []string{hybrid}, HostKeys: []string{ssh.CertAlgoED25519v01},
+			UserKnownHosts: []string{kh}, CASignatureAlgorithms: c.list}
+		if r := verifyWith(t, s, cl, nil); r.f.Status != c.want {
+			t.Errorf("%s: got %+v", name, r.f)
+		}
+	}
+}
+
+func TestParseGHostKeyRules(t *testing.T) {
+	c := ParseG("revokedhostkeys none\nrequiredrsasize 1024\ncasignaturealgorithms ssh-ed25519,rsa-sha2-512\n")
+	if c.RevokedHostKeys != "none" || c.RequiredRSASize != 1024 || strings.Join(c.CASignatureAlgorithms, ",") != "ssh-ed25519,rsa-sha2-512" {
+		t.Fatalf("got %+v", c)
 	}
 }
