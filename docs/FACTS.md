@@ -1224,6 +1224,55 @@ Not changed: `verify` still splits `userknownhostsfile` on white space
 (`ParseG`), so with such a home it finds no known_hosts file and reports
 the host key as not checked, never as checked.
 
+### OpenSSL (read and observed 2026-12-03)
+
+Sources:
+
+- OpenSSL 3.5 release notes,
+  https://openssl-library.org/news/openssl-3.5-notes/: OpenSSL 3.5.0,
+  released 8 Apr 2025, adds "Support for PQC algorithms (ML-KEM, ML-DSA
+  and SLH-DSA)", and its default TLS keyshares are X25519MLKEM768 and
+  X25519.
+- openssl-list(1), https://docs.openssl.org/3.5/man1/openssl-list/:
+  "-kem-algorithms: Display a list of key encapsulation algorithms." and
+  "-signature-algorithms: Display a list of signature algorithms."
+
+Observed, each command run as `env -i LC_ALL=C HOME=/tmp/h <openssl> …`
+in Docker `--network none`, with a before/after listing of every file on
+the root file system (`find / -xdev … -printf '%p %T@ %s\n' | sort`, then
+`diff`):
+
+- `golang:1.27` (linux/arm64): `/usr/bin/openssl version` prints
+  `OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)`.
+  `list -kem-algorithms` exits 0 and lists, among RSA, EC, X25519 and
+  X448, `{ 2.16.840.1.101.3.4.4.2, id-alg-ml-kem-768, ML-KEM-768, MLKEM768 } @ default`
+  (and -512, -1024), `X25519MLKEM768 @ default`, `X448MLKEM1024 @ default`,
+  `SecP256r1MLKEM768 @ default` and `SecP384r1MLKEM1024 @ default`.
+  `list -signature-algorithms` lists `ML-DSA-44`, `ML-DSA-65`,
+  `ML-DSA-87` and SLH-DSA. No file differed (36788 files listed).
+- `buildpack-deps:bookworm-scm`: `OpenSSL 3.0.22 25 Aug 2026`.
+  `list -kem-algorithms` exits 0 and prints one line,
+  `{ 1.2.840.113549.1.1.1, 2.5.8.1.1, RSA, rsaEncryption } @ default`;
+  the signature list has RSA, DSA, ED25519, ED448, SM2, ECDSA, HMAC,
+  SIPHASH, POLY1305 and CMAC, no ML-DSA. No file differed (14574 files).
+- This Mac: `/usr/bin/openssl version` prints `LibreSSL 3.3.6`;
+  `list -kem-algorithms` exits 0 with empty standard output and
+  `openssl:Error: 'list' is an invalid command.` on standard error.
+  `/opt/homebrew/bin/openssl` prints
+  `OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)` and
+  lists the same ML-KEM entries as 3.5.9 plus `curveSM2MLKEM768`.
+  `/usr/bin` comes first on this Mac's PATH, so the first openssl found
+  is LibreSSL. The test fixtures in `internal/opensslcheck/testdata` are
+  the two Docker outputs.
+
+`openssl.mlkem` (`internal/opensslcheck`) counts an entry whose names
+include one of ML-KEM-512/768/1024, MLKEM512/768/1024, X25519MLKEM768,
+X448MLKEM1024, SecP256r1MLKEM768 or SecP384r1MLKEM1024 (the names above).
+It reports ML-DSA-44/65/87 in Detail only. Every non-empty line must have
+the form `  { names } @ provider` or `  NAME @ provider`, or the output is
+unknown. Listing ML-KEM shows what the binary can do, not that any
+connection uses it.
+
 ## Unverified
 
 Check each before relying on it.
