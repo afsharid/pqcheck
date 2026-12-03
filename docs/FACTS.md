@@ -2030,6 +2030,113 @@ name a file in the working directory. For `files.age` and `files.gnupg`
 that makes the finding `unknown`; browser and Signal findings name the
 place that was skipped.
 
+### Release build and toolchain (read and observed 2026-12-04)
+
+- https://go.dev/dl/?mode=json (read 2026-12-04) lists `go1.27.4` as a
+  stable release (the next listed is `go1.26.11`), with source tarball
+  SHA-256 `73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099`;
+  Homebrew's `Formula/g/go.rb` builds the same `go1.27.4` source URL.
+- `go.mod` holds `go 1.26.0` and `toolchain go1.27.4`. On this Mac
+  (macOS 27.2.1, arm64): `go version` prints `go version go1.27.4
+  darwin/arm64`; `GOTOOLCHAIN=go1.26.0+auto GOENV=off go version` prints
+  go1.27.4 (the toolchain line wins); `GOTOOLCHAIN=go1.26.0` prints
+  go1.26.0. `scripts/release-build.sh` sets `GOTOOLCHAIN` to the
+  `toolchain` line, so the release Go is that line and not the host's.
+- actions/setup-go v5.6.0 (commit
+  40f1582b2485089dde7abd97c1529aa768e1baff), `src/installer.ts`
+  `parseGoVersionFile`: reads `go-version-file` with the regular
+  expression `/^go (\d+(\.\d+)*)/m`, which is the `go` line only. It
+  installs 1.26.0; the `go` command then switches to `toolchain go1.27.4`
+  itself.
+- Reproducibility (`make release-repro`, observed): two builds of one
+  commit from different directories, each with its own GOCACHE, HOME,
+  GOPATH, TMPDIR and time zone, give identical binaries and an identical
+  `SHA256SUMS`. A build in a `golang` Linux container gave the same
+  `SHA256SUMS` as the macOS host. The negative control
+  (`make release-repro-negative`, versions v0.0.0 and v0.0.1) exits 1.
+  `SHA256SUMS` for version v0.0.0 at commit c4d3f66:
+
+  ```text
+  70f7982e48aa46469cf64f5b7cd76222bfe15436a4132c0bc7585a3077fbbc38  pqcheck_darwin_amd64
+  35660f3a570b4c54fd8751f1a5b2ea63aeee7b269d01ea1e419d7868ed6a127f  pqcheck_darwin_arm64
+  9ce79c89467a950628d8e2b7626d637d2d4dd0e20aa879413decbc61795c3409  pqcheck_linux_amd64
+  d707ad4d58e4a899835ff1c29c666f82c861c6d7ddc8c6f2463241b22811c43b  pqcheck_linux_arm64
+  9e08e3c6c778ece833467cf99a5cc529cc34ae918b2e2028eff231058a11a9cb  pqcheck_windows_amd64.exe
+  a25bca518ea51f3aabe9ed5d867bb315830b3e2671ce967fcc3df87b2bfca6a7  pqcheck_windows_arm64.exe
+  ```
+
+- actions/upload-artifact README (commit
+  cf430e030ddbb5b0abf93d22962f4752f3646cd9, v7.0.2), "Permission Loss":
+  "File permissions are not maintained during zipped artifact upload. All
+  directories will have `755` and all files will have `644`." The release
+  workflow therefore compares SHA-256 values and never relies on the
+  execute bit of a downloaded artifact.
+
+### Release signature (read and observed 2026-12-04)
+
+- OpenSSH 8.1 release notes (released 2019-10-09),
+  https://www.openssh.org/txt/release-8.1: "ssh-keygen(1): add an
+  experimental lightweight signature and verification ability." README
+  therefore asks for OpenSSH 8.1 or later for `ssh-keygen -Y verify`.
+- Observed with OpenSSH_10.5p1 on this Mac, on a dry-run signature made by
+  `scripts/release-sign.sh dry-run` in a temporary directory: the README
+  commands print `Good "pqcheck-release" signature for pqcheck-release with
+  ED25519 key SHA256:…` (exit 0) and `pqcheck_linux_amd64: OK` (exit 0); a
+  changed `SHA256SUMS` fails verification (`TestSignDryRun`).
+- Microsoft Learn, about_Redirection (PowerShell 7.6, updated 2025-09-29):
+  the redirection operators are `>`, `>>` and `>&1`; "stdin isn't connected
+  to the PowerShell pipeline for input"; `<` gives "The '<' operator is
+  reserved for future use." README's Windows check therefore runs
+  `ssh-keygen` through `cmd /c`.
+
+### Install scripts (observed 2026-12-04)
+
+- `install.sh` from a 127.0.0.1 server into a temporary directory on this
+  Mac (curl 8.7.1 at `/usr/bin/curl`): the installed binary has the
+  extended attribute `com.apple.provenance` only, no
+  `com.apple.quarantine`; `codesign -dv` shows `Signature=adhoc`
+  (`flags=0x20002(adhoc,linker-signed)`); it runs and prints `pqcheck
+  v0.0.0 (go1.27.4 darwin/arm64)`.
+- `scripts/install-e2e.sh` (Docker, linux/arm64, `--network none`, user
+  1000:1000): with `buildpack-deps:bookworm-scm` and
+  `curlimages/curl:8.23.0`, `install.sh` installs to `~/.local/bin`, the
+  SHA-256 matches `SHA256SUMS`, `pqcheck version` and `pqcheck audit
+  --json` run (audit exit 1), and a tampered binary installs nothing. Exit 0.
+- `install.ps1` under PowerShell 7 in a linux/arm64 container, with the
+  Windows platform check patched out for the trial: the same cases as the
+  Go tests pass. PowerShell under qemu emulation (linux/amd64 and
+  linux/arm/v7 images on this arm64 Mac) crashed while printing errors
+  (exit 134 or 139, `qemu: uncaught target signal 11`); the crash is
+  qemu's, not the script's. Windows itself is tested in CI only.
+
+### Packaging (read and observed 2026-12-04)
+
+- winget manifest schema 1.28.0, microsoft/winget-cli
+  `schemas/JSON/manifests/v1.28.0` (newest directory; commit
+  dafe5e7795c6b36e2a8cea86aa9fddec898df795, 2026-07-21), JSON Schema
+  draft-07:
+  - installer: required `PackageIdentifier`, `PackageVersion`,
+    `Installers`, `ManifestType`, `ManifestVersion`; each installer
+    requires `Architecture`, `InstallerUrl` and `InstallerSha256` (pattern
+    `^[A-Fa-f0-9]{64}$`); `InstallerType` allows `portable`;
+    `Architecture` allows `x64` and `arm64`.
+  - defaultLocale: required `PackageIdentifier`, `PackageVersion`,
+    `PackageLocale`, `Publisher`, `PackageName`, `License`,
+    `ShortDescription`, `ManifestType`, `ManifestVersion`.
+  - version: required `PackageIdentifier`, `PackageVersion`,
+    `DefaultLocale`, `ManifestType`, `ManifestVersion`.
+  The three filled manifests validated against these schemas; a copy
+  without `InstallerSha256` was rejected.
+- winget-pkgs puts manifests under the lower-case first letter of the
+  identifier, for example `manifests/m/Microsoft/PowerShell/<version>`;
+  pqcheck's go to `manifests/a/afsharid/pqcheck/<version>`.
+- Homebrew/brew commit 18640908793a346a16760817020cf97775260b3f:
+  `Library/Homebrew/extend/ENV/super.rb` sets `self["GOTOOLCHAIN"] =
+  "local"`, so a formula builds with Homebrew's own `go`, not the
+  `toolchain` line; the Homebrew binary is therefore not expected to equal
+  the release binary. `Library/Homebrew/formula.rb` defines
+  `std_go_args(output: bin/name, ldflags: nil, gcflags: nil, tags: nil)`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -2186,3 +2293,23 @@ Check each before relying on it.
   Whether a PSK was made and shared securely, Rosenpass, and vendor apps
   (such as the WireGuard apps for macOS and Windows without `wg` on PATH,
   or commercial VPN clients) are not judged.
+
+- Release workflow, not run yet (nothing is pushed): winget's presence on
+  `windows-latest`; whether `winget install --manifest` accepts an
+  `http://127.0.0.1` `InstallerUrl` and needs `LocalManifestFiles`;
+  how long `brew tap homebrew/core --force` takes with
+  `HOMEBREW_NO_INSTALL_FROM_API=1`; whether `Invoke-RestMethod` returns the
+  script as a string for `application/octet-stream` under PowerShell 5.1
+  and 7; whether the Windows rebuild gives the same `SHA256SUMS`.
+- Whether a file written by `Invoke-WebRequest -OutFile` (as `install.ps1`
+  does) carries a `Zone.Identifier` stream (Mark of the Web), and how
+  SmartScreen treats an unsigned pqcheck.exe.
+- How Gatekeeper treats a pqcheck binary downloaded with a web browser
+  (with `com.apple.quarantine`); README only says the system may warn or
+  refuse.
+- Which Windows builds ship an OpenSSH `ssh-keygen` with `-Y verify` at
+  `C:\Windows\System32\OpenSSH\ssh-keygen.exe`.
+- Whether `gh release download` fetches a draft release by its tag.
+- The SHA-256 of GitHub's source tarball for a tag is known only once the
+  repository is public; the Homebrew formula for a real release is filled
+  then (docs/RELEASING.md).
