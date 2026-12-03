@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -90,5 +91,21 @@ func TestAuditJSONIsValid(t *testing.T) {
 	var got []finding.Finding
 	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 1 || got[0].ID != "x" {
 		t.Fatalf("exit %d, output %q, err %v", code, out, err)
+	}
+}
+
+func TestVerifySSHArgs(t *testing.T) {
+	old := verifySSH
+	t.Cleanup(func() { verifySSH = old })
+	var gotHost string
+	verifySSH = func(_ context.Context, host string, _ io.Writer) finding.Finding {
+		gotHost = host
+		return finding.Finding{ID: "ssh.verify", Status: finding.Unprotected, Evidence: "negotiated ecdh-sha2-nistp256"}
+	}
+	for _, args := range [][]string{{"verify", "ssh", "github.com"}, {"verify", "ssh", "--json", "github.com"}, {"verify", "ssh", "github.com", "--json"}} {
+		gotHost = ""
+		if code, _, errOut := runArgs(args...); code != 1 || gotHost != "github.com" {
+			t.Errorf("%v: exit %d host %q stderr %q", args, code, gotHost, errOut)
+		}
 	}
 }

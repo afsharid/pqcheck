@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -19,9 +20,23 @@ import (
 const usage = `pqcheck — post-quantum protection check for personal computers
 
 Usage:
-  pqcheck audit [--json]   read-only: report each item as protected, unprotected or unknown
-  pqcheck fix [--apply]    show the changes that would protect each item; --apply writes them
-  pqcheck verify           open real connections and report the negotiated algorithms
+  pqcheck audit [--json]             read-only: report each item as protected, unprotected or unknown
+  pqcheck fix [--apply]              not implemented yet
+  pqcheck verify ssh [--json] <host> run real SSH key exchanges with host and report the negotiated one
+
+audit writes no file and opens no network connection.
+
+verify ssh reads your client's key exchange order, host name and port with
+` + "`ssh -G <host>`" + `, then connects once per algorithm it tries, offering one
+key exchange per connection in your order. When your order starts with an
+algorithm pqcheck cannot run, or with curve25519-sha256, it may make one more
+connection offering diffie-hellman-group1-sha1 to read the server's list. Each "connecting to host:port"
+line on stderr is printed before that connection opens. pqcheck stops each
+connection right after the server's host key signature verifies: it sends no
+user name, key, password or agent request, and reads none of them. It
+connects directly, even when your config sets ProxyJump or ProxyCommand.
+Algorithms pqcheck cannot run (sntrup761x25519-sha512, mlkem768nistp256-sha256
+and others) are never reported as protected; confirm those with ssh -v.
 
 Exit codes: 0 every item protected, 1 some item unprotected or unknown, 2 usage error.
 `
@@ -30,6 +45,9 @@ Exit codes: 0 every item protected, 1 some item unprotected or unknown, 2 usage 
 var (
 	auditChecks = func(ctx context.Context) []finding.Finding {
 		return []finding.Finding{sshcheck.Audit(ctx)}
+	}
+	verifySSH = func(ctx context.Context, host string, log io.Writer) finding.Finding {
+		return sshcheck.Verifier{Log: log}.Verify(ctx, host)
 	}
 )
 
@@ -46,7 +64,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "audit":
 		return audit(args[1:], stdout, stderr)
-	case "fix", "verify":
+	case "verify":
+		return verify(args[1:], stdout, stderr)
+	case "fix":
 		fmt.Fprintf(stderr, "pqcheck %s: not implemented yet (see docs/PLAN.md)\n", args[0])
 		return report.ExitUsage
 	case "help", "-h", "-help", "--help":
@@ -73,6 +93,27 @@ func audit(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return emit(auditChecks(ctx), *asJSON, stdout, stderr)
+}
+
+func verify(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "ssh" {
+		fmt.Fprintf(stderr, "pqcheck verify: want \"verify ssh <host>\"\n\n%s", usage)
+		return report.ExitUsage
+	}
+	fs := newFlagSet("verify ssh", stderr)
+	asJSON := fs.Bool("json", false, "print findings as JSON")
+	pos, err := parse(fs, args[1:])
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(pos) != 1 || pos[0] == "" || strings.HasPrefix(pos[0], "-") {
+		fmt.Fprintln(stderr, "pqcheck verify ssh: want exactly one host, for example: pqcheck verify ssh github.com")
+		return report.ExitUsage
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return emit([]finding.Finding{verifySSH(ctx, pos[0], stderr)}, *asJSON, stdout, stderr)
 }
 
 // emit renders findings and returns the exit code for them.

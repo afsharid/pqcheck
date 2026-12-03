@@ -82,6 +82,43 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`,
   `mlkem768x25519-sha256`. It does not print `mlkem1024nistp384-sha384`.
 
+### golang.org/x/crypto/ssh (checked 2026-12-03, go1.27.4 darwin/arm64)
+
+- `go list -m golang.org/x/crypto@latest` prints `v0.59.0`; its `go.mod` says
+  `go 1.26.0`, so pqcheck's `go.mod` moved from `go 1.24` to `go 1.26.0`.
+- v0.59.0 implements `mlkem768x25519-sha256` (`KeyExchangeMLKEM768X25519`,
+  `ssh/common.go` line 62, `ssh/kex.go` line 409, `ssh/mlkem.go`).
+- First version with it: v0.38.0. `grep -rl mlkem768x25519-sha256 ssh/`
+  finds no file in v0.37.0 and `ssh/mlkem.go` in v0.38.0.
+- `type NegotiatedAlgorithms` and `AlgorithmsConnMetadata` first appear in
+  v0.39.0 (`grep` finds neither in v0.38.0).
+- v0.59.0 does not implement `sntrup761x25519-sha512`,
+  `mlkem768nistp256-sha256` or `mlkem1024nistp384-sha384`:
+  `grep -rlE 'sntrup|mlkem768nistp256|mlkem1024nistp384'` over `ssh/` matches
+  no `.go` file, only recorded OpenSSH sessions under `ssh/testdata`.
+  `supportedKexAlgos` (`ssh/common.go` line 86) is `mlkem768x25519-sha256`,
+  `curve25519-sha256`, `ecdh-sha2-nistp256/384/521`,
+  `diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`,
+  `diffie-hellman-group-exchange-sha256`. `curve25519-sha256@libssh.org` and
+  the insecure SHA-1 groups are accepted too (`ssh/kex.go` lines 423-458).
+- Offered `curve25519-sha256` alone, the client also offers
+  `curve25519-sha256@libssh.org` (`ssh/common.go` lines 575-583).
+- The client calls `HostKeyCallback` after the key exchange finished and
+  the host key signature over the exchange hash verified, and before user
+  authentication (`ssh/handshake.go` `client()`, lines 829-850;
+  `ssh/client.go` `clientHandshake`, lines 122-143). The callback receives no
+  algorithm names.
+- A key exchange mismatch returns `*AlgorithmNegotiationError` with `What`
+  `"key exchange"` and `RequestedAlgorithms` set to the server's list
+  (`ssh/common.go` `findCommon`, lines 397-419).
+- Live check, 2026-12-03, `pqcheck verify ssh github.com` with this Mac's
+  config: `negotiated ecdh-sha2-nistp256; host key ssh-ed25519
+  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`. With the order
+  `sntrup761x25519-sha512,mlkem768x25519-sha256,...` pqcheck computed
+  `sntrup761x25519-sha512` from github.com's list, and
+  `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` printed
+  `kex: algorithm: sntrup761x25519-sha512`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -91,8 +128,6 @@ Check each before relying on it.
 - Linux: default OpenSSH and OpenSSL versions per major distribution.
 - `mlkem1024nistp384-sha384`: kept in `kexTable` as a hybrid since Phase 0.
   Its primary source is being collected; until then no claim rests on it.
-- Whether `golang.org/x/crypto/ssh` implements `mlkem768x25519-sha256`, and
-  from which version.
 - Whether Go's `crypto/tls` exposes the negotiated group in
   `ConnectionState`, and from which Go version.
 - age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
