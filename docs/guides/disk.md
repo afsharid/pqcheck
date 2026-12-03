@@ -66,3 +66,7 @@ A LUKS mapping's UUID starts with `CRYPT-LUKS1-` or `CRYPT-LUKS2-`.
   and swap are not checked.
 - `unknown` is common: an encryption still in progress, suspended BitLocker
   protection and container root file systems all give it.
+- On a btrfs root, pqcheck counts every member listed in
+  `/sys/fs/btrfs/<uuid>/devices`, a seed device included. The target of
+  a `btrfs replace` that is still running was not observed; check the
+  volume by hand while one runs.

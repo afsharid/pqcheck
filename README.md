@@ -153,7 +153,9 @@ Each finding below without an automatic fix links its guide in
   administrator, else `unknown`) or `/proc/self/mountinfo` and
   `/sys/class/block` (Linux, no program runs; a btrfs root counts only if
   every member device listed in `/sys/fs/btrfs/<uuid>/devices` is LUKS). Other volumes, the cipher,
-  key storage and recovery escrow are not inspected. [Guide](docs/guides/disk.md).
+  key storage and recovery escrow are not inspected. A device that a
+  running `btrfs replace` is copying to was not observed.
+  [Guide](docs/guides/disk.md).
 - `messaging.imessage` (macOS) and `messaging.signal`: the macOS version
   and Signal Desktop's version, read from files (binary property lists
   through `plutil -extract … raw -o -`) or `dpkg-query` without starting
