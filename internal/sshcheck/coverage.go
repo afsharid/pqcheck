@@ -87,7 +87,9 @@ func (sc *scanner) cover(rep readReport, user string) (added int, err error) {
 		if !ok {
 			return added, fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot map to a file", errCoverage, p)
 		}
-		fi, err := os.Stat(local)
+		// fi is kept in read and compared after the loop, so it comes from
+		// a handle and names the file of now (see pinFile).
+		fi, err := statOpen(local)
 		if err != nil {
 			return added, fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot open: %v", errCoverage, p, err)
 		}
@@ -132,6 +134,18 @@ func (sc *scanner) unchanged() error {
 		}
 	}
 	return nil
+}
+
+// statOpen returns the FileInfo of the file path names, through symlinks,
+// from a read-only handle: unlike os.Stat on Windows, it carries the
+// file's identity from the moment it was taken.
+func statOpen(path string) (os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
 }
 
 func sameAny(list []os.FileInfo, fi os.FileInfo) bool {
