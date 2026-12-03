@@ -136,16 +136,48 @@ func (sc *scanner) unchanged() error {
 	return nil
 }
 
-// statOpen returns the FileInfo of the file path names, through symlinks,
-// from a read-only handle: unlike os.Stat on Windows, it carries the
-// file's identity from the moment it was taken.
+// statOpen returns the FileInfo of the regular file path names, through
+// symlinks, from a read-only handle: unlike os.Stat on Windows, it carries
+// the file's identity from the moment it was taken.
 func statOpen(path string) (os.FileInfo, error) {
-	f, err := os.Open(path)
+	f, fi, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	return f.Stat()
+	f.Close()
+	return fi, nil
+}
+
+// errNotRegular reports a config path that is a FIFO, a device, a
+// directory or another file that is not a regular file.
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens path for reading only if it is a regular file: it
+// looks with os.Stat (through symlinks) first, so a FIFO is never opened
+// (opening one blocks until a writer comes), and checks the handle's
+// FileInfo again. A file swapped in between the two steps is still
+// opened; the check after the open only refuses it.
+func openRegular(path string) (*os.File, os.FileInfo, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w (%v)", errNotRegular, fi.Mode().Type())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err = f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%w (%v)", errNotRegular, fi.Mode().Type())
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
 }
 
 func sameAny(list []os.FileInfo, fi os.FileInfo) bool {

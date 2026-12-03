@@ -357,7 +357,7 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 	if depth > 16 {
 		return fmt.Errorf("ssh config Include nesting deeper than 16 at %s", path)
 	}
-	f, err := os.Open(path)
+	f, fi, err := openRegular(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -365,10 +365,6 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
-	}
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
 	if err != nil {
 		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
