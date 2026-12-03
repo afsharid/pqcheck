@@ -1455,6 +1455,33 @@ environment's `SystemRoot` is used as before (see "Unverified"). Output
 that holds a NUL byte but has an odd length is not decoded and is
 `unknown`.
 
+Registry value, observed once (GitHub Actions run 47214958555, event
+pull_request, head `d5aa525d78b9b7986e3479725b14b92bb32b8312`, Windows job
+144641927862 on `windows-latest`, image `windows-2025-vs2026`
+20261129.326.1, 2026-12-03T22:13:57Z,
+https://github.com/afsharid/pqcheck/actions/runs/47214958555). The audit
+step ran `MSYS2_ARG_CONV_EXCL='*' reg.exe query 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' /v SystemRoot`
+after `manage-bde.exe -status C:` and printed:
+
+```
+BitLocker Drive Encryption: Configuration Tool version 10.0.26100
+    Conversion Status:    Fully Decrypted
+    Protection Status:    Protection Off
+manage-bde exit: 0
+SystemRoot env: C:\Windows
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+    SystemRoot    REG_SZ    C:\Windows
+```
+
+So on that image the value is named `SystemRoot`, has type `REG_SZ`,
+holds `C:\Windows` and equals the environment's `SystemRoot`. In the same
+job `pqcheck audit` printed `unprotected  disk.bitlocker  manage-bde
+-status C:: Conversion Status: Fully Decrypted; Protection Status:
+Protection Off`, with `"client": "C:\\Windows\\System32\\manage-bde.exe"`
+in its JSON: the registry check passed and manage-bde ran. This is one
+observation on one runner image (manage-bde 10.0.26100).
+
 ### Messaging (read and observed 2026-12-03)
 
 Sources:
@@ -1902,6 +1929,19 @@ These runs confirm the `unprotected` values on each system. No run showed
 own output ("Disk encryption: macOS FileVault"); the BitLocker one rests on
 Microsoft's field names only and has not been observed.
 
+### CI run 47214958555 (2026-12-03, commit d5aa525)
+
+All three jobs green (macOS 144641927339, Windows 144641927862, ubuntu
+144641927915). Of the nine Windows test failures at `7aa95a2` (job
+144623952146), eight reported `--- PASS` under the same name in job
+144641927862: agecheck `TestLocations` and `TestNetworkPathWindows`,
+browsercheck `TestDarwin` and `TestOnlyReadOnlyCommands`, machine
+`TestPlistString`, msgcheck `TestIMessage/binary_plist`,
+`TestIMessage/binary_plist,_plutil_fails` and `TestSignalDarwin`. The
+ninth, wgcheck `TestSocketDirWritable`, was replaced in `a3a178f` by
+`TestSocketDirGuard` (`--- PASS` there) and the unix-only
+`TestSocketDirWritableReal`, which Windows does not build.
+
 ### Windows paths from PATH and the environment (read 2026-12-04)
 
 - Microsoft Learn, "File path formats on Windows systems" (updated
@@ -2052,10 +2092,13 @@ Check each before relying on it.
   whether the installed release used the electron-builder rules read on
   the main branch, and who publishes the Snap and Flatpak packages.
 - The registry value `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
-  `SystemRoot`: name and REG_SZ type from memory of Windows, no primary
-  source read and not observed on a runner. If it is missing, of another
-  type or unreadable, `disk.bitlocker` falls back to the environment's
-  `SystemRoot`, which whoever starts pqcheck can set.
+  `SystemRoot`: its name, REG_SZ type and `C:\Windows` value were observed
+  on one runner image only (run 47214958555, "Disk encryption: Windows
+  BitLocker"); other Windows versions and images are not observed, and no
+  Microsoft primary document was read. A value that is missing, of another
+  type or unreadable has not been seen on a real system; then
+  `disk.bitlocker` falls back to the environment's `SystemRoot`, which
+  whoever starts pqcheck can set.
 - `manage-bde -status` on an encrypted volume: the strings `Protection On`
   and `Fully Encrypted` have not been observed (only `Protection Off` and
   `Fully Decrypted`, run 47197062702), nor the byte encoding pqcheck
