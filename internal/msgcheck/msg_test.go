@@ -1,0 +1,319 @@
+package msgcheck
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/guide"
+	"github.com/afsharid/pqcheck/internal/machine"
+)
+
+func write(t *testing.T, p, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func plist(key, value string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ProductName</key>
+	<string>macOS</string>
+	<key>` + key + `</key>
+	<string>` + value + `</string>
+</dict>
+</plist>
+`
+}
+
+type reply struct {
+	out string
+	err error
+}
+
+func newSys(t *testing.T, goos string, env map[string]string, r *reply, calls *[]string) machine.System {
+	return machine.System{
+		GOOS: goos, Root: t.TempDir(), Home: "/home/u",
+		Getenv: func(k string) string { return env[k] },
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			*calls = append(*calls, name+" "+strings.Join(args, " "))
+			if r == nil {
+				return nil, errors.New("no reply")
+			}
+			return []byte(r.out), r.err
+		},
+	}
+}
+
+// check holds for every messaging finding.
+func check(t *testing.T, fs []finding.Finding) {
+	t.Helper()
+	for _, f := range fs {
+		if f.Status == finding.Protected {
+			t.Fatalf("messaging finding is protected: %+v", f)
+		}
+		if !strings.HasPrefix(f.ID, "messaging.") || !strings.Contains(f.Detail, "pqcheck cannot see") {
+			t.Fatalf("%+v", f)
+		}
+		if !strings.HasSuffix(f.Fix, guide.URL("messaging")) {
+			t.Fatalf("fix %q", f.Fix)
+		}
+		if f.Status == finding.Unprotected && f.Evidence == "" {
+			t.Fatalf("unprotected without evidence: %+v", f)
+		}
+	}
+}
+
+func byID(fs []finding.Finding, id string) []finding.Finding {
+	var out []finding.Finding
+	for _, f := range fs {
+		if f.ID == id {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func TestIMessage(t *testing.T) {
+	cases := []struct {
+		name     string
+		app      bool
+		sysPlist string
+		want     finding.Status
+		evidence string
+	}{
+		{"14.3.1 is below PQ3", true, plist("ProductVersion", "14.3.1"), finding.Unprotected, `macOS "14.3.1"`},
+		{"13.6", true, plist("ProductVersion", "13.6"), finding.Unprotected, `macOS "13.6"`},
+		{"10.15.7", true, plist("ProductVersion", "10.15.7"), finding.Unprotected, ""},
+		{"14.4 is unknown", true, plist("ProductVersion", "14.4"), finding.Unknown, `macOS "14.4"`},
+		{"27.2.1 is unknown", true, plist("ProductVersion", "27.2.1"), finding.Unknown, "ProductVersion in"},
+		{"14 alone is below", true, plist("ProductVersion", "14.0"), finding.Unprotected, ""},
+		{"unparsed", true, plist("ProductVersion", "fourteen"), finding.Unknown, `"fourteen"`},
+		{"no key", true, plist("BuildVersion", "26B131"), finding.Unknown, ""},
+		{"binary plist", true, "bplist00\x00\x01", finding.Unknown, ""},
+		{"no plist", true, "", finding.Unknown, ""},
+		{"no Messages", false, plist("ProductVersion", "13.0"), finding.Unknown, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var calls []string
+			s := newSys(t, "darwin", nil, nil, &calls)
+			if c.app {
+				os.MkdirAll(s.Path(messagesApp, "Contents"), 0o755)
+			}
+			if c.sysPlist != "" {
+				write(t, s.Path(systemVersion), c.sysPlist)
+			}
+			fs := Audit(context.Background(), s)
+			check(t, fs)
+			im := byID(fs, IDiMessage)
+			if len(im) != 1 || im[0].Status != c.want {
+				t.Fatalf("%+v", im)
+			}
+			if !strings.Contains(im[0].Evidence, c.evidence) {
+				t.Fatalf("evidence %q lacks %q", im[0].Evidence, c.evidence)
+			}
+			if c.want == finding.Unprotected && !strings.Contains(im[0].Detail, "macOS 14.4") {
+				t.Fatalf("detail %q", im[0].Detail)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("ran %v", calls)
+			}
+		})
+	}
+}
+
+func TestNoIMessageElsewhere(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		var calls []string
+		s := newSys(t, goos, nil, nil, &calls)
+		os.MkdirAll(s.Path(messagesApp), 0o755)
+		if fs := Audit(context.Background(), s); len(byID(fs, IDiMessage)) != 0 {
+			t.Fatalf("%s: %+v", goos, fs)
+		}
+	}
+	if fs := Audit(context.Background(), machine.System{GOOS: "freebsd"}); fs != nil {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+func TestSignalDarwin(t *testing.T) {
+	var calls []string
+	s := newSys(t, "darwin", nil, nil, &calls)
+	fs := byID(Audit(context.Background(), s), IDSignal)
+	if len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") {
+		t.Fatalf("absent: %+v", fs)
+	}
+	write(t, s.Path("/Applications/Signal.app/Contents/Info.plist"), plist("CFBundleShortVersionString", "7.40.1"))
+	write(t, s.Path("/home/u/Applications/Signal.app/Contents/Info.plist"), "bplist00")
+	all := Audit(context.Background(), s)
+	check(t, all)
+	fs = byID(all, IDSignal)
+	if len(fs) != 2 {
+		t.Fatalf("%+v", fs)
+	}
+	if fs[0].Status != finding.Unknown || fs[0].Version != "7.40.1" || !strings.Contains(fs[0].Evidence, `Signal Desktop "7.40.1" (CFBundleShortVersionString in `) {
+		t.Fatalf("%+v", fs[0])
+	}
+	if fs[1].Status != finding.Unknown || fs[1].Version != "" || !strings.Contains(fs[1].Evidence, "binary property list") {
+		t.Fatalf("%+v", fs[1])
+	}
+	if len(calls) != 0 {
+		t.Fatalf("ran %v", calls)
+	}
+}
+
+func TestSignalLinux(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		dpkg    bool
+		r       *reply
+		version string
+		n       int
+	}{
+		{"installed", true, &reply{out: "ii  7.40.1"}, "7.40.1", 1},
+		{"debian revision", true, &reply{out: "ii  1:7.40.1-1"}, "7.40.1", 1},
+		{"removed, config left", true, &reply{out: "rc  7.40.1"}, "", 0},
+		{"not installed", true, &reply{err: errors.New("exit status 1")}, "", 0},
+		{"no dpkg", false, &reply{out: "ii  7.40.1"}, "", 0},
+		{"empty version", true, &reply{out: "ii "}, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls []string
+			s := newSys(t, "linux", nil, c.r, &calls)
+			if c.dpkg {
+				write(t, s.Path(dpkgQuery), "")
+			}
+			all := Audit(context.Background(), s)
+			check(t, all)
+			fs := byID(all, IDSignal)
+			if c.n == 0 {
+				if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") {
+					t.Fatalf("%+v", fs)
+				}
+			} else if len(fs) != c.n || fs[0].Version != c.version || fs[0].Status != finding.Unknown || !strings.Contains(fs[0].Evidence, "dpkg-query package signal-desktop") {
+				t.Fatalf("%+v", fs)
+			}
+			want := 0
+			if c.dpkg {
+				want = 1
+			}
+			if len(calls) != want || (want == 1 && calls[0] != dpkgQuery+" -W -f=${db:Status-Abbrev} ${Version} signal-desktop") {
+				t.Fatalf("calls %v", calls)
+			}
+		})
+	}
+	t.Run("snap and flatpak", func(t *testing.T) {
+		var calls []string
+		s := newSys(t, "linux", nil, nil, &calls)
+		write(t, s.Path("/snap/signal-desktop/current/meta/snap.yaml"), "name: signal-desktop\nversion: '7.40.1'\n")
+		os.MkdirAll(s.Path("/home/u/.local/share/flatpak/app/org.signal.Signal/current"), 0o755)
+		write(t, s.Path("/var/lib/flatpak/app/org.signal.Signal/x"), "")
+		fs := byID(Audit(context.Background(), s), IDSignal)
+		if len(fs) != 3 || fs[0].Version != "7.40.1" || !strings.Contains(fs[0].Evidence, "snap.yaml") {
+			t.Fatalf("%+v", fs)
+		}
+		for _, f := range fs[1:] {
+			if f.Version != "" || !strings.Contains(f.Evidence, "Flatpak directory present; version not read") {
+				t.Fatalf("%+v", f)
+			}
+		}
+	})
+	t.Run("snap without version", func(t *testing.T) {
+		var calls []string
+		s := newSys(t, "linux", nil, nil, &calls)
+		write(t, s.Path("/snap/signal-desktop/current/meta/snap.yaml"), "name: signal-desktop\n")
+		fs := byID(Audit(context.Background(), s), IDSignal)
+		if len(fs) != 1 || fs[0].Version != "" || !strings.Contains(fs[0].Evidence, "version not read") {
+			t.Fatalf("%+v", fs)
+		}
+	})
+}
+
+func TestSignalWindows(t *testing.T) {
+	var calls []string
+	env := map[string]string{"LOCALAPPDATA": `/Users/u/AppData/Local`}
+	s := newSys(t, "windows", env, nil, &calls)
+	fs := byID(Audit(context.Background(), s), IDSignal)
+	if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "signal-desktop") {
+		t.Fatalf("absent: %+v", fs)
+	}
+	write(t, s.Path(env["LOCALAPPDATA"], "Programs", "signal-desktop", "Signal.exe"), "")
+	all := Audit(context.Background(), s)
+	check(t, all)
+	fs = byID(all, IDSignal)
+	if len(fs) != 1 || fs[0].Status != finding.Unknown || !strings.HasSuffix(fs[0].Client, "Signal.exe") || !strings.Contains(fs[0].Evidence, "version not read") {
+		t.Fatalf("%+v", fs)
+	}
+	s = newSys(t, "windows", nil, nil, &calls)
+	if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || !strings.Contains(fs[0].Detail, "LOCALAPPDATA is not set") {
+		t.Fatalf("%+v", fs)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("ran %v", calls)
+	}
+}
+
+// The Signal threshold table is empty today; a row would make an older
+// version unprotected and leave a newer one unknown.
+func TestSignalThreshold(t *testing.T) {
+	old := signalPQXDH
+	t.Cleanup(func() { signalPQXDH = old })
+	signalPQXDH = []threshold{{[]int{6, 30}, "test source"}}
+	if f := judgeSignal(install{version: "6.29.9", from: "x"}); f.Status != finding.Unprotected || !strings.Contains(f.Detail, "6.30 or later (test source)") {
+		t.Fatalf("%+v", f)
+	}
+	for _, v := range []string{"6.30", "6.30.0", "7.1", "garbage", ""} {
+		if f := judgeSignal(install{version: v, from: "x"}); f.Status != finding.Unknown {
+			t.Fatalf("%q: %+v", v, f)
+		}
+	}
+	if len(old) != 0 {
+		t.Fatal("the Signal Desktop threshold table needs a primary source per row (docs/FACTS.md)")
+	}
+}
+
+func TestRunRefuses(t *testing.T) {
+	var calls []string
+	s := newSys(t, "linux", nil, &reply{}, &calls)
+	for _, args := range [][]string{{"-W", "signal-desktop"}, append(append([]string{}, dpkgArgs...), "x")} {
+		if _, err := run(context.Background(), s, dpkgQuery, args...); !errors.Is(err, errRefused) {
+			t.Fatal(args)
+		}
+	}
+	if _, err := run(context.Background(), s, "/usr/bin/apt", dpkgArgs...); !errors.Is(err, errRefused) || len(calls) != 0 {
+		t.Fatal(calls)
+	}
+}
+
+func TestBelow(t *testing.T) {
+	for _, c := range []struct {
+		v    string
+		want bool
+	}{{"14.3.9", true}, {"14.4", false}, {"14.4.1", false}, {"14", false}, {"13.99", true}, {"15.0", false}, {"9.9", true}} {
+		v := parse(c.v)
+		if c.v == "14" {
+			if v != nil {
+				t.Fatal("bare major parsed")
+			}
+			continue
+		}
+		if got := below(v, []int{14, 4}); got != c.want {
+			t.Errorf("%s: %v", c.v, got)
+		}
+	}
+	if ver(strings.Repeat("9", 80)) == strings.Repeat("9", 80) {
+		t.Fatal("not cut")
+	}
+}

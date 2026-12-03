@@ -1350,6 +1350,55 @@ needed. `protected` needs `Protection On` and `Fully Encrypted` with exit
 everything else, suspended protection and output in another language
 included, is `unknown`. It does not use `System.Volume.BitLockerProtection`.
 
+### Messaging (read and observed 2026-12-03)
+
+Sources:
+
+- Apple Security Research, "iMessage with PQ3: The new state of the art in
+  quantum-secure messaging at scale", 2024-02-21,
+  https://security.apple.com/blog/imessage-pq3/: "Support for PQ3 will
+  start to roll out with the public releases of iOS 17.4, iPadOS 17.4,
+  macOS 14.4, and watchOS 10.4" and "iMessage conversations between devices
+  that support PQ3 are automatically ramping up to the post-quantum
+  encryption protocol."
+- Signal, "Quantum Resistance and the Signal Protocol", 2023-09-19,
+  https://signal.org/blog/pqxdh/: "Our new protocol is already supported
+  in the latest versions of Signal's client applications and is in use for
+  chats initiated after both sides of the chat are using the latest Signal
+  software." It names no version number.
+- Signal Desktop `package.json` (main branch, version 8.40.0-alpha.1, via
+  the GitHub API): `"name": "signal-desktop"`, `"productName": "Signal"`,
+  Linux target `deb`, Windows target `nsis` without `oneClick` or
+  `perMachine`. electron-builder (main branch): the per-user NSIS
+  directory is `$LocalAppData\Programs\${APP_FILENAME}`
+  (`templates/nsis/multiUser.nsh`), and `APP_FILENAME` is the sanitized
+  package name for a one-click per-user installer
+  (`getWindowsInstallationDirName` in `src/targets/targetUtil.ts`). So:
+  `/Applications/Signal.app`, the deb package `signal-desktop`, and
+  `%LOCALAPPDATA%\Programs\signal-desktop\Signal.exe`.
+- signal.org/download/linux installs with `sudo apt install
+  signal-desktop` and also offers an AppImage. snapcraft.io/signal-desktop
+  and flathub.org/apps/org.signal.Signal exist (HTTP 200 and a redirect).
+- This Mac: `/System/Applications/Messages.app` exists;
+  `/System/Library/CoreServices/SystemVersion.plist` is XML (`<?xml` first
+  bytes) with ProductVersion `27.2.1`.
+- `buildpack-deps:bookworm-scm`, Docker `--network none`, as
+  `env -i LC_ALL=C HOME=/tmp/h /usr/bin/dpkg-query -W
+  '-f=${db:Status-Abbrev} ${Version}' <package>`: for `signal-desktop`
+  it exits 1 with `dpkg-query: no packages found matching signal-desktop`
+  on standard error; for `openssl` it prints `ii  3.0.22-1~deb12u2`. A
+  before/after listing of the root file system showed no change outside
+  the test's own files in `/tmp`.
+
+`messaging.imessage` (macOS) and `messaging.signal` (`internal/msgcheck`)
+are never `protected`: neither protocol can be observed from outside the
+app. iMessage is `unprotected` when ProductVersion is below 14.4, else
+`unknown`. The Signal Desktop threshold table is empty, so every Signal
+finding is `unknown`, with the version and where it was read in Evidence.
+The package reads XML property lists only; a binary one is not passed to
+plutil and the version is left unread. It runs only
+`/usr/bin/dpkg-query` with the fixed arguments above.
+
 ## Unverified
 
 Check each before relying on it.
@@ -1445,7 +1494,17 @@ Check each before relying on it.
 - Whether enterprise policies, `about:config` or `chrome://flags` turn the
   default off on a given machine. pqcheck reads none of them; browser
   results at or above the threshold stay `unknown`.
-- Signal and iMessage: which versions enable their post-quantum protocols.
+- The first Signal Desktop version with PQXDH, and whether a given chat
+  uses it. No primary source read names a version; the threshold table is
+  empty and pqcheck reports Signal `unknown`. Whether a given iMessage
+  conversation uses PQ3, and whether Apple's later releases change the
+  macOS 14.4 threshold.
+- Where Signal Desktop is installed when not by the deb, the snap, a
+  Flatpak or the per-user NSIS installer (AppImage, a `/D=` directory, a
+  non-default UserProgramFiles), its Windows uninstall registry key, and
+  whether the installed release used the electron-builder rules read on
+  the main branch. The Snap and Flatpak packages are not published by
+  Signal.
 - The exact `manage-bde -status` strings on a real Windows system
   (`Protection On`, `Protection Off`, `Fully Encrypted`, `Fully Decrypted`,
   `Conversion Status`, `Protection Status`), its encoding, and that it
