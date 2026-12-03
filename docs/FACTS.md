@@ -306,12 +306,47 @@ Debian GNU/Linux 13 (trixie), go1.27.4.
   `unknown` with no known_hosts file, `protected` after writing GitHub's
   ed25519 key to `~/.ssh/known_hosts` in the container.
 
+### CI runners (run 47117108039, 2026-12-03, commit 3053c4f)
+
+Observed on that runner image only. From `gh run view 47117108039 --log`;
+https://github.com/afsharid/pqcheck/actions/runs/47117108039. The Windows
+job ran on image `windows-2025-vs2026` version 20261123.321.1, "Microsoft
+Windows Server 2025 10.0.26100 Datacenter", not Windows 11.
+
+- Step "Windows ssh clients" (pwsh), `Get-Command ssh -All`:
+  `C:\Windows\System32\OpenSSH\ssh.exe` (Version 9.5.6.4) and
+  `C:\Program Files\Git\usr\bin\ssh.exe` (0.0.0.0).
+- The in-box client: `-V` prints `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2`.
+  `-Q kex` lists `diffie-hellman-group1-sha1`, `diffie-hellman-group14-sha1`,
+  `diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`,
+  `diffie-hellman-group18-sha512`, `diffie-hellman-group-exchange-sha1`,
+  `diffie-hellman-group-exchange-sha256`, `ecdh-sha2-nistp256/384/521`,
+  `curve25519-sha256`, `curve25519-sha256@libssh.org`: no hybrid.
+  `-G pqcheck.invalid`: `kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256`.
+- `audit --json` (pwsh and bash steps): in-box client `unprotected`, first
+  preference `curve25519-sha256`; Git's client (`OpenSSH_10.6p1, OpenSSL
+  3.5.9`) `protected`, first preference `mlkem768x25519-sha256`; exit 1.
+  That build of pqcheck still suggested `KexAlgorithms
+  ^mlkem768x25519-sha256,sntrup761x25519-sha512` for the in-box client, whose
+  `-Q kex` lists neither; commit 583159d stops that.
+- `go test -v`, `TestRealSSHMatchExecNeverRuns` (one `Match exec` spelling
+  at that commit): passed for both clients, so audit and verify gave
+  `unknown` and created no marker. "Environment guard alone" (prescan off):
+  in-box client `held=false, marker exists=true`, finding `unprotected`: the
+  command ran, as `system()` predicts; Git's client `held=true, marker
+  exists=false`. On Linux (`OpenSSH_10.2p1`) and macOS (`OpenSSH_10.5p1`)
+  runners it held.
+
 ## Unverified
 
 Check each before relying on it.
 
-- Windows: which OpenSSH version ships with current Windows 11, and whether
-  it offers `mlkem768x25519-sha256`. Windows TLS (Schannel) hybrid support.
+- Windows 11: which OpenSSH version ships in-box, and whether it offers
+  `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
+  primary source found), no Windows 11 machine was available, and CI shows
+  the Windows Server 2025 image only (`OpenSSH_for_Windows_9.5p2`, above).
+  User reports such as Win32-OpenSSH issue 2460 are not primary sources.
+- Windows TLS (Schannel) hybrid support. Belongs to Phase 2.
 - Linux: default OpenSSL versions per distribution. Not looked up this round.
 - openSUSE Leap 16.1: whether `openssh-clients` includes the crypto-policies
   back end in `ssh_config`. Its package sources on build.opensuse.org were not
