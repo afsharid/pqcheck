@@ -63,10 +63,10 @@ hybrids X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 and the
 classical groups x25519, secp256r1, secp384r1 and secp521r1. protected needs
 TLS 1.3, a hybrid group and a verified certificate. A classical group or TLS
 1.2 is unprotected (unknown if pqcheck's own ClientHello lacked TLS 1.3 or a
-hybrid); a
-certificate or connection failure is unknown. The result
-covers that server and the network path, not your browser: browsers use their
-own TLS code (see audit). It connects directly, without a proxy.
+hybrid); a certificate or connection failure is unknown. The result covers
+that server and the network path, not your browser: browsers use their own
+TLS code (see audit). It connects directly, without a proxy. The host is an IP
+address or an ASCII DNS name (use the xn-- form of an internationalized name).
 
 ssh -G never runs commands from your config here: a config that needs
 "Match exec" gives unknown.

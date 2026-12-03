@@ -374,12 +374,15 @@ func TestTableHasNoPureMLKEM(t *testing.T) {
 
 func TestParseTarget(t *testing.T) {
 	good := map[string][2]string{
-		"example.com":      {"example.com", "443"},
-		"example.com:8443": {"example.com", "8443"},
-		"127.0.0.1":        {"127.0.0.1", "443"},
-		"[::1]:443":        {"::1", "443"},
-		"[::1]":            {"::1", "443"},
-		"::1":              {"::1", "443"},
+		"example.com":                {"example.com", "443"},
+		"example.com:8443":           {"example.com", "8443"},
+		"127.0.0.1":                  {"127.0.0.1", "443"},
+		"[::1]:443":                  {"::1", "443"},
+		"[::1]":                      {"::1", "443"},
+		"::1":                        {"::1", "443"},
+		"github.com.":                {"github.com.", "443"},
+		"GITHUB.COM":                 {"GITHUB.COM", "443"},
+		"xn--bcher-kva.example:8443": {"xn--bcher-kva.example", "8443"},
 	}
 	for in, want := range good {
 		h, p, err := ParseTarget(in)
@@ -389,7 +392,9 @@ func TestParseTarget(t *testing.T) {
 	}
 	for _, in := range []string{"", "-x", "--json", "https://example.com", "example.com/x", "a b", "a\tb", "a\x00b",
 		"example.com:", "example.com:0", "example.com:65536", "example.com:https", "example.com:+443", ":443",
-		"[example.com]:443", "::1:443x", "fe80::1:443:"} {
+		"[example.com]:443", "::1:443x", "fe80::1:443:",
+		"user@example.com", "example.com?x", "example.com#x", `example.com\x`, "bücher.example", "a..b", "-a.com",
+		"a-.com", "a_b.com", "..", strings.Repeat("a", 64) + ".com"} {
 		if _, _, err := ParseTarget(in); err == nil {
 			t.Errorf("%q: accepted", in)
 		}

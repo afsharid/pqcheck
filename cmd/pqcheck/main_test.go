@@ -57,6 +57,12 @@ func TestAuditExitCodes(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	stubAudit(t, finding.Finding{Status: finding.Protected, Evidence: "e"})
+	oldTLS := verifyTLS
+	t.Cleanup(func() { verifyTLS = oldTLS })
+	verifyTLS = func(_ context.Context, target string, _ io.Writer) finding.Finding {
+		t.Errorf("usage error connected to %q", target)
+		return finding.Finding{}
+	}
 	for _, args := range [][]string{
 		{},
 		{"nosuch"},
@@ -79,6 +85,11 @@ func TestUsageErrors(t *testing.T) {
 		{"verify", "tls", "exa mple.com"},
 		{"verify", "tls", "example.com\n"},
 		{"verify", "tls", "example.com:0"},
+		{"verify", "tls", "user@example.com"},
+		{"verify", "tls", "example.com?x"},
+		{"verify", "tls", "example.com#x"},
+		{"verify", "tls", `example.com\x`},
+		{"verify", "tls", "bücher.example"},
 	} {
 		if code, _, _ := runArgs(args...); code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
@@ -151,6 +162,10 @@ func TestVerifyTLSArgs(t *testing.T) {
 		{[]string{"verify", "tls", "example.com"}, "example.com"},
 		{[]string{"verify", "tls", "--json", "example.com:8443"}, "example.com:8443"},
 		{[]string{"verify", "tls", "[::1]:443", "--json"}, "[::1]:443"},
+		{[]string{"verify", "tls", "::1"}, "::1"},
+		{[]string{"verify", "tls", "GITHUB.COM"}, "GITHUB.COM"},
+		{[]string{"verify", "tls", "--", "github.com"}, "github.com"},
+		{[]string{"verify", "tls", "github.com."}, "github.com."},
 	} {
 		got = ""
 		if code, _, errOut := runArgs(c.args...); code != 0 || got != c.want {

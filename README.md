@@ -89,6 +89,12 @@ connecting to pq.cloudflareresearch.com:443
   ...
 ```
 
+The argument is `host[:port]`: an IP address (IPv6 with a port in
+brackets, `[::1]:443`) or a DNS name of ASCII letters, digits, `-` and `.`
+(a trailing dot is allowed). Anything else, such as `user@host`, a URL or an
+internationalized name, is a usage error (exit 2) and nothing is contacted;
+give an internationalized name in its `xn--` form.
+
 It prints `connecting to host:port`, opens one TCP connection, runs one TLS
 handshake with Go's `crypto/tls` and closes without sending application
 data. The certificate is checked against your system's roots for the host

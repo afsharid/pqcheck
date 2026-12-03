@@ -75,10 +75,38 @@ func ParseTarget(arg string) (host, port string, err error) {
 	if host == "" {
 		return bad("no host")
 	}
+	if net.ParseIP(host) == nil && !dnsName(host) {
+		return bad("the host must be an IP address or a DNS name of ASCII letters, digits, '-' and '.' " +
+			"(write an internationalized name in its xn-- form)")
+	}
 	if n, e := strconv.Atoi(port); e != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
 		return bad("port must be a number from 1 to 65535")
 	}
 	return host, port, nil
+}
+
+// dnsName reports whether h is a DNS host name: dot-separated labels of
+// 1 to 63 ASCII letters, digits and hyphens, not starting or ending with a
+// hyphen, at most 253 characters, with an optional trailing dot. Non-ASCII
+// names are refused; pqcheck does not convert them (that would need a new
+// dependency) and asks for the xn-- form instead.
+func dnsName(h string) bool {
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Verifier performs one TLS handshake with one server.
