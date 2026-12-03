@@ -1137,6 +1137,44 @@ numbers are those of both.
 Job 144510817129 (above) shows the effect: the two `hard_link` subtests
 of `TestFixFakeSwapBeforeReplace` wrote through the swapped-in link.
 
+### CI run 47184436284, Windows job 144532355144 (2026-12-03, commit 6dba58d)
+
+https://github.com/afsharid/pqcheck/actions/runs/47184436284/job/144532355144,
+conclusion `success`; read from
+`gh api --allow-escape-sequences repos/afsharid/pqcheck/actions/jobs/144532355144/logs`.
+The job checked out `2245a03`, GitHub's merge of `6dba58d` into `main`
+(`ea7ce05`), and ran `go version go1.26.0 windows/amd64`. Image
+`windows-2025-vs2026`, version `20261129.326.1` (not the `20261123.321.1`
+of job 144510817129); runner image provisioner `20261111.635`. Seen on
+this Windows Server 2025 image only, not on Windows 11.
+
+All six packages `ok` (`internal/sshcheck` 19.062s); 251 `--- PASS`
+lines, 0 `--- FAIL`, 9 `--- SKIP`.
+
+- `TestFixFakeSwapBeforeReplace` and `TestFixFakeUndoSwapBeforeReplace`
+  PASS with all four subtests each (`this_system/symlink`,
+  `this_system/hard_link`, `in_place/symlink`, `in_place/hard_link`):
+  with the identity from `pinFile`, `--apply` and `--undo` refused a
+  config that was replaced by a hard link (or a symlink) to another file
+  with the same bytes, and left that file alone. The hard-link subtests
+  failed at `f231472` (job 144510817129). The swap is made by the test
+  hook `beforeReplace` right before the replacement, not by a concurrent
+  process.
+- `TestPinFile` PASS: a symlink put in place between `pinFile`'s
+  `os.Lstat` and its open (through the `pinOpen` hook) is refused.
+- `TestFixFakeUndoRecordTargetElsewhere/dotdot_through_a_symlink` and
+  `TestSamePathDotDot` PASS with their Windows expectations: `..` is
+  removed as text (see "Windows removes `..` as text").
+- `TestWriteRefusesModeZero`, `TestSystemTreeKnownLimits`,
+  `TestFixFakeUndoIgnoresUnprefixedRecord` and
+  `TestFixFakeFailedTempLeftNoted` PASS.
+- Skipped on Windows, so not shown there: `TestFakePATHProgramsNeverRun`,
+  `TestFindClientsDedupesAndKeepsOrder`, `TestFixFakeModes`,
+  `TestFixRealSSHRoundTrip/C:\Windows\System32\OpenSSH\ssh.exe`,
+  `TestFixRealSSHNamedHost/C:\Windows\System32\OpenSSH\ssh.exe`,
+  `TestFixFakeLooseBackupDir`, `TestFixFakeUndoChecksDirsFirst`,
+  `TestFixFakeUndoUnlistableBackupDir`, `TestPrescanUnreadableFile`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -1175,14 +1213,11 @@ Check each before relying on it.
 - Windows: whether the in-place write keeps an ACL with inherited entries,
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
-- `fix` at the commit after `f231472` (round 4): awaiting the Windows
-  job for this commit. That `pinFile` (identity from an open handle) makes
-  `TestFixFakeSwapBeforeReplace` and `TestFixFakeUndoSwapBeforeReplace`
-  refuse the hard-link swap on Windows, that `TestPinFile` passes there,
-  and that the new Windows expectations of
-  `TestFixFakeUndoRecordTargetElsewhere/dotdot_through_a_symlink` and
-  `TestSamePathDotDot` hold. On POSIX `os.Lstat` already holds the inode,
-  so local runs do not show the Windows fix.
+- Windows, outside the test hooks: whether `pinFile` refuses a file
+  replaced by a real concurrent process (the swaps of job 144532355144,
+  above, are made by the test hooks `beforeReplace` and `pinOpen` at fixed
+  points), and the round 4 checks on Windows versions other than the
+  `windows-2025-vs2026` image (Windows 11 included).
 - Known limits of the Windows system-root rule (`inSystemTree`,
   `winNorm`), recorded by `TestSystemTreeKnownLimits` and not changed:
   a home given as a loopback administrative share (`\\localhost\C$\Windows`,
