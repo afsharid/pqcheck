@@ -91,8 +91,9 @@ rewrites the file in place, which keeps its ACL but is not atomic: a write
 that fails part way is exit 3 unless the old bytes were written back and
 read back the same. It rolls back unless every such client then reads the file and reports protected.
 --undo restores the content byte for byte and the permission bits, not ACLs
-or extended attributes, and leaves a file changed or replaced since --apply
-untouched.
+or extended attributes. It leaves untouched a file whose content changed
+since --apply, or that was replaced after --undo read it; a file swapped in
+between with the bytes --apply wrote is not told apart.
 It checks the directories before it reads the undo record and restores only
 the file it checked. With --ssh it looks only in the home that client
 reports; if it reports none, --undo restores nothing and exits 1 (run it
