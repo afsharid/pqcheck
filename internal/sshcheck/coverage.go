@@ -12,14 +12,22 @@ import (
 // before the first line is parsed (readconf.c read_config_file_depth:
 // `debug("Reading configuration data %.200s", filename)`). A file that does
 // not exist or cannot be opened is not logged. Before reading any file it
-// logs its release (ssh.c: `debug("%s, %s", SSH_RELEASE, ...)`), which
-// starts with "OpenSSH_" on every client pqcheck has seen (docs/FACTS.md).
+// logs its release, which starts with "OpenSSH_" on every client pqcheck
+// has seen (docs/FACTS.md). OpenSSH 10.0 and later log it with debug(), so
+// the line reads "debug1: OpenSSH_..."; 8.9 to 9.9 log it with logit()
+// when -v is given, and the line is plain "OpenSSH_...".
 const (
 	readPrefix    = "debug1: Reading configuration data "
-	releasePrefix = "debug1: OpenSSH_"
+	debugPrefix   = "debug1: "
+	releasePrefix = "OpenSSH_"
 	// debugPathMax is the "%.200s" above: a longer path is cut.
 	debugPathMax = 200
 )
+
+// isReleaseLine reports whether line is ssh's release line in either form.
+func isReleaseLine(line string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(line, debugPrefix), releasePrefix)
+}
 
 // errCoverage reports that the files ssh read and the files pqcheck
 // scanned could not be shown to agree.
@@ -39,7 +47,7 @@ func parseReadReport(stderr string) readReport {
 	var r readReport
 	for _, line := range strings.Split(stderr, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if strings.HasPrefix(line, releasePrefix) {
+		if isReleaseLine(line) {
 			r.understood = true
 		}
 		if p, ok := strings.CutPrefix(line, readPrefix); ok && p != "" {
@@ -63,7 +71,7 @@ func parseReadReport(stderr string) readReport {
 // configuration, must be among the reported files when it exists.
 func (sc *scanner) cover(rep readReport, user string) error {
 	if !rep.understood {
-		return fmt.Errorf("%w: `ssh -v -G` printed no %q line, so pqcheck cannot tell which config files it read", errCoverage, strings.TrimPrefix(releasePrefix, "debug1: ")+"...")
+		return fmt.Errorf("%w: `ssh -v -G` printed no %q line, so pqcheck cannot tell which config files it read", errCoverage, releasePrefix+"...")
 	}
 	var read []os.FileInfo
 	for _, p := range rep.files {
