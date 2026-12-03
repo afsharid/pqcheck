@@ -262,7 +262,7 @@ func configRoots(sshPath, configFile string) ([]configRoot, string) {
 		roots = append(roots, configRoot{filepath.Join(dir, "ssh_config"), dir})
 	}
 	if runtime.GOOS == "windows" {
-		if pd := os.Getenv("ProgramData"); pd != "" {
+		if pd := envDir("ProgramData"); pd != "" {
 			add(filepath.Join(pd, "ssh"))
 		}
 	} else {

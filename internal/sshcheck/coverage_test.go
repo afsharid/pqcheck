@@ -269,9 +269,37 @@ func TestLocalPathWindowsRules(t *testing.T) {
 			t.Errorf("localPath(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.ok)
 		}
 	}
-	t.Setenv("ProgramData", "")
-	if _, ok := builtin.localPath(`__PROGRAMDATA__\ssh/ssh_config`); ok {
-		t.Error("__PROGRAMDATA__ mapped without %ProgramData%")
+	for _, pd := range []string{"", `\\server\share`, "//server/share", `\\?\C:\ProgramData`, "ProgramData"} {
+		t.Setenv("ProgramData", pd)
+		if got, ok := builtin.localPath(`__PROGRAMDATA__\ssh/ssh_config`); ok {
+			t.Errorf("ProgramData %q: __PROGRAMDATA__ mapped to %q", pd, got)
+		}
+	}
+}
+
+func TestLocalDir(t *testing.T) {
+	for _, c := range []struct {
+		goos, dir string
+		want      bool
+	}{
+		{"windows", `\\server\share\x`, false},
+		{"windows", "//server/share/x", false},
+		{"windows", `\\?\C:\x`, false},
+		{"windows", `\\.\pipe\x`, false},
+		{"windows", `/x`, false},
+		{"windows", `C:x`, false},
+		{"windows", "x", false},
+		{"windows", "", false},
+		{"windows", `C:\x`, true},
+		{"windows", "c:/x", true},
+		{"linux", "/usr/bin", true},
+		{"linux", "//usr/bin", true},
+		{"linux", "bin", false},
+		{"linux", "", false},
+	} {
+		if got := localDir(c.goos, c.dir); got != c.want {
+			t.Errorf("localDir(%s, %q) = %v, want %v", c.goos, c.dir, got, c.want)
+		}
 	}
 }
 

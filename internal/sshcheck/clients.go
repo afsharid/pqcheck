@@ -2,11 +2,28 @@ package sshcheck
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/machine"
 )
+
+// localDir reports whether dir, from PATH or the environment, is a path
+// audit may stat on goos (machine.IsAbs): on Windows only a drive path, so
+// a UNC or device path never opens a connection.
+func localDir(goos, dir string) bool {
+	return machine.IsAbs(machine.System{GOOS: goos}, dir)
+}
+
+// envDir returns the variable's value when it is a local absolute
+// directory (localDir), else "".
+func envDir(name string) string {
+	if v := os.Getenv(name); localDir(runtime.GOOS, v) {
+		return v
+	}
+	return ""
+}
 
 // sshName is the client executable's file name on this system.
 func sshName() string {
@@ -22,15 +39,17 @@ func knownPlaces() []string {
 		return []string{"/usr/bin/ssh"}
 	}
 	var out []string
-	if root := os.Getenv("SystemRoot"); root != "" {
+	if root := envDir("SystemRoot"); root != "" {
 		out = append(out, filepath.Join(root, "System32", "OpenSSH", "ssh.exe"))
 	}
-	if pf := os.Getenv("ProgramFiles"); pf != "" {
+	if pf := envDir("ProgramFiles"); pf != "" {
 		out = append(out, filepath.Join(pf, "OpenSSH", "ssh.exe"))
 	}
 	// Git for Windows ships its own ssh under <git root>\usr\bin. git.exe
-	// sits in <root>\cmd, <root>\bin or <root>\mingw64\bin.
-	if git, err := exec.LookPath("git"); err == nil {
+	// sits in <root>\cmd, <root>\bin or <root>\mingw64\bin. The first
+	// git.exe in a local PATH entry is used; exec.LookPath is not, since it
+	// would stat network entries too.
+	if git := firstOnPath(os.Getenv("PATH"), "git.exe"); git != "" {
 		d := filepath.Dir(git)
 		for i := 0; i < 3; i++ {
 			out = append(out, filepath.Join(d, "usr", "bin", "ssh.exe"))
@@ -38,6 +57,21 @@ func knownPlaces() []string {
 		}
 	}
 	return out
+}
+
+// firstOnPath returns the first regular file name in a local PATH entry
+// (localDir), or "".
+func firstOnPath(pathEnv, name string) string {
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if !localDir(runtime.GOOS, dir) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+	}
+	return ""
 }
 
 // Clients returns every distinct ssh client found: each match on PATH in
@@ -51,8 +85,9 @@ func findClients(pathEnv string, extra []string) []string {
 	var candidates []string
 	for _, dir := range filepath.SplitList(pathEnv) {
 		// A relative PATH entry would make the result depend on the
-		// current directory; os/exec refuses those too.
-		if dir == "" || !filepath.IsAbs(dir) {
+		// current directory; os/exec refuses those too. A network entry
+		// on Windows is not stat'ed (localDir).
+		if !localDir(runtime.GOOS, dir) {
 			continue
 		}
 		candidates = append(candidates, filepath.Join(dir, sshName()))

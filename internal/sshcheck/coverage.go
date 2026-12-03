@@ -200,7 +200,7 @@ func (sc *scanner) localPath(p string) (string, bool) {
 	switch {
 	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd):
 		root := os.Getenv("ProgramData")
-		if root == "" {
+		if !localDir(scanGOOS, root) {
 			return "", false
 		}
 		return root + p[len(pd):], true
