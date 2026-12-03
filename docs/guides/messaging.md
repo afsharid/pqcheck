@@ -21,7 +21,8 @@ the app, so these findings are never `protected`.
 pqcheck finds Signal Desktop in `/Applications` and `~/Applications` on
 macOS, as the `signal-desktop` deb package, snap or Flatpak on Linux, and in
 `%LOCALAPPDATA%\Programs\signal-desktop` on Windows. It does not start
-either app. Sources: [FACTS](../FACTS.md), "Messaging".
+either app. `~/Applications` and the user Flatpak are skipped, and named
+as skipped, when the home directory is empty or relative. Sources: [FACTS](../FACTS.md), "Messaging".
 
 ## Check by hand
 

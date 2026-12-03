@@ -1868,6 +1868,16 @@ refused before any file system call. Where it came from a named variable
 directory), the finding names it as "a network path, which audit does not
 open" and leans `unknown`; a PATH entry is skipped silently.
 
+The home directory comes from Go's `os.UserHomeDir` (`$HOME` off
+Windows), which may be empty or relative. pqcheck's rule (not a claim
+about any tool): a place under the home (`~/.gnupg`, the age defaults,
+`~/Applications`, the user Flatpak directories of Firefox and Signal) is
+joined only to a home that is absolute and not a network path
+(`machine.HomeDir`); otherwise it is not looked at, since the join would
+name a file in the working directory. For `files.age` and `files.gnupg`
+that makes the finding `unknown`; browser and Signal findings name the
+place that was skipped.
+
 ## Unverified
 
 Check each before relying on it.

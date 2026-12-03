@@ -79,6 +79,10 @@ opens no connection.
   `CurrentVersion`; Firefox's `application.ini`; and the version-named
   folders Chrome, Edge and Brave install into.
 
+A place under the home directory (`~/Applications`, the user Flatpak) is
+looked at only when the home is an absolute path; otherwise the finding
+says it was skipped.
+
 For browsers, the audit runs programs only by fixed absolute path
 (`/usr/bin/plutil`, `/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found
 on PATH or named by an environment variable, and passes them no inherited

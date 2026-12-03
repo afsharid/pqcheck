@@ -58,6 +58,8 @@ first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
 Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
 because a version is not an observation. Open
 https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
+Places under the home directory are skipped, and named, when the home is
+empty or relative.
 
 audit openssl: runs each openssl on PATH with version, list -kem-algorithms
 and list -signature-algorithms. protected when it lists a hybrid ML-KEM
@@ -96,7 +98,8 @@ manage-bde -status (needs an administrator, else unknown), Linux
 audit messaging: iMessage (macOS) and Signal Desktop, from version files
 and dpkg-query, without starting them. Never protected: a chat's protocol
 cannot be seen from outside the app. iMessage below macOS 14.4 is
-unprotected; everything else is unknown.
+unprotected; everything else is unknown. Places under the home directory
+are skipped when the home is empty or relative.
 
 Each audit finding without an automatic fix links a guide under docs/guides.
 verify findings carry no fix and link no guide.
