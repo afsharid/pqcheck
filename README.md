@@ -36,6 +36,9 @@ command prints the usage and exits 0.
   canonicalization off. The result is the default for hosts without their own
   settings. If the two names get different orders, the result is `unknown`.
   For a host with its own settings use `verify ssh`.
+- The evidence holds the first preference and the whole effective order.
+  The suggested fix names only hybrid exchanges that client already lists;
+  when it lists none, pqcheck suggests no `KexAlgorithms` line.
 
 ## `verify ssh`
 
@@ -87,6 +90,15 @@ Limits:
 - It connects directly to the host name and port from `ssh -G`, even when your
   config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
   server only.
+- A server that presents a host certificate (`@cert-authority` in
+  known_hosts) cannot be matched by pqcheck's known_hosts check, so a hybrid
+  result stays `unknown`.
+- A known_hosts line that Go's `knownhosts` parser cannot read makes the
+  whole file unreadable for pqcheck; the identity is then not checked and a
+  hybrid result is `unknown`.
+- OpenSSH 9.0 to 9.9 put `sntrup761x25519-sha512` first by default. pqcheck
+  cannot run it, so `verify ssh` gives `unknown` with those clients. Check
+  with `ssh -v <host> 2>&1 | grep 'kex: algorithm'`.
 
 ## Your SSH configuration is not executed
 
