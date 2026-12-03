@@ -697,9 +697,107 @@ builds; the same on macOS, Windows and Linux unless noted.
   own TLS code (BoringSSL, NSS), so this setting does not decide their
   result.
 
+### Which config files ssh reads (checked 2026-12-03)
+
+Sources: openssh-portable tag `V_10_0_P2`; PowerShell/openssh-portable
+branch `latestw_all` at 0172cc6adb99d8b4324b8f0391b5b1fd6f39b2c6;
+git-for-windows/msys2-runtime `main` at 2fa60dfed72f45387dbc5be45752a4a6f80642d1.
+
+- The user config is `<pw_dir>/.ssh/config` with `pw = getpwuid(getuid())`
+  (ssh.c line 716 and `process_config_files`, lines 579-583). `$HOME` plays
+  no part. The system file (`_PATH_HOST_CONFIG_FILE`, `SSHDIR "/ssh_config"`)
+  is read after it (line 587). With `-F`, only that file (lines 570-576).
+- readconf.c `read_config_file_depth`: `fopen` failing returns 0 silently
+  (line 2576), so a missing or unopenable file is not logged; an opened one
+  is logged as `debug("Reading configuration data %.200s", filename)`
+  (line 2589). The path is cut at 200 bytes.
+- ssh.c line 1210 logs `debug("%s, %s", SSH_RELEASE, SSH_OPENSSL_VERSION)`
+  after `log_init` (line 1203) and before the first `process_config_files`
+  (line 1221). `-v` sets `options.log_level` before any file is read
+  (lines 926-929), so a config `LogLevel` does not silence these lines.
+- A leading `~/` in `Include` goes through `glob(..., GLOB_TILDE)`
+  (readconf.c line 2109); a relative user `Include` is prefixed with
+  `~/.ssh/` (line 2103). OpenSSH's own glob expands `~` with `$HOME`, then
+  `getpwuid` (openbsd-compat/glob.c lines 397-401).
+- Win32-OpenSSH: `pw_dir` is the registry value
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`
+  `ProfileImagePath`, expanded with `ExpandEnvironmentStringsW`, falling back
+  to the Windows directory (contrib/win32/win32compat/pwd.c lines 267-281).
+  `SSHDIR` is `"__PROGRAMDATA__\\ssh"` (contrib/win32/openssh/config.h.vs
+  line 1728); the prefix is matched case-insensitively and replaced by the
+  `ProgramData` environment variable (win32compat/misc.c line 976,
+  w32fd.c line 232). Not seen on a Windows machine whether the debug line
+  prints the placeholder or the resolved path; pqcheck maps both.
+- Git for Windows' MSYS runtime has a home scheme `env` that takes `$HOME`,
+  then `HOMEDRIVE`+`HOMEPATH`, then `USERPROFILE` (winsup/cygwin/uinfo.cc
+  `fetch_home_env`, lines 937-976, and `NSS_SCHEME_ENV`, line 747). Which
+  scheme Git for Windows' shipped `/etc/nsswitch.conf` selects was not read
+  (the file was not found in git-for-windows/build-extra); CI logs its
+  `db_home` line from this round on.
+
+Observed on this Mac (OpenSSH_10.5p1) and in Docker `golang:1.27`
+(OpenSSH_10.0p2 Debian-7+deb13u4), `ssh -v -o CanonicalizeHostname=no -G
+pqcheck.invalid`:
+
+- Both print `debug1: OpenSSH_…` (the `ssh -V` text) first, then one
+  `debug1: Reading configuration data <path>` per file opened. Mac: the user
+  config, a file it includes, `/etc/ssh/ssh_config`,
+  `/etc/ssh/ssh_config.d/100-macos.conf`, `/etc/ssh/crypto.conf` (a symlink
+  to `crypto/apple.conf`; the link path is logged). Debian with no user
+  config: `/etc/ssh/ssh_config` only.
+- With `HOME=/tmp/other` or `HOME` unset, both still read the account's
+  file (`/Users/<me>/.ssh/config`, `/root/.ssh/config`). On the Mac the user
+  config's one `Include ~/…` line opened nothing with `HOME=/tmp/pqx`: `~`
+  in `Include` follows `$HOME`.
+- An `Include` inside a `Host` block that does not match is still opened and
+  logged (`-F` test file, `Host nomatch` + `Include /tmp/pqx/inc`).
+- `-v` changes one line of `-G` output, `loglevel INFO` to
+  `loglevel DEBUG` (`diff` of both outputs); `kexalgorithms` is unchanged.
+- Docker repro of the bd1f658 report, `scripts/account-home-repro.sh`:
+  ea7ce05 gives `[protected]` for `HOME=/tmp/other` and `HOME` unset, as root
+  and as a normal user; the fixed tree gives `[unknown]` in all four, and
+  keeps `[unprotected]` for a classical user config and `[protected]` with
+  none.
+- Not checked: whether `sudo pqcheck audit` on macOS keeps the caller's
+  `$HOME` (no sudo was run).
+
+Homebrew: Formula/o/openssh.rb (homebrew-core
+15295e0afdaedfa91f0e9cec6ed426c3f2ee0cae, openssh 10.6p2) configures
+`--sysconfdir=#{etc}/ssh` (line 56), and `Formula#etc` is
+`HOMEBREW_PREFIX/"etc"`, outside the Cellar (Homebrew/brew
+d7171904e6325646c94791c131032103a5c548b0, Library/Homebrew/formula.rb
+line 1454). `<prefix>/bin/ssh` links into the Cellar, so the old roots
+(`EvalSymlinks` then `../etc/ssh`) missed `<prefix>/etc/ssh/ssh_config`.
+Homebrew ssh is not installed on this Mac; not run.
+
+### Go `os/user` (checked 2026-12-03, go1.27.4 and go1.26.0 sources)
+
+- Without cgo on Linux, `lookup_unix.go` (build tag
+  `((unix && !android) || …) && ((!cgo && !darwin) || osusergo)`) reads
+  `/etc/passwd` only; NSS sources such as LDAP are not consulted.
+  `LookupId` fails when the uid has no line.
+- `Current` in that build (`lookup_stubs.go`) falls back to
+  `os.UserHomeDir()`, that is `$HOME`, when the lookup fails (line 32).
+  pqcheck therefore calls `LookupId`, which has no such fallback.
+- On macOS `cgo_lookup_syscall.go` (`!osusergo && darwin`) calls libc
+  `getpwuid_r` without cgo.
+- On Windows `LookupId` reads the same `ProfileList\<SID>`
+  `ProfileImagePath` (`findHomeDirInRegistry`, lookup_windows.go line 159),
+  falling back to the profiles directory plus the user name
+  (`getProfilesDirectory`). Go does not expand `REG_EXPAND_SZ`; pqcheck
+  refuses a value containing `%`.
+
 ## Unverified
 
 Check each before relying on it.
+
+- Windows, first run in CI from this round: whether Win32-OpenSSH and Git
+  for Windows' ssh print `debug1: OpenSSH_…` and `Reading configuration
+  data` lines with `-v -G`, and in which path form (`__PROGRAMDATA__`,
+  `C:\…`, `/c/…`, `/etc/…` under the MSYS root).
+- Git for Windows' ssh: whether its user config follows `$HOME` (`db_home:
+  env`) or the account; pqcheck treats a user file ssh does not report
+  reading as `unknown`.
 
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
