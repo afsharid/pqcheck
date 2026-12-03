@@ -290,6 +290,7 @@ func TestMajor(t *testing.T) {
 	for v, want := range map[string]int{
 		"130.0.6723.92": 130, "131.0.6778.86": 131, "131": -1, "132.0": 132, "128.5.0esr": 128, "135.0b3": 135,
 		"26.0": 26, "15.7.2": 15, "": -1, "1snap1": -1, "abc": -1, "131.0 (x64)": -1, "v131.0": -1, "131..0": -1, "99999.0": -1,
+		"0000.0": -1, "0.9": -1, "007.1": -1, "0131.0": -1, "1.0": 1, "9999.0": 9999,
 	} {
 		if got := major(v); got != want {
 			t.Errorf("major(%q) = %d, want %d", v, got, want)
@@ -309,6 +310,8 @@ func TestThresholdBoundaries(t *testing.T) {
 		{"firefox", "134.0", finding.Unknown}, {"firefox", "135.0", finding.Unknown},
 		{"brave", "1.0.0.0", finding.Unknown}, {"opera", "100.0", finding.Unknown},
 		{"chrome", "garbage", finding.Unknown}, {"firefox", "", finding.Unknown},
+		{"firefox", "0000.0", finding.Unknown}, {"firefox", "0.9", finding.Unknown}, {"firefox", "007.1", finding.Unknown},
+		{"chrome", "0130.0.1.1", finding.Unknown},
 	}
 	for _, c := range cases {
 		f := judge(install{key: c.key, version: c.version, from: "test"})

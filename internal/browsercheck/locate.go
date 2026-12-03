@@ -102,8 +102,9 @@ type install struct {
 
 // versionRe matches a dotted version with an optional letter suffix
 // ("131.0.6778.86", "128.5.0esr", "26.1"). It needs at least one dot, so
-// Ubuntu's transitional "1snap1" does not parse.
-var versionRe = regexp.MustCompile(`^(\d{1,4})(\.\d+)+([a-z]+\d*)?$`)
+// Ubuntu's transitional "1snap1" does not parse. The major version starts
+// with a nonzero digit, so "0.9", "007.1" and "0000.0" do not parse either.
+var versionRe = regexp.MustCompile(`^([1-9]\d{0,3})(\.\d+)+([a-z]+\d*)?$`)
 
 // major returns the major version, or -1 when v does not parse.
 func major(v string) int {
