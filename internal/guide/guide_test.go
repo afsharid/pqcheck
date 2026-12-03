@@ -102,3 +102,32 @@ func TestGuideNamesInSourcesExist(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Shell blocks in the guides and the README hold no # comments:
+// interactive zsh, the macOS default, runs a pasted "#" as a command
+// unless INTERACTIVE_COMMENTS is set (docs/FACTS.md, "age").
+func TestNoCommentsInShellBlocks(t *testing.T) {
+	files, _ := filepath.Glob(filepath.Join("..", "..", "docs", "guides", "*.md"))
+	files = append(files, filepath.Join("..", "..", "README.md"))
+	shell := map[string]bool{"": true, "sh": true, "bash": true, "shell": true, "zsh": true, "console": true}
+	comment := regexp.MustCompile(`(^|\s)#`)
+	for _, name := range files {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, check := false, false
+		for i, line := range strings.Split(string(data), "\n") {
+			if l := strings.TrimSpace(line); strings.HasPrefix(l, "```") {
+				in, check = !in, !in && shell[strings.TrimPrefix(l, "```")]
+				continue
+			}
+			if check && comment.MatchString(line) {
+				t.Errorf("%s:%d: a # comment in a shell block: %s", filepath.Base(name), i+1, line)
+			}
+		}
+	}
+	if len(files) < 8 {
+		t.Fatalf("only %d files checked", len(files))
+	}
+}
