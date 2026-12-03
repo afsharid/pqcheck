@@ -77,11 +77,14 @@ address or an ASCII DNS name (use the xn-- form of an internationalized name).
 fix: changes only the user config each ssh client reports reading
 (<home>/.ssh/config), never a system file, and names only hybrids every
 found client reading that file lists; without a common one it changes
-nothing. --apply refuses a symlinked .ssh or config, keeps a backup with the
-same mode in .ssh/pqcheck-backup, writes through a rename, and rolls back
-unless every such client then reads the file and reports protected. --undo
-leaves a file changed since --apply untouched. Only SSH is changed; other
-items have no automatic fix. fix opens no network connection.
+nothing. Their order: as in the built-in default of the first unprotected
+client (` + "`ssh -F none -G`" + `, which reads no config), then pqcheck's table
+order; ssh -Q kex order is not used. --apply refuses a symlinked .ssh or
+config, keeps a backup with the same mode in .ssh/pqcheck-backup, writes
+through a rename, and rolls back unless every such client then reads the
+file and reports protected. --undo leaves a file changed since --apply
+untouched. Only SSH is changed; other items have no automatic fix. fix
+opens no network connection.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,
 refused or rolled back, or no backup to undo, 2 usage error or output that
 could not be written, 3 a file operation failed part way (the message names

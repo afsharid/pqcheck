@@ -29,6 +29,7 @@ type fakeClient struct {
 	cfg   string   // the user config it reads; "" means <home>/.ssh/config
 	list  []string // ssh -Q kex
 	deflt []string // order without any config
+	fnone string   // ssh -F none -G: "" works, "fail" exits 255, "noline" prints no kexalgorithms
 }
 
 func (fc *fakeClient) userConfig() string {
@@ -102,7 +103,13 @@ func (fc *fakeClient) run(args ...string) (string, string, error) {
 	case args[0] == "-Q":
 		return strings.Join(fc.list, "\n") + "\n", "", nil
 	case len(args) > 1 && args[0] == "-F" && args[1] == "none":
-		return "userknownhostsfile " + filepath.ToSlash(fc.home) + "/.ssh/known_hosts\n", fakeRelease, nil
+		switch fc.fnone {
+		case "fail":
+			return "", "command-line: unsupported option \"none\"", errors.New("exit status 255")
+		case "noline":
+			return "userknownhostsfile " + filepath.ToSlash(fc.home) + "/.ssh/known_hosts\n", fakeRelease, nil
+		}
+		return "userknownhostsfile " + filepath.ToSlash(fc.home) + "/.ssh/known_hosts\nkexalgorithms " + strings.Join(fc.deflt, ",") + "\n", fakeRelease, nil
 	}
 	var files []string
 	if i := slices.Index(args, "-F"); i >= 0 {
@@ -597,6 +604,112 @@ func TestFixFakeObservedConfigOutsideHomes(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "not the home directory of this account or of the ssh clients") {
 		t.Fatalf("reason:\n%s", out)
+	}
+}
+
+// orderCase plans with FAKE clients sharing one home and returns the
+// hybrids of the one plan and the printed plan.
+func orderCase(t *testing.T, config string, clients ...*fakeClient) ([]string, string) {
+	t.Helper()
+	m := map[string]*fakeClient{}
+	var paths []string
+	for i, fc := range clients {
+		p := fmt.Sprintf("/fake/bin%d/ssh", i)
+		m[p] = fc
+		paths = append(paths, p)
+	}
+	home := fakeHome(t, m)
+	if config != "" {
+		writeFile(t, filepath.Join(home, ".ssh", "config"), config)
+	}
+	out := &strings.Builder{}
+	fx := Fixer{Clients: paths, Out: out}
+	if code := fx.Show(context.Background()); code != FixExitOK {
+		t.Fatalf("fix exit %d\n%s", code, out)
+	}
+	plans, err := fx.Plan(context.Background())
+	if err != nil || len(plans) != 1 || plans[0].State != FixPlanned {
+		t.Fatalf("plans %+v, %v\n%s", plans, err, out)
+	}
+	return plans[0].Hybrids, out.String()
+}
+
+const (
+	mlkem   = "mlkem768x25519-sha256"
+	sntrupO = "sntrup761x25519-sha512@openssh.com"
+	mlkemP  = "mlkem768nistp256-sha256"
+	mlkem1k = "mlkem1024nistp384-sha384"
+)
+
+// (a) `ssh -Q kex` lists sntrup before mlkem, and the user config puts it
+// before mlkem too; the client's built-in default (ssh -F none -G) puts
+// mlkem first, and that order is the one written.
+func TestFixOrderFollowsBuiltinDefault(t *testing.T) {
+	fc := &fakeClient{
+		list:  []string{"curve25519-sha256", sntrup, mlkem, "ecdh-sha2-nistp256"},
+		deflt: []string{mlkem, "curve25519-sha256", sntrup},
+	}
+	got, out := orderCase(t, "Host *\n    KexAlgorithms curve25519-sha256,"+sntrup+","+mlkem+"\n", fc)
+	if want := []string{mlkem, sntrup}; !slices.Equal(got, want) {
+		t.Fatalf("hybrids %v, want %v\n%s", got, want, out)
+	}
+	if !strings.Contains(out, "KexAlgorithms "+mlkem+","+sntrup+",curve25519-sha256\n") || !strings.Contains(out, "hybrid order: as in the built-in default of /fake/bin0/ssh") {
+		t.Fatalf("plan:\n%s", out)
+	}
+}
+
+// (b) Hybrids the client lists but its built-in default does not follow
+// it in kexTable's order, not in `ssh -Q kex` order.
+func TestFixOrderRestFromTable(t *testing.T) {
+	fc := &fakeClient{
+		list:  []string{"curve25519-sha256", mlkem1k, sntrup, mlkemP, mlkem},
+		deflt: []string{"curve25519-sha256", sntrup},
+	}
+	got, out := orderCase(t, "", fc)
+	if want := []string{sntrup, mlkem, mlkemP, mlkem1k}; !slices.Equal(got, want) {
+		t.Fatalf("hybrids %v, want %v\n%s", got, want, out)
+	}
+}
+
+// (c) Without a usable ssh -F none -G the order is kexTable's alone, and
+// the plan says so in one line.
+func TestFixOrderTableWhenNoBuiltin(t *testing.T) {
+	for _, mode := range []string{"fail", "noline"} {
+		t.Run(mode, func(t *testing.T) {
+			fc := &fakeClient{
+				list:  []string{"curve25519-sha256", sntrupO, mlkem},
+				deflt: []string{"curve25519-sha256", sntrupO, mlkem},
+				fnone: mode,
+			}
+			got, out := orderCase(t, "", fc)
+			if want := []string{mlkem, sntrupO}; !slices.Equal(got, want) {
+				t.Fatalf("hybrids %v, want %v\n%s", got, want, out)
+			}
+			if !strings.Contains(out, "hybrid order: pqcheck's table order (/fake/bin0/ssh: ssh -F none -G") {
+				t.Fatalf("plan:\n%s", out)
+			}
+		})
+	}
+}
+
+// (d) Two clients read one file. The candidates are the hybrids both list;
+// the order is the built-in default of the first unprotected one (here the
+// second: the first is protected by its own default).
+func TestFixOrderSharedFile(t *testing.T) {
+	a := &fakeClient{
+		list:  []string{"curve25519-sha256", mlkem, sntrup, mlkemP},
+		deflt: []string{mlkem, mlkemP, sntrup, "curve25519-sha256"},
+	}
+	b := &fakeClient{
+		list:  []string{"curve25519-sha256", mlkem, sntrup},
+		deflt: []string{"curve25519-sha256", sntrup, mlkem},
+	}
+	got, out := orderCase(t, "Host pqcheck-named.example\n    User x\n", a, b)
+	if want := []string{sntrup, mlkem}; !slices.Equal(got, want) {
+		t.Fatalf("hybrids %v, want %v\n%s", got, want, out)
+	}
+	if !strings.Contains(out, "built-in default of /fake/bin1/ssh") {
+		t.Fatalf("plan:\n%s", out)
 	}
 }
 

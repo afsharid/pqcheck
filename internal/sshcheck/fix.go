@@ -60,6 +60,7 @@ type FixPlan struct {
 	State   FixState
 	Reason  string
 	Hybrids []string
+	Order   string // where the hybrids' order comes from
 	Change  string // one-line description
 	Diff    string
 
@@ -221,16 +222,14 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 		}
 		p.defaults[c] = r.Kex
 	}
-	// The first unprotected client's order decides the hybrids' order.
-	for _, n := range p.defaults[first] {
-		if slices.Contains(common, n) {
-			p.Hybrids = append(p.Hybrids, n)
-		}
-	}
-	for _, n := range common {
-		if !slices.Contains(p.Hybrids, n) {
-			p.Hybrids = append(p.Hybrids, n)
-		}
+	// The first unprotected client's built-in default decides the order,
+	// then the table. `ssh -Q kex` order is not a preference and is not used.
+	builtin, berr := builtinKex(ctx, first)
+	p.Hybrids = hybridOrder(common, builtin)
+	if berr != nil {
+		p.Order = "pqcheck's table order (" + first + ": " + berr.Error() + ")"
+	} else {
+		p.Order = "as in the built-in default of " + first + " (ssh -F none -G), then pqcheck's table order"
 	}
 
 	fi, err := os.Lstat(t.path)
@@ -280,6 +279,38 @@ func orNone(list []string) string {
 	return strings.Join(list, ",")
 }
 
+// builtinKex returns the client's built-in key exchange order. With -F none
+// ssh reads no config file, and -G opens no connection (docs/FACTS.md).
+func builtinKex(ctx context.Context, c string) ([]string, error) {
+	args := append([]string{"-F", "none"}, noCanonicalize...)
+	o, _, err := runSSH(ctx, c, append(args, "-G", placeholderA)...)
+	if err != nil {
+		return nil, fmt.Errorf("ssh -F none -G failed: %v", err)
+	}
+	k := ParseG(string(o)).Kex
+	if len(k) == 0 {
+		return nil, errors.New("ssh -F none -G printed no kexalgorithms line")
+	}
+	return k, nil
+}
+
+// hybridOrder orders the candidates: those in the client's built-in
+// default first, in its order, then the rest in kexTable's order.
+func hybridOrder(cands, builtin []string) []string {
+	var out []string
+	for _, n := range builtin {
+		if slices.Contains(cands, n) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	for _, e := range kexTable {
+		if slices.Contains(cands, e.name) && !slices.Contains(out, e.name) {
+			out = append(out, e.name)
+		}
+	}
+	return out
+}
+
 // clientHybrids returns the hybrids in kexTable that `ssh -Q kex` lists.
 func clientHybrids(ctx context.Context, c string) ([]string, error) {
 	o, _, err := runSSH(ctx, c, "-Q", "kex")
@@ -317,7 +348,7 @@ func (fx Fixer) printPlan(p FixPlan) {
 	case FixRefused:
 		fmt.Fprintf(w, "  no automatic change: %s\n", p.Reason)
 	case FixPlanned:
-		fmt.Fprintf(w, "  planned change: %s\n  note: %s\n%s", p.Change, otherClients, p.Diff)
+		fmt.Fprintf(w, "  planned change: %s\n  hybrid order: %s\n  note: %s\n%s", p.Change, p.Order, otherClients, p.Diff)
 	}
 }
 
