@@ -24,6 +24,10 @@ for image in "$@"; do
 echo "== $image"
 docker run --rm --network none -v "$bin:/pq:ro" "$image" sh -eu -c '
 command -v ssh >/dev/null || { echo "FAIL no ssh in this image"; exit 1; }
+# The bind mount keeps the host directory mode (mktemp -d makes it 0700 for
+# the runner uid), so the normal user could not run /pq/pqcheck on Linux.
+# root copies it to a path every user can run.
+install -m 0755 /pq/pqcheck /usr/local/bin/pqcheck
 ssh -V
 first=$(ssh -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 >/dev/null | head -1)
 case "$first" in
@@ -44,12 +48,14 @@ fail=0
 run() { # run <who> <want> <label> <env...>
 	who=$1 want=$2 label=$3; shift 3
 	if [ "$who" = root ]; then
-		got=$(env "$@" /pq/pqcheck audit 2>&1 | grep -m1 "SSH key exchange default" || true)
+		raw=$(env "$@" /usr/local/bin/pqcheck audit 2>&1 || true)
 	else
-		got=$(su u -s /bin/sh -c "env $* /pq/pqcheck audit" 2>&1 | grep -m1 "SSH key exchange default" || true)
+		raw=$(su u -s /bin/sh -c "env $* /usr/local/bin/pqcheck audit" 2>&1 || true)
 	fi
+	got=$(printf "%s\n" "$raw" | grep -m1 "SSH key exchange default" || true)
 	case "$got" in "[$want]"*) r=ok ;; *) r=FAIL; fail=1 ;; esac
 	echo "$r $who $label: $got"
+	if [ $r = FAIL ]; then printf "%s\n" "$raw" | head -8 | sed "s/^/    raw: /"; fi
 }
 for who in root u; do
 	if [ $who = root ]; then home=/root; else home=/home/u; fi
