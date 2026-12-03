@@ -2,62 +2,29 @@ package browsercheck
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 
-	"github.com/afsharid/pqcheck/internal/winreg"
+	"github.com/afsharid/pqcheck/internal/machine"
+	"github.com/afsharid/pqcheck/internal/regfile"
 )
 
-// System is the machine the audit reads. Tests replace every field.
-type System struct {
-	GOOS string
-	// Root is joined before every absolute path. It is empty on a real
-	// system and a temporary directory in tests.
-	Root   string
-	Home   string
-	Getenv func(string) string
-	// Run executes one read-only command, named by absolute path, and
-	// returns its standard output.
-	Run func(ctx context.Context, name string, args ...string) ([]byte, error)
-	// RegRead reads one string value from the Windows registry, such as
-	// RegRead(`HKLM\SOFTWARE\Mozilla\Mozilla Firefox`, "CurrentVersion").
-	RegRead func(key, value string) (string, error)
-}
+// System is the machine the audit reads (machine.System). Tests replace
+// every field.
+type System machine.System
 
 // Real returns the running system.
-func Real() System {
-	home, _ := os.UserHomeDir()
-	return System{
-		GOOS:   runtime.GOOS,
-		Home:   home,
-		Getenv: os.Getenv,
-		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			if !filepath.IsAbs(name) {
-				return nil, errRefused
-			}
-			cmd := exec.CommandContext(ctx, name, args...)
-			// No PATH and no inherited variables such as LD_PRELOAD.
-			cmd.Env = []string{"LC_ALL=C"}
-			return cmd.Output()
-		},
-		RegRead: winreg.String,
-	}
-}
+func Real() System { return System(machine.Real()) }
 
 // The only programs the audit runs, by fixed absolute path. None comes
 // from PATH or an environment variable. See docs/FACTS.md, "Reading
 // browser versions".
 const (
-	plutil    = "/usr/bin/plutil"
+	plutil    = machine.Plutil
 	dpkgQuery = "/usr/bin/dpkg-query"
 	rpmBin    = "/usr/bin/rpm"
 )
@@ -67,7 +34,7 @@ const (
 func readOnlyCommand(name string, args []string) bool {
 	switch {
 	case name == plutil:
-		return len(args) == 6 && args[0] == "-extract" && args[2] == "raw" && args[3] == "-o" && args[4] == "-"
+		return machine.PlutilExtract(name, args)
 	case name == dpkgQuery:
 		return len(args) == 3 && args[0] == "-W" && strings.HasPrefix(args[1], "-f=")
 	case name == rpmBin:
@@ -85,14 +52,9 @@ func (s System) run(ctx context.Context, name string, args ...string) ([]byte, e
 	return s.Run(ctx, name, args...)
 }
 
-func (s System) path(p ...string) string {
-	return filepath.Join(append([]string{s.Root}, p...)...)
-}
+func (s System) path(p ...string) string { return machine.System(s).Path(p...) }
 
-func (s System) exists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
+func (s System) exists(p string) bool { return machine.Exists(p) }
 
 // install is one place a browser version was read from.
 type install struct {
@@ -121,95 +83,23 @@ func major(v string) int {
 	return n
 }
 
-// debianUpstream reduces a dpkg version to the browser's own version.
-// Debian Policy §5.6.12: the format is [epoch:]upstream_version[-debian_revision],
-// the epoch is an unsigned integer, and the revision starts after the last
-// hyphen. Inside upstream_version, packagers append "+…" or "~…" (for
-// example Ubuntu's "161.0+build1"); pqcheck keeps the part before the first
-// "+" or "~". A "+really" version (Policy §5.6.12.1, "2.3+really2.2" is
-// really 2.2) is returned whole, so it does not parse and stays unknown.
-// See docs/FACTS.md, "Reading browser versions".
-func debianUpstream(v string) string {
-	v = strings.TrimSpace(v)
-	if i := strings.Index(v, ":"); i >= 0 {
-		if strings.Trim(v[:i], "0123456789") != "" || i == 0 {
-			return v
-		}
-		v = v[i+1:]
-	}
-	if i := strings.LastIndex(v, "-"); i >= 0 {
-		v = v[:i]
-	}
-	if strings.Contains(v, "really") {
-		return v
-	}
-	if i := strings.IndexAny(v, "+~"); i >= 0 {
-		v = v[:i]
-	}
-	return v
-}
+var (
+	debianUpstream = machine.DebianUpstream
+	snapUpstream   = machine.SnapUpstream
+	snapVersion    = machine.SnapVersion
+	xmlPlistString = machine.XMLPlistString
+)
 
-// snapUpstream drops a "-release" suffix from a snap's version: line.
-func snapUpstream(v string) string {
-	v = strings.TrimSpace(v)
-	if i := strings.Index(v, "-"); i >= 0 {
-		v = v[:i]
-	}
-	return v
-}
-
-// plistString reads one top-level string key from an Info.plist. XML
-// plists are parsed here; binary ones go through plutil, which only prints.
+// plistString reads one top-level string key from an Info.plist
+// (machine.PlistString), running plutil only through s.run.
 func (s System) plistString(ctx context.Context, file, key string) (string, error) {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return "", err
-	}
-	if bytes.HasPrefix(data, []byte("bplist")) {
-		out, err := s.run(ctx, plutil, "-extract", key, "raw", "-o", "-", file)
-		return strings.TrimSpace(string(out)), err
-	}
-	return xmlPlistString(data, key)
-}
-
-func xmlPlistString(data []byte, key string) (string, error) {
-	d := xml.NewDecoder(bytes.NewReader(data))
-	d.Strict = false
-	depth, lastKey := 0, ""
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			return "", errors.New("key " + key + " not found")
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			depth++
-			if depth != 3 {
-				continue
-			}
-			var text string
-			if err := d.DecodeElement(&text, &t); err != nil {
-				return "", err
-			}
-			depth--
-			if t.Name.Local == "key" {
-				lastKey = text
-				continue
-			}
-			if lastKey == key && t.Name.Local == "string" {
-				return strings.TrimSpace(text), nil
-			}
-			lastKey = ""
-		case xml.EndElement:
-			depth--
-		}
-	}
+	return machine.PlistString(ctx, s.run, file, key)
 }
 
 // iniValue reads key from [section] of an INI file such as Firefox's
 // application.ini.
 func iniValue(file, section, key string) (string, error) {
-	f, err := os.Open(file)
+	f, _, err := regfile.Open(file)
 	if err != nil {
 		return "", err
 	}
@@ -227,20 +117,6 @@ func iniValue(file, section, key string) (string, error) {
 		}
 	}
 	return "", errors.New(key + " not found in " + file)
-}
-
-// snapVersion reads the version: line of a snap's meta/snap.yaml.
-func snapVersion(file string) (string, error) {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v, ok := strings.CutPrefix(line, "version:"); ok {
-			return strings.Trim(strings.TrimSpace(v), `'"`), nil
-		}
-	}
-	return "", errors.New("no version in " + file)
 }
 
 // versionDir returns the highest version-named subdirectory of dir, as

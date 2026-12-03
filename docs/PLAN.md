@@ -63,10 +63,10 @@ Done when: tests in a temporary home directory show `audit` unprotected →
 
 ## Phase 4 — Files, VPN, messaging, disk
 
-- [ ] age and GnuPG: detect version and whether keys are post-quantum.
-- [ ] WireGuard: detect a preshared key without reading its value.
-- [ ] Messaging and disk checks report with evidence or `unknown`.
-- [ ] Each item without an automatic fix links to a guide under `docs/guides/`.
+- [x] age and GnuPG: detect version and whether keys are post-quantum.
+- [x] WireGuard: detect a preshared key without reading its value.
+- [x] Messaging and disk checks report with evidence or `unknown`.
+- [x] Each item without an automatic fix links to a guide under `docs/guides/`.
 
 Done when: every row of "Audited items" returns a finding on all three systems.
 

@@ -7,22 +7,27 @@ import (
 	"strings"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/guide"
 )
 
 func joinPath(p ...string) string { return filepath.Join(p...) }
+
+// guideName is docs/guides/browsers.md.
+const guideName = "browsers"
 
 // Audit reports every installed browser it finds. It reads files and runs
 // only the read-only queries readOnlyCommand allows; it never starts a
 // browser. With no browser found it returns one unknown finding.
 func Audit(ctx context.Context, s System) []finding.Finding {
 	var found []install
+	var skipped []string
 	switch s.GOOS {
 	case "darwin":
-		found = s.darwin(ctx)
+		found, skipped = s.darwin(ctx)
 	case "linux":
-		found = s.linux(ctx)
+		found, skipped = s.linux(ctx)
 	case "windows":
-		found = s.windows(ctx)
+		found, skipped = s.windows(ctx)
 	}
 	var out []finding.Finding
 	for _, in := range merge(found) {
@@ -38,6 +43,14 @@ func Audit(ctx context.Context, s System) []finding.Finding {
 			ID: "browser.none", Title: "Web browsers", Status: finding.Unknown,
 			Detail: "pqcheck found no browser it knows in the places it looks on " + s.GOOS + "; see README, \"audit for browsers\"",
 		})
+	}
+	for i := range out {
+		for _, n := range skipped {
+			out[i].Detail = strings.TrimSpace(out[i].Detail + " " + n + ".")
+		}
+		if out[i].Fix == "" {
+			out[i].Fix = guide.Fix("open "+ObserveURL+" in the browser to see the key exchange it negotiates", guideName)
+		}
 	}
 	return out
 }
@@ -104,7 +117,7 @@ func judge(in install) finding.Finding {
 		if b.Key == "edge" {
 			f.Detail += "; Edge 131's release notes say Edge switched from hybrid Kyber (0x6399), a withdrawn draft, to ML-KEM in that version"
 		}
-		f.Fix = "update " + b.Name
+		f.Fix = guide.Fix("update "+b.Name, guideName)
 		return f
 	}
 	f.Detail = fmt.Sprintf("by pqcheck's table (%s) this version offers X25519MLKEM768 by default, but a version number is not an observation: "+
@@ -144,7 +157,7 @@ func (s System) safari(ctx context.Context) (finding.Finding, bool) {
 	if m < safariMacOS {
 		f.Status = finding.Unprotected
 		f.Detail = fmt.Sprintf("Safari uses the system TLS stack, which offers X25519MLKEM768 by default from macOS %d (%s); this macOS is older", safariMacOS, safariSource)
-		f.Fix = "update macOS"
+		f.Fix = guide.Fix("update macOS", guideName)
 		return f, true
 	}
 	f.Detail = fmt.Sprintf("Safari uses the system TLS stack, which offers X25519MLKEM768 by default from macOS %d (%s), but a version number is not an observation; %s",

@@ -12,11 +12,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afsharid/pqcheck/internal/agecheck"
 	"github.com/afsharid/pqcheck/internal/browsercheck"
+	"github.com/afsharid/pqcheck/internal/diskcheck"
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/gpgcheck"
+	"github.com/afsharid/pqcheck/internal/machine"
+	"github.com/afsharid/pqcheck/internal/msgcheck"
+	"github.com/afsharid/pqcheck/internal/opensslcheck"
 	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
 	"github.com/afsharid/pqcheck/internal/tlscheck"
+	"github.com/afsharid/pqcheck/internal/wgcheck"
 )
 
 const usage = `pqcheck — post-quantum protection check for personal computers
@@ -51,6 +58,55 @@ first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
 Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
 because a version is not an observation. Open
 https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
+Places under the home directory are skipped, and named, when the home is
+empty or relative.
+
+audit openssl: runs each openssl on PATH with version, list -kem-algorithms
+and list -signature-algorithms. protected when it lists a hybrid ML-KEM
+group (X25519MLKEM768 and the like); pure ML-KEM alone is unknown. That
+shows what the binary can do, not what a connection uses.
+
+audit files: age identities in the files SOPS and passage read by default
+(SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),
+each read whole (up to 1 MiB) into memory and judged by how each line
+starts; no line text is kept. Any X25519 identity is
+unprotected; protected needs every identity to be AGE-SECRET-KEY-PQ-1 and,
+for the defaults under ~, an absolute home directory. age
+itself is run only with --version. GnuPG: the first gpg on PATH lists the
+public keys of $GNUPGHOME or ~/.gnupg (gpg --no-autostart --lock-never
+--trust-model always ... --with-colons --with-keygrip --list-keys; GnuPG
+2.2, 2.4 and 2.5 only, and on Windows only --version). A certificate is
+your own when private-keys-v1.d has a file named after any keygrip of any
+of its keys; every usable encryption key in it then counts, with or
+without its own secret key file. No secret key is read. Any own usable
+RSA, ElGamal, ECDH or X25519 encryption key is
+unprotected; protected needs every one to be ML-KEM hybrid. A key file
+name that is a link with no target makes its certificate own but never
+allows protected. Possible keyboxd use, an unexpected version line and a
+relative home are unknown.
+
+audit vpn: WireGuard, by running the first wg on PATH as exactly ` + "`wg show`" + `
+with WG_HIDE_KEYS=always, so keys print as (hidden), and ` + "`wg show interfaces`" + `.
+Only interface names and whether each peer has a preshared key are kept.
+protected needs at least one peer and a preshared key on every peer; any
+peer without one is unprotected. No wg, no interface, no administrator
+rights, or an interface listed but not shown is unknown. wg is not run
+when this account can write to /var/run/wireguard or /run/wireguard,
+where wg deletes stale sockets.
+
+audit disk: whether the system volume is encrypted, and nothing about other
+volumes, the cipher or the key: macOS /usr/bin/fdesetup status, Windows
+manage-bde -status (needs an administrator, else unknown), Linux
+/proc/self/mountinfo and /sys/class/block for a LUKS layer (no program runs).
+
+audit messaging: iMessage (macOS) and Signal Desktop, from version files
+and dpkg-query, without starting them. Never protected: a chat's protocol
+cannot be seen from outside the app. iMessage below macOS 14.4 is
+unprotected; everything else is unknown. Places under the home directory
+are skipped when the home is empty or relative.
+
+Each audit finding without an automatic fix links a guide under docs/guides.
+verify findings carry no fix and link no guide.
 
 verify ssh: reads the order, host name, port and known_hosts files of the
 first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
@@ -118,7 +174,14 @@ Exit codes: 0 every item protected, 1 some item unprotected or unknown,
 var (
 	auditChecks = func(ctx context.Context) []finding.Finding {
 		fs := sshcheck.Audit(ctx, sshcheck.Options{})
-		return append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
+		fs = append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
+		m := machine.Real()
+		fs = append(fs, opensslcheck.Audit(ctx, m)...)
+		fs = append(fs, agecheck.Audit(ctx, m)...)
+		fs = append(fs, gpgcheck.Audit(ctx, m)...)
+		fs = append(fs, wgcheck.Audit(ctx, m)...)
+		fs = append(fs, diskcheck.Audit(ctx, m)...)
+		return append(fs, msgcheck.Audit(ctx, m)...)
 	}
 	verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
 		return sshcheck.Verifier{Log: log, SSH: sshPath}.Verify(ctx, host)

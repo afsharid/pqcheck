@@ -96,13 +96,13 @@ func clientHome(ctx context.Context, sshPath string) (string, error) {
 	if rep := parseReadReport(string(e)); !rep.understood || len(rep.files) > 0 {
 		return "", errors.New("ssh -F none -v -G: unexpected log")
 	}
-	kh := ParseG(string(o)).UserKnownHosts
-	if len(kh) == 0 {
-		return "", errors.New("ssh -F none -G: no userknownhostsfile line")
+	kh, err := defaultKnownHosts(string(o))
+	if err != nil {
+		return "", fmt.Errorf("ssh -F none -G: %w", err)
 	}
-	local, ok := (&scanner{sshPath: sshPath}).localPath(kh[0])
+	local, ok := (&scanner{sshPath: sshPath}).localPath(kh)
 	if !ok {
-		return "", fmt.Errorf("ssh -F none -G: cannot map %s", kh[0])
+		return "", fmt.Errorf("ssh -F none -G: cannot map %s", kh)
 	}
 	norm := filepath.ToSlash(local)
 	const suffix = "/.ssh/known_hosts"
@@ -110,13 +110,39 @@ func clientHome(ctx context.Context, sshPath string) (string, error) {
 		norm = strings.ToLower(norm)
 	}
 	if !strings.HasSuffix(norm, suffix) || len(local) == len(suffix) {
-		return "", fmt.Errorf("ssh -F none -G: userknownhostsfile %s is not ~/.ssh/known_hosts", kh[0])
+		return "", fmt.Errorf("ssh -F none -G: userknownhostsfile %s is not ~/.ssh/known_hosts", kh)
 	}
 	home := filepath.Clean(local[:len(local)-len(suffix)])
 	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("ssh -F none -G: home %s from %s is not a directory", home, kh[0])
+		return "", fmt.Errorf("ssh -F none -G: home %s from %s is not a directory", home, kh)
 	}
 	return home, nil
+}
+
+// defaultKnownHosts returns the first path of the userknownhostsfile line
+// in `ssh -F none -G` output. ssh prints the default as two paths joined by
+// one space, unquoted, so a home with a space in it splits on Fields
+// (docs/FACTS.md "A home path with a space"). The value is taken as
+// "A A2" when it has that form, else as one path when it has no space or
+// tab; any other value is an error.
+func defaultKnownHosts(out string) (string, error) {
+	for _, line := range strings.Split(out, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || !strings.EqualFold(key, "userknownhostsfile") {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if n := len(value) - 2; n > 0 && n%2 == 0 {
+			if a := value[:n/2]; value == a+" "+a+"2" {
+				return a, nil
+			}
+		}
+		if value == "" || strings.ContainsAny(value, " \t") {
+			return "", fmt.Errorf("userknownhostsfile %q is not in a form pqcheck reads", value)
+		}
+		return value, nil
+	}
+	return "", errors.New("no userknownhostsfile line")
 }
 
 func userConfigFrom(sc *scanner, rep readReport, homeOf func() (string, HowFound, error)) (UserConfigPath, error) {

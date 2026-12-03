@@ -570,6 +570,42 @@ builds; the same on macOS, Windows and Linux unless noted.
   the Chromium version it builds on, but pqcheck has no primary source that
   these builds keep Chromium's default; they are `unknown`.
 
+### plutil writes (observed 2026-12-03)
+
+`machine.PlistString` hands a binary property list to `/usr/bin/plutil
+-extract <key> raw -o - <file>`. Each package passes its own allow-listed
+runner, and `machine.PlutilExtract` accepts only that form: six arguments,
+a key not starting with `-`, `-o -` (standard output) and an absolute file.
+browsercheck and msgcheck both use it; no package calls plutil another way.
+
+Observed on this Mac (macOS 27.2.1, build 26B131, `/usr/bin/plutil`
+root:wheel, 1023744 bytes) under `/usr/bin/sandbox-exec` with the profile
+
+```
+(version 1)
+(allow default)
+(deny file-write* (with send-signal SIGKILL))
+(allow file-write-data (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/dtracehelper"))
+```
+
+run as `env -i LC_ALL=C HOME=<temp>/h /usr/bin/sandbox-exec -f p.sb
+/usr/bin/plutil -extract CFBundleShortVersionString raw -o - <file>`,
+where the files were read-only copies of Safari's Info.plist, one XML and
+one converted to `binary1` (first bytes `bplist00`):
+
+- XML: printed `27.2`, exit 0; binary: printed `27.2`, exit 0;
+- binary, key `NoSuchKey`: "Could not extract value, error: No value at
+  that key path or invalid key path: NoSuchKey", exit 1;
+- `/usr/bin/touch <temp>/h/x` under the same profile: killed, exit 137, so
+  the profile does kill a writer;
+- `ls -laT` of the temp HOME and the work directory before and after:
+  unchanged except the two listing files themselves.
+
+A process that tried any file write other than to those device files would
+have been killed; plutil was not. `sandbox-exec` is deprecated and its
+profile language is not documented by Apple, so this is an observation on
+one macOS release, not a guarantee.
+
 ### Reading browser versions (checked 2026-12-03)
 
 - macOS: `CFBundleShortVersionString` in `<App>.app/Contents/Info.plist`.
@@ -579,8 +615,8 @@ builds; the same on macOS, Windows and Linux unless noted.
   `27.2`, `158.1.100.59` (exit 0) and pqcheck's XML reader read the same.
   `plutil -extract ProductVersion raw -o -
   /System/Library/CoreServices/SystemVersion.plist` printed `27.2.1`, as
-  does `sw_vers`. Binary plists go through plutil; that path is tested
-  with a fake only.
+  does `sw_vers`. Binary plists go through plutil, run only as in
+  "plutil writes" below.
 - Linux, `golang:1.27` image after `apt-get install firefox-esr chromium`:
   `dpkg-query -W -f='${db:Status-Abbrev} ${Version}' firefox-esr` printed
   `ii  153.8.0esr-1~deb13u1`, `chromium` `ii  156.0.8078.114-1~deb13u1`,
@@ -1175,6 +1211,825 @@ lines, 0 `--- FAIL`, 9 `--- SKIP`.
   `TestFixFakeLooseBackupDir`, `TestFixFakeUndoChecksDirsFirst`,
   `TestFixFakeUndoUnlistableBackupDir`, `TestPrescanUnreadableFile`.
 
+### ssh and `/dev/null` (observed 2026-12-03, Docker `--network none`)
+
+Run as a new user `u` with `chmod 700 ~/.ssh`, in `golang:1.27`
+(`OpenSSH_10.0p2 Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm`
+(`OpenSSH_9.2p1 Debian-2+deb12u10`), same results in both:
+
+- `ssh -F /dev/null -G h` exits 0 and prints the built-in
+  `kexalgorithms` line: OpenSSH reads the null device as an empty file.
+- `~/.ssh/config` a symlink to `/dev/null`: `ssh -G h` exits 255 with
+  `Bad owner or permissions on /home/u/.ssh/config`.
+- `~/.ssh/config` (mode 600) holding `Include /dev/null`: `ssh -G h`
+  exits 255 with `Bad owner or permissions on /dev/null`.
+
+OpenSSH checks owner and mode (no group or other write bit) on the user
+config and on every included file; `/dev/null` is mode 0666, so only the
+`-F` and system-config cases read it. pqcheck reads the null device as an
+empty file on unix in every case (`openConfig`,
+`internal/sshcheck/coverage.go`), and takes the verdict from `ssh -G`, so
+a client that refuses the file gives `unknown`. A device counts as the null
+device only when `os.SameFile` shows it is `os.DevNull`, before and after
+the open; `/dev/zero` and FIFOs stay refused (`devnull_unix_test.go`,
+`fifo_unix_test.go`).
+
+### A home path with a space (observed 2026-12-03, Docker `--network none`)
+
+A user made with `useradd -m -d "/home/a b" ab`, in `golang:1.27`
+(`OpenSSH_10.0p2`) and `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`):
+`ssh -F none -o CanonicalizeHostname=no -G pqcheck.invalid` prints
+
+```
+userknownhostsfile /home/a b/.ssh/known_hosts /home/a b/.ssh/known_hosts2
+```
+
+unquoted, so splitting the value on white space cuts the home at the
+space. CI run 47161915989 (above) shows the Windows forms
+`C:\Users\runneradmin/.ssh/known_hosts C:\Users\runneradmin/.ssh/known_hosts2`
+(Win32-OpenSSH) and `/c/Users/…` (Git's ssh). `clientHome` takes the value
+as `A A2` when it has that form, as one path when it has no space or tab,
+and refuses anything else (`defaultKnownHosts`,
+`internal/sshcheck/userconfig.go`). With the Linux test binary run as that
+user, `TestClientHomeRealSSH` logged
+`/usr/bin/ssh: clientHome "/home/a b", <nil>; account "/home/a b"` and
+passed on both images. A Windows home with a space was not seen on a real
+runner; `TestDefaultKnownHosts` checks the string form only.
+
+Not changed: `verify` still splits `userknownhostsfile` on white space
+(`ParseG`), so with such a home it finds no known_hosts file and reports
+the host key as not checked, never as checked.
+
+### OpenSSL (read and observed 2026-12-03)
+
+Sources:
+
+- OpenSSL 3.5 release notes,
+  https://openssl-library.org/news/openssl-3.5-notes/: OpenSSL 3.5.0,
+  released 8 Apr 2025, adds "Support for PQC algorithms (ML-KEM, ML-DSA
+  and SLH-DSA)", and its default TLS keyshares are X25519MLKEM768 and
+  X25519.
+- openssl-list(1), https://docs.openssl.org/3.5/man1/openssl-list/:
+  "-kem-algorithms: Display a list of key encapsulation algorithms." and
+  "-signature-algorithms: Display a list of signature algorithms."
+
+Observed, each command run as `env -i LC_ALL=C HOME=/tmp/h <openssl> …`
+in Docker `--network none`, with a before/after listing of every file on
+the root file system (`find / -xdev … -printf '%p %T@ %s\n' | sort`, then
+`diff`):
+
+- `golang:1.27` (linux/arm64): `/usr/bin/openssl version` prints
+  `OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)`.
+  `list -kem-algorithms` exits 0 and lists, among RSA, EC, X25519 and
+  X448, `{ 2.16.840.1.101.3.4.4.2, id-alg-ml-kem-768, ML-KEM-768, MLKEM768 } @ default`
+  (and -512, -1024), `X25519MLKEM768 @ default`, `X448MLKEM1024 @ default`,
+  `SecP256r1MLKEM768 @ default` and `SecP384r1MLKEM1024 @ default`.
+  `list -signature-algorithms` lists `ML-DSA-44`, `ML-DSA-65`,
+  `ML-DSA-87` and SLH-DSA. No file differed (36788 files listed).
+- `buildpack-deps:bookworm-scm`: `OpenSSL 3.0.22 25 Aug 2026`.
+  `list -kem-algorithms` exits 0 and prints one line,
+  `{ 1.2.840.113549.1.1.1, 2.5.8.1.1, RSA, rsaEncryption } @ default`;
+  the signature list has RSA, DSA, ED25519, ED448, SM2, ECDSA, HMAC,
+  SIPHASH, POLY1305 and CMAC, no ML-DSA. No file differed (14574 files).
+- This Mac: `/usr/bin/openssl version` prints `LibreSSL 3.3.6`;
+  `list -kem-algorithms` exits 0 with empty standard output and
+  `openssl:Error: 'list' is an invalid command.` on standard error.
+  `/opt/homebrew/bin/openssl` prints
+  `OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)` and
+  lists the same ML-KEM entries as 3.5.9 plus `curveSM2MLKEM768`.
+  `/usr/bin` comes first on this Mac's PATH, so the first openssl found
+  is LibreSSL. The test fixtures in `internal/opensslcheck/testdata` are
+  the two Docker outputs.
+
+`openssl.mlkem` (`internal/opensslcheck`) has two tables from the names
+above. An entry whose names include a hybrid, X25519MLKEM768,
+X448MLKEM1024, SecP256r1MLKEM768 or SecP384r1MLKEM1024, makes it
+`protected`, with the hybrid lines as Evidence (all four are listed by
+stock 3.5.9 above). Pure ML-KEM-512/768/1024 or MLKEM512/768/1024 without
+a hybrid is `unknown`, the names in Detail and "no hybrid listed"; no
+ML-KEM name at all is `unprotected`. It reports ML-DSA-44/65/87 in Detail
+only. Every non-empty line must have
+the form `  { names } @ provider` or `  NAME @ provider`, or the output is
+unknown. Listing ML-KEM shows what the binary can do, not that any
+connection uses it.
+
+### Disk encryption: Linux LUKS (read and observed 2026-12-03)
+
+Sources:
+
+- cryptsetup `lib/libdevmapper.c`,
+  https://gitlab.com/cryptsetup/cryptsetup/-/raw/main/lib/libdevmapper.c:
+  "UUID has format: CRYPT-<devicetype>-[<uuid>-]<device name>", with the
+  examples `CRYPT-PLAIN-name` and
+  `CRYPT-LUKS1-00000000000000000000000000000000-name`; `dm_prepare_uuid`
+  drops the dashes of the LUKS UUID.
+- Linux `Documentation/ABI/testing/sysfs-block-dm`: `/sys/block/dm-<num>/dm/name`
+  "Read-only string containing mapped device name." and `dm/uuid`
+  "Read-only string containing DM-UUID or empty string if DM-UUID is not
+  set." (since 2.6.29).
+- Linux `Documentation/ABI/stable/sysfs-devices`: `/sys/devices/*/dev`
+  "Major and minor numbers … (in <major>:<minor> format)".
+- Linux `block/holder.c`: "/sys/block/dm-0/slaves/sda --> /sys/block/sda";
+  `block/genhd.c` creates a `slaves` directory for every disk (partitions
+  have none).
+- Linux `Documentation/filesystems/proc.rst` 3.5, `/proc/<pid>/mountinfo`:
+  the field list, ending in optional fields, a `-` separator, the file
+  system type and the mount source, as in
+  `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue`.
+
+Observed in a privileged `debian:trixie` container (cryptsetup 2.7.5,
+loop devices, `--network none`):
+
+- a LUKS2 mapping `l2`: `dm-0/dm/uuid` is
+  `CRYPT-LUKS2-35443b9097b04222b8d080df555293e8-l2`, `slaves/loop7`;
+- a LUKS1 mapping `l1`: `CRYPT-LUKS1-e5320421…-l1`, `slaves/loop8`;
+- a plain dm-crypt mapping `pl`: `CRYPT-PLAIN-pl`, `slaves/loop9`;
+- an LVM linear volume on `l2`: `LVM-testvgtestlv`, `slaves/dm-0`.
+
+`disk.luks` (`internal/diskcheck`) runs no program. It takes the last
+mountinfo line mounted on `/`, finds its block device in
+`/sys/class/block` by `<major>:<minor>` (or, for btrfs's anonymous 0:N,
+by resolving a `/dev/…` source, then every btrfs member: "btrfs members"
+below), and walks `slaves` up to 8 levels. Every
+leaf of the chain must pass through a `CRYPT-LUKS1-` or `CRYPT-LUKS2-`
+mapping for `protected`, which also needs at least one member device and
+at least one LUKS layer seen (an empty walk is `unknown`); Evidence carries
+that prefix and the dm name, not the UUID. A chain read with no dm-crypt layer is `unprotected`; plain
+dm-crypt, a partial chain, an unreadable attribute and a root with no
+block device (overlay, tmpfs, ZFS) are `unknown`. It does not read the
+cipher, the key slots, the TPM binding or any other volume.
+
+### btrfs members (read and observed 2026-12-03)
+
+- btrfs-progs `Documentation/ch-sysfs.rst` (kdave/btrfs-progs devel,
+  b32e9669f88ada35c203513ff0d8c7aaa017d91f): "UUID/devices/NODE/  Symlink
+  to each block device sysfs  5.6"; "UUID/devinfo/DEVID/  Btrfs specific
+  info for each device  5.6".
+- Linux `fs/btrfs/sysfs.c` (torvalds/linux master,
+  007722b8211f7b34fdf21b1e6a9c32497633ea29), `btrfs_sysfs_add_device`:
+  the `devices/` link is made only `if (device->bdev)`, named after the
+  block device's kobject; the `devinfo/<devid>` directory is made for every
+  device. A member with no block device (a missing device of a degraded
+  mount) therefore has a `devinfo` entry and no `devices` link.
+
+Observed in a privileged `debian:trixie` container with btrfs-progs 6.14
+and cryptsetup (`--network none`, kernel 7.2.12, two 300 MB LUKS2 loop
+mappings `pqa`/`pqb` with a test passphrase and one plain loop device; the
+`/dev/mapper/<name> -> ../dm-N` symlinks that udev makes were made by hand,
+because the container has no udev; pqcheck ran as
+`chroot /mnt /pqcheck audit --json` with `/proc`, `/sys` and `/dev` bound
+in, so the btrfs is `/` in its mountinfo). Every mapping and loop device
+was gone afterwards (`dmsetup ls`: "No devices found"; `losetup -l` empty).
+
+| btrfs | mountinfo source | `devices/` | `devinfo/` | 34030f2 | now |
+| --- | --- | --- | --- | --- | --- |
+| raid1 on `pqa`, `pqb` | `0:172 … btrfs /dev/mapper/pqa` | `dm-0`, `dm-1` | `1 2` | protected | protected |
+| `pqa` + plain `loop2` | `0:172 … btrfs /dev/mapper/pqa` | `dm-0`, `loop2` | `1 2` | protected | unknown |
+| plain `loop2` | `0:172 … btrfs /dev/loop2` | `loop2` | `1` | unprotected | unprotected |
+
+The second row is the false `protected` the earlier code gave: it followed
+only the mount source. `disk.luks` now, for a btrfs root, finds the one
+`/sys/fs/btrfs/<uuid>` whose `devices/` lists the source's block device,
+walks every `devices/` entry, and gives `protected` only if each one is
+covered by LUKS. No such directory, more than one, an unreadable
+`devices/` or `devinfo/`, or a count that differs between them is
+`unknown`. The filesystem UUID enters no finding. Without the udev
+symlink (cryptsetup's own `/dev/mapper/pqa` device node, as in this
+container before the links were made), the source does not resolve to a
+`/sys/class/block` name and the result is `unknown`.
+
+Seed and sprout, observed 2026-12-04 with the same image, recipe and
+pqcheck at 9284b33 (300 MB loop devices; LUKS2 mappings `pqs`/`pqt`).
+The seed was made with `mkfs.btrfs` and `btrfstune -S 1`, mounted `ro`,
+then `btrfs device add -f /dev/mapper/pqt /mnt`. In both cases
+`btrfs filesystem show` gave "Total devices 2", devid 1 the seed and
+devid 2 the sprout, and every mapping and loop device was gone afterwards
+(`dmsetup ls`: "No devices found"; `losetup -l` empty).
+
+| seed / sprout | mounted by | mountinfo source | `devices/` | `devinfo/` | `disk.luks` |
+| --- | --- | --- | --- | --- | --- |
+| `pqs` / `pqt` | `mount -o remount,rw /mnt` after the add | `0:204 … btrfs /dev/mapper/pqt` | `dm-0`, `dm-1` | `1 2` | protected |
+| plain `loop0` / `pqt` | `umount`, `btrfs device scan /dev/loop0`, `mount /dev/mapper/pqt /mnt` | `0:204 … btrfs /dev/mapper/pqt` | `dm-0`, `loop0` | `1 2` | unknown |
+
+The seed device is listed under the sprout's `devices/` and `devinfo/`,
+so a plain seed under a LUKS sprout is not reported `protected`; the
+second row's Detail reads "dm-crypt layers dm-0 dm/name pqt, dm/uuid
+CRYPT-LUKS2-… cover only part of it or are not LUKS".
+
+### Disk encryption: macOS FileVault (read and observed 2026-12-03)
+
+- fdesetup(8), this Mac (macOS 27.2.1, build 26B131): "Some status related
+  commands can be run from a non-root session."; "The status command will
+  indicate if FileVault is On or Off."; under `isactive`: "Will return
+  status 1 if FileVault is Off". The page gives no exit status for
+  `status`.
+- `/usr/bin/fdesetup` (root:wheel, 1278432 bytes), run as
+  `env -i LC_ALL=C HOME=<new temp dir> /usr/bin/fdesetup status` from a
+  non-root session, printed `FileVault is On.` and exited 0; the temp HOME
+  was empty before and after.
+
+- Apple, "Protect data on your Mac with FileVault",
+  https://support.apple.com/guide/mac-help/mh11785/mac (read 2026-12-03):
+  "If you have a Mac with Apple silicon or an Apple T2 Security Chip, your
+  data is encrypted automatically. Turning on FileVault provides an extra
+  layer of security by keeping someone from decrypting or getting access
+  to your data without entering your login password."; "To set up
+  FileVault, you must be an administrator"; "choose Apple menu > System
+  Settings, click Privacy & Security in the sidebar, then click FileVault."
+
+`disk.filevault` runs `/usr/bin/fdesetup status` and reports `protected`
+only for exactly `FileVault is On.` with exit 0, `unprotected` only for
+exactly `FileVault is Off.` with exit 0 or 1, `unknown` otherwise
+(encryption in progress, another language, any other exit).
+
+### Disk encryption: Windows BitLocker (read 2026-12-03)
+
+- Microsoft Learn, "manage-bde status" (updated 2026-02-16),
+  https://learn.microsoft.com/windows-server/administration/windows-commands/manage-bde-status:
+  syntax `manage-bde -status [<drive>] [-protectionaserrorlevel] …`; it
+  lists the reported items "Conversion status", "Protection status" and
+  "Lock status", without the exact strings.
+
+- Microsoft Support, "Device Encryption in Windows",
+  https://support.microsoft.com/windows/device-encryption-in-windows-cf7e2b6f-3e70-4882-9532-18633605b7df
+  (read 2026-12-03): "Device Encryption is a Windows feature that enables
+  BitLocker encryption automatically for the Operating System drive and
+  fixed drives."; "If you're using a local account, Device Encryption isn't
+  turned on automatically."
+
+`disk.bitlocker` runs `%SystemRoot%\System32\manage-bde.exe -status
+<%SystemDrive%>` (SystemDrive must be one letter and a colon) and reads
+the `Conversion Status` and `Protection Status` lines, decoding UTF-16 if
+needed. `protected` needs `Protection On` and `Fully Encrypted` with exit
+0; `unprotected` needs `Protection Off` and `Fully Decrypted` with exit 0;
+everything else, suspended protection and output in another language
+included, is `unknown`. It does not use `System.Volume.BitLockerProtection`.
+A `SystemRoot` that is a network path (two leading slashes or
+backslashes), has a `..` element, or differs, ignoring case and a
+trailing separator, from the REG_SZ value
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `SystemRoot` is
+`unknown` and manage-bde is not run. When that value cannot be read, the
+environment's `SystemRoot` is used as before (see "Unverified"). Output
+that holds a NUL byte but has an odd length is not decoded and is
+`unknown`.
+
+Registry value, observed once (GitHub Actions run 47214958555, event
+pull_request, head `d5aa525d78b9b7986e3479725b14b92bb32b8312`, Windows job
+144641927862 on `windows-latest`, image `windows-2025-vs2026`
+20261129.326.1, 2026-12-03T22:13:57Z,
+https://github.com/afsharid/pqcheck/actions/runs/47214958555). The audit
+step ran `MSYS2_ARG_CONV_EXCL='*' reg.exe query 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' /v SystemRoot`
+after `manage-bde.exe -status C:` and printed:
+
+```
+BitLocker Drive Encryption: Configuration Tool version 10.0.26100
+    Conversion Status:    Fully Decrypted
+    Protection Status:    Protection Off
+manage-bde exit: 0
+SystemRoot env: C:\Windows
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+    SystemRoot    REG_SZ    C:\Windows
+```
+
+So on that image the value is named `SystemRoot`, has type `REG_SZ`,
+holds `C:\Windows` and equals the environment's `SystemRoot`. In the same
+job `pqcheck audit` printed `unprotected  disk.bitlocker  manage-bde
+-status C:: Conversion Status: Fully Decrypted; Protection Status:
+Protection Off`, with `"client": "C:\\Windows\\System32\\manage-bde.exe"`
+in its JSON: the registry check passed and manage-bde ran. This is one
+observation on one runner image (manage-bde 10.0.26100).
+
+### Messaging (read and observed 2026-12-03)
+
+Sources:
+
+- Apple Security Research, "iMessage with PQ3: The new state of the art in
+  quantum-secure messaging at scale", 2024-02-21,
+  https://security.apple.com/blog/imessage-pq3/: "Support for PQ3 will
+  start to roll out with the public releases of iOS 17.4, iPadOS 17.4,
+  macOS 14.4, and watchOS 10.4" and "iMessage conversations between devices
+  that support PQ3 are automatically ramping up to the post-quantum
+  encryption protocol."
+- Signal, "Quantum Resistance and the Signal Protocol", 2023-09-19,
+  https://signal.org/blog/pqxdh/: "Our new protocol is already supported
+  in the latest versions of Signal's client applications and is in use for
+  chats initiated after both sides of the chat are using the latest Signal
+  software." It names no version number.
+- Signal Desktop `package.json` (main branch, version 8.40.0-alpha.1, via
+  the GitHub API): `"name": "signal-desktop"`, `"productName": "Signal"`,
+  Linux target `deb`, Windows target `nsis` without `oneClick` or
+  `perMachine`. electron-builder (main branch): the per-user NSIS
+  directory is `$LocalAppData\Programs\${APP_FILENAME}`
+  (`templates/nsis/multiUser.nsh`), and `APP_FILENAME` is the sanitized
+  package name for a one-click per-user installer
+  (`getWindowsInstallationDirName` in `src/targets/targetUtil.ts`). So:
+  `/Applications/Signal.app`, the deb package `signal-desktop`, and
+  `%LOCALAPPDATA%\Programs\signal-desktop\Signal.exe`.
+- signal.org/download/linux installs with `sudo apt install
+  signal-desktop` and also offers an AppImage. snapcraft.io/signal-desktop
+  and flathub.org/apps/org.signal.Signal exist (HTTP 200 and a redirect).
+- This Mac: `/System/Applications/Messages.app` exists;
+  `/System/Library/CoreServices/SystemVersion.plist` is XML (`<?xml` first
+  bytes) with ProductVersion `27.2.1`.
+- `buildpack-deps:bookworm-scm`, Docker `--network none`, as
+  `env -i LC_ALL=C HOME=/tmp/h /usr/bin/dpkg-query -W
+  '-f=${db:Status-Abbrev} ${Version}' <package>`: for `signal-desktop`
+  it exits 1 with `dpkg-query: no packages found matching signal-desktop`
+  on standard error; for `openssl` it prints `ii  3.0.22-1~deb12u2`. A
+  before/after listing of the root file system showed no change outside
+  the test's own files in `/tmp`.
+
+`messaging.imessage` (macOS) and `messaging.signal` (`internal/msgcheck`)
+are never `protected`: neither protocol can be observed from outside the
+app. iMessage is `unprotected` when ProductVersion is below 14.4, else
+`unknown`. The Signal Desktop threshold table is empty, so every Signal
+finding is `unknown`, with the version and where it was read in Evidence.
+Both read property lists with `machine.PlistString`, the reader the
+browser audit uses: XML is parsed in-process, a binary plist goes to
+`/usr/bin/plutil -extract <key> raw -o - <file>` ("plutil writes"). The
+package runs only that plutil form and `/usr/bin/dpkg-query` with the
+fixed arguments above; its allow-list refuses everything else.
+
+### age (read and observed 2026-12-03)
+
+Sources:
+
+- age v1.3.0 release notes (published 2025-12-27,
+  https://github.com/FiloSottile/age/releases/tag/v1.3.0): "age now has
+  native post-quantum recipients based on HPKE with a hybrid ML-KEM-768
+  KEM. The recipients start with `age1pq1...`, and the identities start
+  with `AGE-SECRET-KEY-PQ-1...`." and "To generate a post-quantum keypair:
+  `$ age-keygen -pq`".
+- age v1.4.0 release notes (published 2026-12-01,
+  https://github.com/FiloSottile/age/releases/tag/v1.4.0): "`age-keygen`
+  now defaults to post-quantum keys." and "you need to re-encrypt files
+  that were encrypted with legacy non-PQ keys."
+- C2SP `age.md` (C2SP/C2SP, 3a891f095edb6ea2d50330fd5b1b62b428011863),
+  "The MLKEM768-X25519 (i.e. X-Wing) hybrid post-quantum recipient type":
+  the identity is "encoded as Bech32 with HRP `AGE-SECRET-KEY-PQ-`".
+- FiloSottile/age main, 27282b6f4feedd127d810e21e119d1ca61fcbadb,
+  `cmd/age/parse.go`: `parseIdentity` tests `strings.HasPrefix(s,
+  "AGE-PLUGIN-")`, `"AGE-SECRET-KEY-1"` and `"AGE-SECRET-KEY-PQ-1"`
+  (case-sensitive); `parseIdentities` reads lines with `bufio.Scanner` and
+  skips `strings.HasPrefix(line, "#") || line == ""`;
+  `parseIdentitiesFile` peeks 1024 bytes plus the armor header and treats
+  the file as encrypted when `bytes.HasPrefix(p, "age-encryption")` or the
+  trimmed bytes start with the armor header, and as an SSH key when they
+  start with `-----BEGIN`. `cmd/age/age.go`: after `flag.Parse()`,
+  `if versionFlag { … fmt.Println(Version); return }`, before any input,
+  output or identity is opened.
+- getsops/sops main, e122fc94e6ff8ba1c121d4beaacfaf8f941adea3,
+  `age/keysource.go`: reads the file named by `SOPS_AGE_KEY_FILE` and also
+  `getUserConfigDir()` joined with `sops/age/keys.txt`; on darwin
+  `getUserConfigDir` returns `XDG_CONFIG_HOME` when set and not empty, else
+  `os.UserConfigDir()` (Go: `$XDG_CONFIG_HOME` or `~/.config` on Unix,
+  `~/Library/Application Support` on macOS, `%AppData%` on Windows). It
+  also reads `SOPS_AGE_KEY` and the output of `SOPS_AGE_KEY_CMD`, which
+  pqcheck does not. `parseRecipient` accepts `age1pq1` recipients.
+  `parseIdentities` (re-read 2026-12-04, file SHA-256
+  `20beeea3afebc72f1f4867573ebf7041d17c1f20bdd2f4fb67ac5c2ad0bff381`):
+  "attempts to parse one or more age identities from the provided
+  reader. One identity per line."; the `keys.txt` reader is opened with
+  `allowMultipleKeysPerLine: false`. A hybrid identity added on its own
+  line next to an X25519 one is therefore read too, which the age guide's
+  step 2 relies on; passage passes its identities file to `age`, whose
+  `parseIdentities` reads every line (above).
+  The guide's append adds no blank line, so it does not rely on SOPS or
+  age skipping one (below).
+  `cmd/sops/main.go`: `updatekeys` "update the keys of SOPS files using
+  the config file"; `rotate` (flag `in-place, i`) "generate a new data
+  encryption key and reencrypt all values with the new key".
+- The age guide's step 2 ends the last line of the identity file before
+  appending with `{ [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"; }`, one
+  link of a single `&&` chain. POSIX.1-2024
+  (read 2026-12-04), 2.6.3 Command Substitution,
+  https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_06_03
+  (page SHA-256
+  `0889867a53fe12508a71e8739ec23ecdddc95e6f67697c98e26acc8ff0ec1acd`):
+  "if the output ends with one or more bytes that have the encoded value
+  of a <newline> character, they shall not be included in the
+  replacement." `tail`,
+  https://pubs.opengroup.org/onlinepubs/9799919799/utilities/tail.html
+  (page SHA-256
+  `792dfe494f50222bf7a71c9550b842dfb51632ca449c1c3af2ddf28b87304ad8`): a
+  `-c` number with no sign is "Relative to the end of the file", and "The
+  origin for counting shall be 1; that is, -c +1 represents the first
+  byte of the file, -c -1 the last." So the test is empty, and nothing is
+  written, when the file is empty or its last byte is a newline; else one
+  newline is appended. Observed 2026-12-04 with made-up lines in a
+  temporary directory, under macOS `/bin/sh`, `dash`
+  (`buildpack-deps:bookworm-scm`) and busybox `sh` (`alpine:edge`), the
+  last two with `--network none`: a file with no final newline, one with
+  it, and an empty one each became the old bytes, a newline only where
+  one was missing, then the new file; no blank line in any of them, and
+  the `cp -p` copy kept the old bytes. That was the earlier block, one
+  command per line with `#` comments.
+- The block has no `#` comment because interactive zsh, the macOS login
+  shell, treats `#` as a command name unless `INTERACTIVE_COMMENTS` is
+  set. Observed 2026-12-04 on macOS with zsh 5.9: `[[ -o
+  interactivecomments ]] && echo IC=on || echo IC=off` piped into
+  `env -i HOME=<tmp> PATH=/usr/bin:/bin /bin/zsh -f -i` printed `IC=off`,
+  and the earlier block run the same way printed
+  `zsh: command not found: #` and `cp: : No such file or directory`, left
+  the identity file unchanged, and ran `age-keygen`, whose output its
+  last line then deleted.
+- The current block (`f=…`, then `[ -f "$f" ] && cp -p … && age-keygen
+  -pq -o new-keys.txt && { … } && cat new-keys.txt >> "$f" && rm
+  new-keys.txt`), taken from `docs/guides/age.md` as written, observed
+  2026-12-04. `age-keygen` was a made-up shell script that writes three
+  obviously fake lines and, like v1.4.0, refuses an existing output; the
+  identity files held made-up lines. Each run was
+  `env -i HOME=<tmp>/home PATH=<tmp>/bin:/usr/bin:/bin <shell> < block`
+  in an empty working directory, under macOS `/bin/zsh -f -i` (zsh 5.9,
+  `INTERACTIVE_COMMENTS` off) and `/bin/sh`, and with `--network none`
+  under `dash` and `bash` (`buildpack-deps:bookworm-scm`) and busybox
+  `sh` (`alpine:edge`). The same in all five:
+  - last line without a newline: exit 0; the file became the old bytes,
+    `\n`, then the three new lines; `keys.txt.backup` held the old bytes
+    and `new-keys.txt` was gone;
+  - last line with a newline: exit 0; the old bytes then the new lines,
+    no blank line; same backup, `new-keys.txt` gone;
+  - no identity file: exit 1; no file was made, `age-keygen` did not
+    run;
+  - the `f=` line left out, so `f` is unset: exit 1; no file was made,
+    `age-keygen` did not run.
+- FiloSottile/passage main, 4e4c5ae14be91833791d45608f50868175c1490f,
+  `src/password-store.sh`:
+  `IDENTITIES_FILE="${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}"`;
+  recipients come from the nearest `.age-recipients`; usage
+  "`$PROGRAM reencrypt [--path=subfolder,-p subfolder]` Selectively
+  reencrypt existing passwords."
+- `age-keygen --help`, v1.4.0 (container below): usage
+  `age-keygen [-pq=false] [-o OUTPUT]`; "-pq=false  Generate a classic
+  X25519 key pair, instead of a post-quantum hybrid ML-KEM-768 + X25519
+  one."; "If OUTPUT already exists, it is not overwritten."
+
+Observed in Docker (`debian:trixie`, `--network none`, linux/arm64) with
+Debian's `age` 1.2.1-1+b5 and the release archive
+`age-v1.4.0-linux-arm64.tar.gz` (binary sha256
+`e4421cf4609c8a83ed592883e4db33e52749652dd112278acadd86af89cbebec`),
+each run as `env -i LC_ALL=C HOME=/tmp/h <age> --version </dev/null`
+between two listings of every path on the root file system (path, mtime,
+size, mode) and two process listings: 1.2.1 printed `1.2.1`, 1.4.0
+printed `v1.4.0`, both exit 0; 6913 entries before and after, no entry
+changed, no process left. In the same container, `age-keygen` from v1.4.0
+wrote `# created: …`, `# public key: age1pq1…` and a line starting
+`AGE-SECRET-KEY-PQ-1`; with `-pq=false` the lines start `age1` and
+`AGE-SECRET-KEY-1`. Only the prefixes were printed.
+
+`files.age` (`internal/agecheck`) runs only `<age> --version` for up to
+four `age` executables on the absolute PATH entries; the version is shown
+and never judged. It reads, through `regfile` with a 1 MiB cap, the SOPS
+and passage files above whole into memory (an environment value is used
+only when it is an absolute path; on Windows a drive path, see "Windows
+paths from PATH and the environment"; a default under the home directory
+is used only when the home is absolute, and an empty or relative home
+makes that location a file not read, so the finding is `unknown`) and
+counts lines by those prefixes after the same skips as
+age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
+`protected` needs at least one `AGE-SECRET-KEY-PQ-1` line and no other
+kind, no plugin identity and no file it could not judge (unreadable,
+encrypted or PEM). Everything else is `unknown`.
+
+### GnuPG (read and observed 2026-12-03)
+
+Sources, gnupg master b0b3d1de6e14b43537bb94ca912721c05899a5c5:
+
+- `common/openpgpdefs.h`, public-key algorithm IDs: `RSA = 1`,
+  `RSA_E = 2` ("RSA encrypt only (legacy)"), `KYBER = 8` ("Kyber
+  (FIPS-203)"), `ELGAMAL_E = 16`, `ECDH = 18` ("RFC-6637"),
+  `ELGAMAL = 20`, `X25519 = 25` ("X25519 (RFC9580)"), and
+  `MLK768_25519 = 35`, `MLK1024_448 = 36`, `MLK768_NP384 = 37`,
+  `MLK1024_NP521 = 38`, `MLK768_BP384 = 39`, `MLK1024_BP512 = 40`
+  ("ML-KEM-768+X25519 (RFC9980)" and so on). ID 26, X448 in RFC 9580
+  ([section 9.1](https://www.rfc-editor.org/rfc/rfc9580#section-9.1)), is
+  not in this enum (re-read 2026-12-04, file SHA-256
+  `88280eca1a06bc42c7cdcbc2bb0d48ec87459d117e9776cd6d3de16011b8392c`):
+  the enum goes from 25 to 27 with no comment for 26. pqcheck's table
+  leaves it out too, so a key with ID 26 is `unknown`.
+- `doc/DETAILS`, `--with-colons`: field 2 validity "r :: The key has been
+  revoked", "e :: The key has expired", "d :: The key has been disabled
+  (deprecated - use the 'D' in field 12 instead)", "i :: The key is
+  invalid", "n :: The key is not valid"; field 10 "A "grp" records puts
+  the keygrip here; for combined algorithms the keygrips are delimited by
+  comma."; field 12 "e :: Encrypt" and "the primary key has uppercase
+  versions of the letters to denote the _usable_ capabilities of the
+  entire key, and a potential letter 'D' to indicate a disabled key";
+  field 17 "For composite algorithms the first and the second algorithm
+  name, delimited by an underscore, are put here." Kyber keys are stored
+  as `(composite-key(<ecckey>)(<kyberkey>))`.
+- `NEWS`: 2.5.0 (2024-07-05) "gpg: Support composite Kyber+ECC public
+  key algorithms." and "Allow algo string "pqc" for --quick-gen-key.";
+  2.4.1 (2023-04-28) "If the ~/.gnupg directory does not exist, the
+  keyboxd is now automagically enabled."; 2.5.23 (2026-09-22) "New option
+  --allow-9980 to enable the processing of RFC-9980 specified data
+  structures."
+
+Observed in Docker (`--network none`, linux/arm64) with GnuPG 2.2.40
+(`debian:bookworm`), 2.4.7 (`debian:trixie`) and 2.5.22 (`alpine:edge`,
+libgcrypt 1.12.4). A test home was made first (an RSA key, an
+ed25519/cv25519 key, on 2.5 a `pqc` key, and one public key imported
+without its secret), the agent was stopped, and then each command ran as
+`env -i LC_ALL=C <command> </dev/null` between two listings of every path
+on the root file system (path, mtime, size, mode) and two process
+listings:
+
+| Command | 2.2.40 | 2.4.7 | 2.5.22 |
+| --- | --- | --- | --- |
+| `gpg --version` | no change, no process | no change, no process | no change, no process |
+| `gpg --homedir H --no-options --batch --no-tty --no-autostart --lock-never --no-auto-check-trustdb --trust-model always --no-default-keyring --keyring H/pubring.kbx --with-colons --with-keygrip --list-keys` | no change, no process; `diff -r` of H against a copy: none | same | same |
+| `gpg --homedir H --with-colons --list-keys` | `checking the trustdb`; `H/trustdb.gpg` and `H` rewritten | same | same |
+
+Records seen with the first listing (fields 2, 4, 12, 17): RSA
+`pub:-:3072:1:…:scSC`; ed25519 `pub:-:…:22:…:scESC…:ed25519` with
+`sub:-:…:18:…:e…:cv25519`; 2.5 `pqc`: `pub:-:384:19:…:brainpoolP384r1`
+with `sub:-:768:8:…:e…:ky768_bp256` and a `grp` record holding two
+comma-separated keygrips; 2.5 `--quick-add-key <fpr> ky768_cv25519 encr`:
+`sub:-:768:8:…:e…:ky768_cv25519`. With `--trust-model always` field 2 of
+a usable key is `-`; a revoked key is `pub:r` with `sub:r`, a subkey
+revoked through `--edit-key` `revkey` is `sub:r`, an expired subkey is
+`sub:e`, and a key disabled through `--edit-key` `disable` keeps `pub:-`
+and shows `scESCD` in field 12. Every own key's keygrip had a file
+`private-keys-v1.d/<keygrip>.key`; the imported public key's did not.
+A home made by plain `gpg --list-keys` with `HOME` set held
+`pubring.kbx` and `trustdb.gpg` on 2.2.40 and 2.4.7 (Debian), and
+`common.conf` (`use-keyboxd`) and `public-keys.d/pubring.db` on 2.5.22
+(Alpine). The guide's steps on 2.5.22: `--quick-add-key <fpr>
+ky768_cv25519 encr 2y` exits 0, and `--list-secret-keys --keyid-format
+long` then prints `ssb   cv25519/… [E]` and `ssb   ky768_cv25519/… [E]
+[expires: …]`.
+
+`files.gnupg` (`internal/gpgcheck`) runs `gpg --version` for up to four
+`gpg` on PATH, and only for the first one, only when its first line is
+exactly `gpg (GnuPG) X.Y.Z` with a family of 2.2, 2.4 or 2.5 (any other
+first line, such as a renamed build or a version suffix, was not observed
+and is `unknown`), only off Windows, only when the home (`GNUPGHOME` if
+absolute, else `~/.gnupg` under an absolute home directory; an empty or
+relative home is `unknown`) exists, keyboxd is ruled out as below, and it
+has a regular `pubring.kbx`, the first listing above. From it, a `pub` or
+`sub` with `e` in field 12 counts when field 2 is not `r`, `e`, `d`, `i`
+or `n`, its primary has no `D`, and it is in an own certificate. A
+certificate is a `pub` record and the `sub` records up to the next `pub`
+(a `sub` before any `pub` is `unknown`). It is own when a file
+`private-keys-v1.d/<keygrip>.key` exists for any keygrip (40 hex digits,
+from the `grp` records) of any of its keys, whatever their capability or
+validity; a certificate with no such file is someone else's and is not
+counted. Every keygrip of every key is checked: the name is followed
+through symlinks and nothing is opened, and a name that is not a regular
+file, or that cannot be checked, makes the finding `unknown`. A name that
+is a link with no target (`os.Stat` reports it missing, `os.Lstat` finds
+it) makes its certificate own but is not counted as a file; then any own
+usable classical key still gives `unprotected`, and otherwise the finding
+is `unknown`, never `protected`, since pqcheck cannot tell which key the
+link stood for. This is pqcheck's precaution rule too. Counting a
+key with no secret key file of its own is pqcheck's precaution rule, not
+a claim about GnuPG: an encryption subkey whose secret part is not on
+this machine (deleted, kept elsewhere, a broken link) is still in the
+published certificate, and senders can encrypt to it wherever its secret
+part is. What the own/others split rests on is the observation above:
+every own key's keygrip had a file and the imported key's had none. A
+certificate with files for only some of its keys was not observed.
+
+keyboxd: observed above is only that a 2.5.22 home made with keyboxd
+held `common.conf` with `use-keyboxd` and `public-keys.d/pubring.db`.
+The rest is pqcheck's precaution rule, not a claim about GnuPG: keyboxd
+is ruled out only when `common.conf` is missing, or is read and has no
+`use-keyboxd` line, and `public-keys.d/pubring.db` does not exist. A
+`common.conf` that cannot be read for another reason, or a `pubring.db`
+that exists or cannot be checked, is `unknown`. Which of these files
+GnuPG itself consults to choose keyboxd was not read in its source.
+
+Any counted key with ID 1, 2, 16, 18, 20 or 25 is `unprotected`;
+`protected` needs at least one, all with ID 8 or 35-40. User IDs are not
+read. The same binary in the containers above, as `pqcheck audit --json`
+with `GNUPGHOME` set: an ed25519/cv25519 home was `unprotected` on all
+three (`1 ECDH (cv25519)`), an ed25519 + `ky768_cv25519` home on 2.5.22
+`protected`, and the keyboxd home on 2.5.22 `unknown`; no path and no
+process changed.
+
+### WireGuard (read and observed 2026-12-04)
+
+Sources, wireguard-tools master ba8556ce45c230906041a1a04450b7b638057917:
+
+- `src/man/wg.8`, `set`: the preshared key "adds an additional layer of
+  symmetric-key cryptography to be mixed into the already existing
+  public-key cryptography, for post-quantum resistance." `WG_HIDE_KEYS`:
+  "If set to never, then the pretty-printing show sub-command will show
+  private and preshared keys in the output. If set to always, something
+  invalid, or unset, then private and preshared keys will be printed as
+  "(hidden)"."
+- `src/show.c`: `masked_key` returns the key only when `WG_HIDE_KEYS` is
+  `never`, else `(hidden)`. `pretty_print` prints `interface: NAME`,
+  then `  public key:`, `  private key:`, `  listening port:`,
+  `  fwmark:`, and for each peer `peer: KEY`, then
+  `  preshared key:` only when `WGPEER_HAS_PRESHARED_KEY` is set, then
+  `  endpoint:`, `  allowed ips:`, `  latest handshake:`, `  transfer:`,
+  `  persistent keepalive:`. `show_main` with no argument lists every
+  interface; an interface it cannot read goes to standard error ("Unable
+  to access interface …") and the exit status is 0 if any other
+  interface was read. `wg show interfaces` (exactly two arguments, else
+  usage and exit 1) prints every name from `ipc_list_devices`,
+  space-separated with one final newline, and nothing when there is none;
+  it reads no interface.
+- `src/man/wg.8` and `src/man/wg-quick.8` (re-read 2026-12-04, SHA-256
+  `9e434e23208befc87b5c3efe1b8d0890d2fd297f33ab18d5d9cbe811a809c0c0` and
+  `08ccc5bfd62cfa53983e858c2420d33034282e554663b45726610e80da383ff4`):
+  wg(8) `set` "Sets configuration values for the specified
+  <interface>"; wg-quick(8): "Running up adds a WireGuard interface",
+  with "configuration found at `/etc/wireguard/INTERFACE.conf'", and
+  "Running down optionally saves the current configuration, removes the
+  WireGuard interface"; "SaveConfig — if set to `true', the configuration
+  is saved from the current state of the interface upon shutdown." So a
+  PSK given only with `wg set` lives on the running interface; after
+  `wg-quick down` and `up` the interface is built from the file again and
+  has it only if the file has it (or `SaveConfig = true` wrote it back).
+  The WireGuard guide's step 3 rests on this.
+- `src/ipc.c`: on Linux `ipc_list_devices` lists kernel interfaces
+  (netlink) and userspace ones (sockets). `src/ipc-uapi-unix.h`: userspace
+  sockets are `RUNSTATEDIR "/wireguard/" NAME ".sock"`; both
+  `userspace_interface_file` and `userspace_has_wireguard_interface` call
+  `unlink()` on a socket whose `connect` fails with `ECONNREFUSED` ("If the
+  process is gone, we try to clean up the socket."), so listing or
+  showing interfaces may delete a file.
+- `src/ipc-linux.h`, `ipc-uapi.h`, `ipc-windows.h`, `ipc-freebsd.h` and
+  `ipc-openbsd.h` set `WGPEER_HAS_PRESHARED_KEY` only when the key is not
+  all zero (`key_is_zero`).
+- `src/terminal.c`: colour only when `WG_COLOR_MODE` is `always`, or it
+  is unset and standard output is a terminal; otherwise escape codes are
+  filtered out.
+- <https://www.wireguard.com/protocol/>: "If an additional layer of
+  symmetric-key crypto is required (for, say, post-quantum resistance),
+  WireGuard also supports an optional pre-shared key that is mixed into
+  the public key cryptography." and "When pre-shared key mode is not in
+  use, the pre-shared key value used below is assumed to be an all-zero
+  string of 32 bytes."
+
+Observed in Docker (`debian:bookworm`, wireguard-tools v1.0.20210914,
+kernel interfaces, `--cap-add NET_ADMIN --network none`, linux/arm64),
+keys made in the container and never printed:
+
+| Case | `env -i LC_ALL=C WG_HIDE_KEYS=always wg show` |
+| --- | --- |
+| no interface | exit 0, no output |
+| wg0 (two peers, one with a PSK), wg1 (one peer with a PSK), wg2 (no peer) | exit 0; the layout above, `private key: (hidden)` and `preshared key: (hidden)`, no escape byte |
+| `WG_HIDE_KEYS` unset, or `foo` | every private and preshared key line `(hidden)` |
+| `WG_COLOR_MODE=always` | 20 lines with escape codes |
+| an all-zero PSK set on wg1's peer | no `preshared key` line for it |
+| as uid 65534 with no capability | exit 1, no output; "Operation not permitted" per interface on standard error |
+
+Observed 2026-12-04 in the same image plus `python3-minimal`, with a
+before/after listing of every file on the container's file system
+(`find / -xdev`, without /proc, /sys, /dev) and of every process's command
+line around each run. A stand-in userspace interface `wgu` was a Python
+script answering the UAPI `get=1` request with random keys and one peer
+with a PSK, on `/var/run/wireguard/wgu.sock` (mode 0666); `wg` itself
+named `/var/run/wireguard/` as its socket directory. Every run below
+changed no file and left no process, except where noted.
+
+| Case | `wg show` | `wg show interfaces` |
+| --- | --- | --- |
+| no interface, root | exit 0, no output | exit 0, no output |
+| kernel wg0, wg1, root | exit 0, both | exit 0, `wg0 wg1` |
+| kernel wg0, wg1, uid 65534 | exit 1, no output | exit 0, `wg0 wg1` |
+| `wg show interfaces x` | | exit 1, usage on standard error |
+| wg0, wg1 and wgu, root | exit 0, all three | exit 0, `wg0 wg1 wgu` |
+| wg0, wg1 and wgu, uid 65534 | exit 0, wgu only; "Operation not permitted" for wg0 and wg1 on standard error | exit 0, `wg0 wg1 wgu` |
+| a stale socket `wgs.sock` (bound, process gone), uid 65534, directory 0755 root | | exit 0; the socket stays |
+| the same, root | exit 0; the socket is deleted | exit 0; the socket is deleted |
+
+`vpn.wireguard` (`internal/wgcheck`) runs only the first `wg` on PATH,
+only as `wg show` and then `wg show interfaces`, with
+`WG_HIDE_KEYS=always` in the runner's fixed environment. On every system
+but Windows it runs neither when this account can write to
+`/var/run/wireguard` or `/run/wireguard` (`access(W_OK)`): `wg` could
+delete a stale socket there, and `audit` writes no file; the finding is
+`unknown`. When `wg show interfaces` fails, lists a name outside the
+pattern below, or lists another set of names than the `interface:` lines
+of `wg show`, the finding is `unknown` ("wg did not show every
+interface"). It keeps interface names (`[A-Za-z0-9_.=+-]{1,15}`, else
+`?`) and per-interface counts of `peer:` lines and of `preshared key:`
+lines; any escape byte, a key line other than `(hidden)`, or a line
+outside the layout above is `unknown`. Any peer without a PSK is
+`unprotected`; `protected` needs at least one peer and every peer with
+one. The linux/arm64 build in the container above, as `pqcheck audit
+--json`: wg0 + wg1 + wg2 `unprotected` (`wg0: 1 of 2 peers with a
+preshared key; …`), wg1 alone `protected`, no interface `unknown`, as
+uid 65534 `unknown`. None of the public keys, private keys or the PSK
+was in `audit.json` (`grep -F`; the same check found 6 lines in the
+`wg show` output). With the 2026-12-04 build in the second container:
+wg0, wg1 and wgu with a stale socket, as root `unknown` (the account can
+write to `/var/run/wireguard`; wg not run, both sockets still there), as
+uid 65534 `unknown` ("wg did not show every interface", where the
+previous rule would have judged wgu alone `protected`); kernel only as
+uid 65534 `unknown`; kernel only as root with no socket directory
+`protected` (`wg0: 1 of 1 peers with a preshared key; wg1: 0 of 0 …`).
+No key text in either `audit.json`.
+
+### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
+
+The linux/arm64 build of commit 44b01fa, run as `env -i LC_ALL=C
+HOME=/tmp/h PATH=… pqcheck audit --json` with standard input closed and a
+before/after listing of the root file system: on `golang:1.27`,
+`openssl.mlkem` is `protected` (OpenSSL 3.5.9); on
+`buildpack-deps:bookworm-scm` it is `unprotected` (OpenSSL 3.0.22). On
+both, `disk.luks` is `unknown` (`/ is overlay on overlay (0:122)`) and
+`messaging.signal` is `unknown` (not found); exit 1. No file differed
+except the listing files in `/tmp`.
+
+### CI run 47197062702 (2026-12-03, commit 34030f2)
+
+Jobs: macOS 144577994474 (`macos-26-arm64` 20261130.0538.1), Linux
+144577995195 (`ubuntu-26.04` 20261129.15.1), Windows 144577995229
+(`windows-2025-vs2026` 20261123.321.1); all green. Each audit step listed
+the runner home before and after `pqcheck audit --json`.
+
+- macOS: `/usr/bin/fdesetup status` printed `FileVault is Off.`,
+  `fdesetup exit: 0`. `disk.filevault` was `unprotected`, Evidence
+  `fdesetup status: FileVault is Off. (exit 0)`. Home: 6726 entries before,
+  6726 after, no change.
+- Linux: the `/` line of `/proc/self/mountinfo` was
+  `28 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard,…`.
+  `disk.luks` was `unprotected`, Evidence `/ is ext4 on /dev/root (259:1);
+  chain nvme0n1p1; no dm-crypt LUKS layer`. Home: 3158 before, 3158 after,
+  no change.
+- Windows: `manage-bde.exe -status C:` (Git Bash, as the runner's
+  administrator account) printed, in English, after the banner
+  `BitLocker Drive Encryption: Configuration Tool version 10.0.26100`,
+  `Volume C: [Windows]` and `[OS Volume]`, these fields:
+
+  | Field | Value |
+  | --- | --- |
+  | Size | 149.89 GB |
+  | BitLocker Version | None |
+  | Conversion Status | Fully Decrypted |
+  | Percentage Encrypted | 0.0% |
+  | Encryption Method | None |
+  | Protection Status | Protection Off |
+  | Lock Status | Unlocked |
+  | Identification Field | None |
+  | Key Protectors | None Found |
+
+  and `manage-bde exit: 0`. `disk.bitlocker` was `unprotected`, Evidence
+  `manage-bde -status C:: Conversion Status: Fully Decrypted; Protection
+  Status: Protection Off`. Home: 463 before, 463 after, no change. The log
+  shows text as GitHub's log viewer stores it; it does not show which of
+  pqcheck's two decoding paths (UTF-8 or UTF-16) ran, only that the
+  fields parsed.
+
+These runs confirm the `unprotected` values on each system. No run showed
+`FileVault is On.`, `Protection On` or `Fully Encrypted`, so the
+`protected` rules stay as they were: the FileVault one rests on this Mac's
+own output ("Disk encryption: macOS FileVault"); the BitLocker one rests on
+Microsoft's field names only and has not been observed.
+
+### CI run 47214958555 (2026-12-03, commit d5aa525)
+
+All three jobs green (macOS 144641927339, Windows 144641927862, ubuntu
+144641927915). Of the nine Windows test failures at `7aa95a2` (job
+144623952146), eight reported `--- PASS` under the same name in job
+144641927862: agecheck `TestLocations` and `TestNetworkPathWindows`,
+browsercheck `TestDarwin` and `TestOnlyReadOnlyCommands`, machine
+`TestPlistString`, msgcheck `TestIMessage/binary_plist`,
+`TestIMessage/binary_plist,_plutil_fails` and `TestSignalDarwin`. The
+ninth, wgcheck `TestSocketDirWritable`, was replaced in `a3a178f` by
+`TestSocketDirGuard` (`--- PASS` there) and the unix-only
+`TestSocketDirWritableReal`, which Windows does not build.
+
+### Windows paths from PATH and the environment (read 2026-12-04)
+
+- Microsoft Learn, "File path formats on Windows systems" (updated
+  2026-08-04), https://learn.microsoft.com/dotnet/standard/io/file-path-formats:
+  paths "are device paths; that is, they begin with two separators and a
+  question mark or period (`\\?` or `\\.`)", "are UNC paths; that is, they
+  begin with two separators without a question mark or period", "are fully
+  qualified DOS paths; that is, they begin with a drive letter, a volume
+  separator, and a component separator (`C:\`)"; a path that begins "with a
+  drive letter, a volume separator, and no component separator (`C:`)" is
+  relative to that drive's current directory; UNC paths "are used to access
+  network resources"; "All forward slashes (`/`) are converted into the
+  standard Windows separator".
+
+Rule (`machine.IsAbs`, `machine.IsNetwork`): on Windows, `audit` uses a
+directory from PATH or the environment only when it is a fully qualified
+DOS path (letter, colon, `\` or `/`). A value that starts with two
+slashes or backslashes, in any mix, is a UNC or device path and is
+refused before any file system call. Where it came from a named variable
+(`SOPS_AGE_KEY_FILE`, `PASSAGE_IDENTITIES_FILE`, `APPDATA`,
+`XDG_CONFIG_HOME`, `LOCALAPPDATA`, `ProgramFiles…`, `SystemRoot`, the home
+directory), the finding names it as "a network path, which audit does not
+open" and leans `unknown`; a PATH entry is skipped silently.
+
+The home directory comes from Go's `os.UserHomeDir` (`$HOME` off
+Windows), which may be empty or relative. pqcheck's rule (not a claim
+about any tool): a place under the home (`~/.gnupg`, the age defaults,
+`~/Applications`, the user Flatpak directories of Firefox and Signal) is
+joined only to a home that is absolute and not a network path
+(`machine.HomeDir`); otherwise it is not looked at, since the join would
+name a file in the working directory. For `files.age` and `files.gnupg`
+that makes the finding `unknown`; browser and Signal findings name the
+place that was skipped.
+
 ## Unverified
 
 Check each before relying on it.
@@ -1214,7 +2069,7 @@ Check each before relying on it.
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
 - `audit` looks at each ssh config path with `os.Stat` and opens only a
-  regular file (`openRegular`, round 5), so a FIFO, device or directory
+  regular file or the null device (`regfile.Open`, `openConfig`), so a FIFO, device or directory
   gives `unknown` without being opened; a FIFO put at the path between
   that `os.Stat` and the open is still opened, and that open blocks. The
   window is not closed and not tested.
@@ -1252,7 +2107,17 @@ Check each before relying on it.
 - RHEL point releases other than 9.8 and 10.0/10.1, and exact RHEL RPM
   releases: RHEL repositories need a subscription; CentOS Stream specs are
   used as proxies above.
-- age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
+- age: which kind of key a plugin identity (`AGE-PLUGIN-…`) holds; the
+  v1.3.0 notes say hybrid identities can be converted for
+  `age-plugin-pq`, so a plugin line may be post-quantum or not, and
+  pqcheck reports it `unknown`. rage's file handling and identities kept
+  in `SOPS_AGE_KEY`, `SOPS_AGE_KEY_CMD` or other places were not read.
+- GnuPG: the RFC 9980 algorithms (IDs 35-40) were not observed in a
+  listing (2.5.22 predates `--allow-9980`); GnuPG 2.3, 2.6 and later,
+  Gpg4win and GPG Suite (macOS) were not observed and get `unknown`. Whether
+  upstream 2.4.1 and later builds (not Debian's) turn on keyboxd for a new
+  `~/.gnupg` was read in NEWS, not observed. Keys on a smartcard count as
+  own when their stub file exists, which was not observed.
 - Browser version locations not yet seen on a real machine: the
   `BLBeacon` `version` values of Chrome and Edge (Edge's value names are
   inherited from Chromium, no Microsoft source), Chrome and Edge under
@@ -1270,5 +2135,54 @@ Check each before relying on it.
 - Whether enterprise policies, `about:config` or `chrome://flags` turn the
   default off on a given machine. pqcheck reads none of them; browser
   results at or above the threshold stay `unknown`.
-- Signal and iMessage: which versions enable their post-quantum protocols.
-- WireGuard: post-quantum options (preshared key, Rosenpass, vendor tunnels).
+- The first Signal Desktop version with PQXDH, and whether a given chat
+  uses it. No primary source read names a version; the threshold table is
+  empty and pqcheck reports Signal `unknown`. Whether a given iMessage
+  conversation uses PQ3, and whether Apple's later releases change the
+  macOS 14.4 threshold.
+- Where Signal Desktop is installed when not by the deb, the snap, a
+  Flatpak or the per-user NSIS installer (AppImage, a `/D=` directory, a
+  non-default UserProgramFiles), its Windows uninstall registry key, and
+  whether the installed release used the electron-builder rules read on
+  the main branch, and who publishes the Snap and Flatpak packages.
+- The registry value `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
+  `SystemRoot`: its name, REG_SZ type and `C:\Windows` value were observed
+  on one runner image only (run 47214958555, "Disk encryption: Windows
+  BitLocker"); other Windows versions and images are not observed, and no
+  Microsoft primary document was read. A value that is missing, of another
+  type or unreadable has not been seen on a real system; then
+  `disk.bitlocker` falls back to the environment's `SystemRoot`, which
+  whoever starts pqcheck can set.
+- `manage-bde -status` on an encrypted volume: the strings `Protection On`
+  and `Fully Encrypted` have not been observed (only `Protection Off` and
+  `Fully Decrypted`, run 47197062702), nor the byte encoding pqcheck
+  receives, nor its failure without an administrator token.
+- Whether `fdesetup status` writes any file outside the HOME it is given,
+  and its output while FileVault is converting. On and Off were observed
+  (this Mac; run 47197062702), and only a HOME listing was compared; macOS
+  cannot be run in Docker.
+- `disk.luks` finds the root device under `/sys/class/block` rather than
+  `/sys/dev/block/<major>:<minor>`; both are documented sysfs ABI, the
+  first was observed in the container above.
+- btrfs: the target of a `btrfs replace` that is still running was not
+  observed. Whether it is listed under `/sys/fs/btrfs/<uuid>/devices` and
+  `devinfo/`, and so whether `disk.luks` counts it, is not known. A seed
+  device was observed (see "btrfs members"); only a seed+sprout pair
+  made at runtime and remounted, and one mounted fresh, were seen.
+- Network storage that looks local. A drive letter mapped to a share
+  (`Z:\`), a folder redirected to a server, and Unix network mounts (NFS,
+  SMB, sshfs) pass the path rule above. pqcheck opens no socket itself,
+  but reading such a path makes the operating system contact the server;
+  the same holds when the home directory itself is on the network.
+  pqcheck does not read the mount table or the drive type to tell.
+- WireGuard: `vpn.wireguard` was observed only with Linux kernel
+  interfaces, a Python stand-in for a userspace interface, and
+  wireguard-tools v1.0.20210914. `wg show` and `wg show interfaces` with
+  real wireguard-go (macOS, BSD), the socket directory's owner and mode
+  there, and WireGuard for Windows' `wg.exe` (named pipes; the socket
+  directory rule is skipped on Windows) were not observed. A partly
+  readable set on Windows is covered only by the name cross-check, tested
+  with made-up output.
+  Whether a PSK was made and shared securely, Rosenpass, and vendor apps
+  (such as the WireGuard apps for macOS and Windows without `wg` on PATH,
+  or commercial VPN clients) are not judged.

@@ -34,3 +34,21 @@ func TestFindClientsDedupesAndKeepsOrder(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestFirstOnPathSkipsRelativeEntries(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git.exe"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	sep := string(os.PathListSeparator)
+	if got := firstOnPath("."+sep+"sub"+sep, "git.exe"); got != "" {
+		t.Errorf("relative entry followed: %q", got)
+	}
+	if got, want := firstOnPath(filepath.Join(dir, "sub")+sep+dir, "git.exe"), filepath.Join(dir, "git.exe"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

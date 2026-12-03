@@ -2,7 +2,10 @@ package browsercheck
 
 import (
 	"context"
+	"fmt"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/machine"
 )
 
 // Where each system keeps browser versions. docs/FACTS.md, "Reading
@@ -83,9 +86,23 @@ var winDirs = []struct{ env, dir, exe, key string }{
 	{"LOCALAPPDATA", `Vivaldi\Application`, "vivaldi.exe", "vivaldi"},
 }
 
-func (s System) darwin(ctx context.Context) []install {
+// homeSkipped is the note for a place under the home directory that was
+// not looked at, since the home is empty, relative or a network path
+// (machine.HomeDir).
+func homeSkipped(where string, err error) string {
+	return where + " was not looked in, since " + err.Error()
+}
+
+func (s System) darwin(ctx context.Context) ([]install, []string) {
 	var out []install
-	for _, base := range []string{s.path("/Applications"), s.path(s.Home, "Applications")} {
+	var skipped []string
+	bases := []string{s.path("/Applications")}
+	if home, err := machine.HomeDir(machine.System(s)); err == nil {
+		bases = append(bases, s.path(home, "Applications"))
+	} else {
+		skipped = append(skipped, homeSkipped("~/Applications", err))
+	}
+	for _, base := range bases {
 		for _, a := range macApps {
 			app := joinPath(base, a.app)
 			plist := joinPath(app, "Contents", "Info.plist")
@@ -99,11 +116,12 @@ func (s System) darwin(ctx context.Context) []install {
 			out = append(out, install{key: a.key, version: v, client: app, from: "CFBundleShortVersionString in " + plist})
 		}
 	}
-	return out
+	return out, skipped
 }
 
-func (s System) linux(ctx context.Context) []install {
+func (s System) linux(ctx context.Context) ([]install, []string) {
 	var out []install
+	var skipped []string
 	hasDpkg, hasRPM := s.exists(s.path(dpkgQuery)), s.exists(s.path(rpmBin))
 	for _, p := range linuxPackages {
 		if hasDpkg {
@@ -123,7 +141,12 @@ func (s System) linux(ctx context.Context) []install {
 		}
 	}
 	dirs := append([]string{}, linuxFirefoxINI...)
-	dirs = append(dirs, joinPath(s.Home, ".local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox"))
+	const flatpak = ".local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox"
+	if home, err := machine.HomeDir(machine.System(s)); err == nil {
+		dirs = append(dirs, joinPath(home, flatpak))
+	} else {
+		skipped = append(skipped, homeSkipped("~/"+flatpak, err))
+	}
 	for _, d := range dirs {
 		ini := s.path(d, "application.ini")
 		if !s.exists(ini) {
@@ -140,11 +163,16 @@ func (s System) linux(ctx context.Context) []install {
 		v, _ := snapVersion(y)
 		out = append(out, install{key: sn.key, version: snapUpstream(v), client: s.path("/snap", sn.name), from: "version in " + y + " (" + v + ")"})
 	}
-	return out
+	return out, skipped
 }
 
-func (s System) windows(ctx context.Context) []install {
+// windows returns the installs found and, for each variable in winDirs
+// that is not a local absolute path (machine.IsAbs), a note saying it was
+// not looked in.
+func (s System) windows(ctx context.Context) ([]install, []string) {
 	var out []install
+	var skipped []string
+	noted := map[string]bool{}
 	if s.RegRead != nil {
 		for _, r := range winReg {
 			v, err := s.RegRead(r.key, r.value)
@@ -162,6 +190,17 @@ func (s System) windows(ctx context.Context) []install {
 		if base == "" {
 			continue
 		}
+		if !machine.IsAbs(machine.System(s), base) {
+			if !noted[d.env] {
+				noted[d.env] = true
+				why := "is not an absolute path"
+				if machine.IsNetwork(machine.System(s), base) {
+					why = "is a network path, which audit does not open"
+				}
+				skipped = append(skipped, fmt.Sprintf("%s (%s) %s, so browsers under it were not looked for", d.env, base, why))
+			}
+			continue
+		}
 		dir := s.path(append([]string{base}, strings.Split(d.dir, `\`)...)...)
 		exe := joinPath(dir, d.exe)
 		if !s.exists(exe) {
@@ -176,5 +215,5 @@ func (s System) windows(ctx context.Context) []install {
 		v := versionDir(dir)
 		out = append(out, install{key: d.key, version: v, client: exe, from: "version-named directory in " + dir})
 	}
-	return out
+	return out, skipped
 }

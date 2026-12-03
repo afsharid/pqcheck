@@ -262,7 +262,7 @@ func configRoots(sshPath, configFile string) ([]configRoot, string) {
 		roots = append(roots, configRoot{filepath.Join(dir, "ssh_config"), dir})
 	}
 	if runtime.GOOS == "windows" {
-		if pd := os.Getenv("ProgramData"); pd != "" {
+		if pd := envDir("ProgramData"); pd != "" {
 			add(filepath.Join(pd, "ssh"))
 		}
 	} else {
@@ -357,7 +357,7 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 	if depth > 16 {
 		return fmt.Errorf("ssh config Include nesting deeper than 16 at %s", path)
 	}
-	f, fi, err := openRegular(path)
+	f, fi, err := openConfig(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

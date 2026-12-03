@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/regfile"
 )
 
 // `ssh -v` logs each configuration file it opens, after fopen succeeded and
@@ -140,7 +142,7 @@ func (sc *scanner) unchanged() error {
 // symlinks, from a read-only handle: unlike os.Stat on Windows, it carries
 // the file's identity from the moment it was taken.
 func statOpen(path string) (os.FileInfo, error) {
-	f, fi, err := openRegular(path)
+	f, fi, err := openConfig(path)
 	if err != nil {
 		return nil, err
 	}
@@ -148,36 +150,32 @@ func statOpen(path string) (os.FileInfo, error) {
 	return fi, nil
 }
 
-// errNotRegular reports a config path that is a FIFO, a device, a
-// directory or another file that is not a regular file.
-var errNotRegular = errors.New("not a regular file")
-
-// openRegular opens path for reading only if it is a regular file: it
-// looks with os.Stat (through symlinks) first, so a FIFO is never opened
-// (opening one blocks until a writer comes), and checks the handle's
-// FileInfo again. A file swapped in between the two steps is still
-// opened; the check after the open only refuses it.
-func openRegular(path string) (*os.File, os.FileInfo, error) {
-	fi, err := os.Stat(path)
-	if err != nil {
+// openConfig opens an ssh config file for reading: a regular file, or, on
+// unix, the null device, which reads as an empty file (`ssh -F /dev/null`,
+// or a system config linked to it; docs/FACTS.md "ssh and /dev/null").
+// The device counts as the null device only when os.SameFile shows it is
+// os.DevNull, before and after the open; every other non-regular file is
+// refused, since reading a FIFO or a terminal can block.
+func openConfig(path string) (*os.File, os.FileInfo, error) {
+	f, fi, err := regfile.Open(path)
+	if err == nil || !errors.Is(err, regfile.ErrNotRegular) || scanGOOS == "windows" {
+		return f, fi, err
+	}
+	null, nerr := os.Stat(os.DevNull)
+	pfi, perr := os.Stat(path)
+	if nerr != nil || perr != nil || !os.SameFile(pfi, null) {
 		return nil, nil, err
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("%w (%v)", errNotRegular, fi.Mode().Type())
+	f, oerr := os.Open(path)
+	if oerr != nil {
+		return nil, nil, oerr
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	fi, err = f.Stat()
-	if err == nil && !fi.Mode().IsRegular() {
-		err = fmt.Errorf("%w (%v)", errNotRegular, fi.Mode().Type())
-	}
-	if err != nil {
+	ffi, serr := f.Stat()
+	if serr != nil || !os.SameFile(ffi, null) {
 		f.Close()
 		return nil, nil, err
 	}
-	return f, fi, nil
+	return f, ffi, nil
 }
 
 func sameAny(list []os.FileInfo, fi os.FileInfo) bool {
@@ -202,7 +200,7 @@ func (sc *scanner) localPath(p string) (string, bool) {
 	switch {
 	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd):
 		root := os.Getenv("ProgramData")
-		if root == "" {
+		if !localDir(scanGOOS, root) {
 			return "", false
 		}
 		return root + p[len(pd):], true

@@ -28,19 +28,65 @@ jobs:
         run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
       # Puts this runner's audit evidence in the log. Exit 0 or 1 with valid
       # JSON passes; 2 or more (usage error, crash) fails the job.
+      # Runs even when tests failed, so the runner evidence is still logged.
       - name: audit --json on this runner
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           command -v ssh && ssh -V || true
+          # The raw output the disk checks parse, for docs/FACTS.md.
+          case "$RUNNER_OS" in
+            macOS) /usr/bin/fdesetup status; echo "fdesetup exit: $?" ;;
+            Windows) manage-bde.exe -status "${SYSTEMDRIVE:-C:}"; echo "manage-bde exit: $?"
+              echo "SystemRoot env: $SYSTEMROOT"
+              MSYS2_ARG_CONV_EXCL='*' reg.exe query 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' /v SystemRoot ;;
+            Linux) awk '$5 == "/"' /proc/self/mountinfo ;;
+          esac || true
+          # Write observation: a listing of the runner home before and after
+          # audit (logged, not enforced: the runner itself writes there).
+          list_home() { find "$HOME" -maxdepth 4 \( -path "$GITHUB_WORKSPACE" -o -path "$HOME/work" -o -path "$HOME/runners" -o -path "$HOME/actions-runner" \) -prune -o -print 2>/dev/null | sort; }
+          list_home > "$RUNNER_TEMP/home-before.txt"
           set +e
           ./pqcheck-ci audit --json > audit.json
           code=$?
           set -e
-          cat audit.json
+          list_home > "$RUNNER_TEMP/home-after.txt"
+          echo "home entries: $(wc -l < "$RUNNER_TEMP/home-before.txt") before, $(wc -l < "$RUNNER_TEMP/home-after.txt") after; changes:"
+          diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt" || true
           echo "exit code: $code"
           if [ "$code" -ge 2 ]; then exit 1; fi
           py=$(command -v python3 || command -v python)
-          "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
+          # No key-shaped text (age, PEM or OpenPGP private key, 32-byte
+          # base64 key such as WireGuard's) may be in the output. This runs
+          # first and, on a hit, names only the offset: nothing of audit.json
+          # is printed before it passes.
+          PYTHONIOENCODING=utf-8 "$py" - <<'PY'
+          import re, sys
+          key = re.compile(r"AGE-SECRET-KEY-[A-Z0-9-]{20,}|AGE-PLUGIN-[A-Z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=", re.I)
+          for sample in ("AGE-SECRET-KEY-1" + "Q" * 58, "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "x " + "A" * 43 + "="):
+              assert key.search(sample), f"pattern misses {sample[:20]}"
+          text = open("audit.json", encoding="utf-8", errors="replace").read()
+          m = key.search(text)
+          if m:
+              sys.exit("key-shaped text in audit.json at offset %d" % m.start())
+          PY
+          # Phase 4: valid JSON, every status is one of three, protected
+          # carries evidence and every audit area reports something.
+          PYTHONIOENCODING=utf-8 "$py" - <<'PY'
+          import json
+          d = json.load(open("audit.json", encoding="utf-8"))
+          assert isinstance(d, list) and d, "audit.json is not a non-empty list"
+          for f in d:
+              print(f"{f['status']:12} {f['id']:20} {f.get('evidence', '')[:150]}")
+          bad = [f["id"] for f in d if f["status"] not in ("protected", "unprotected", "unknown")]
+          assert not bad, f"bad status: {bad}"
+          empty = [f["id"] for f in d if f["status"] == "protected" and not f.get("evidence")]
+          assert not empty, f"protected without evidence: {empty}"
+          for p in ("ssh.", "browser.", "openssl.", "files.age", "files.gnupg", "vpn.", "messaging.", "disk."):
+              assert any(f["id"].startswith(p) for f in d), f"no {p}* finding"
+          assert not [f for f in d if f["id"].startswith("messaging.") and f["status"] == "protected"], "messaging finding is protected"
+          PY
+          cat audit.json
           # The runner images ship browsers; at least one version must be read.
           "$py" -c 'import json; d=json.load(open("audit.json")); b=[f for f in d if f["id"].startswith("browser.") and f.get("version")]; print("browser findings with a version:", [(f["id"], f["version"], f["status"]) for f in b]); assert b, "no browser.* finding with a version"'
           # On Windows the registry reader must have produced one of them;
@@ -153,7 +199,9 @@ jobs:
           $nss = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'etc\nsswitch.conf'
           if (Test-Path $nss) { Write-Output "== $nss"; Get-Content $nss | Select-String '^db_home' | Write-Output }
           Write-Output "HOME=$env:HOME USERPROFILE=$env:USERPROFILE"
-          ./pqcheck-ci.exe audit --json | Tee-Object -FilePath audit-pwsh.json
+          # Written, not printed: the bash step above checks and prints the
+          # audit output; this one reads only status and detail.
+          ./pqcheck-ci.exe audit --json > audit-pwsh.json
           $code = $LASTEXITCODE
           Write-Output "exit code: $code"
           if ($code -ge 2) { exit 1 }

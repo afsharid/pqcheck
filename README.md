@@ -3,8 +3,8 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH and browser audits, `fix` for SSH, `verify ssh` and
-`verify tls` work; other items follow
+Status: early. The SSH, browser, OpenSSL, age, GnuPG, WireGuard, disk and messaging audits, `fix`
+for SSH, `verify ssh` and `verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
 ## Build
@@ -67,7 +67,8 @@ opens no connection.
 
 - macOS: `CFBundleShortVersionString` in the `Info.plist` of each known
   `.app` under `/Applications` and `~/Applications` (XML is parsed directly,
-  binary plists go through `plutil -extract … raw -o -`). Safari is judged
+  binary plists go through `plutil -extract … raw -o -`, which wrote no
+  file in a sandbox that kills writers; see docs/FACTS.md, "plutil writes"). Safari is judged
   by the macOS version (`SystemVersion.plist`), because it uses the system
   TLS stack.
 - Linux: `/usr/bin/dpkg-query -W` and `/usr/bin/rpm -q` for the browser
@@ -77,6 +78,10 @@ opens no connection.
   runs), for Chrome's and Edge's `pv` and `BLBeacon` values and Firefox's
   `CurrentVersion`; Firefox's `application.ini`; and the version-named
   folders Chrome, Edge and Brave install into.
+
+A place under the home directory (`~/Applications`, the user Flatpak) is
+looked at only when the home is an absolute path; otherwise the finding
+says it was skipped.
 
 For browsers, the audit runs programs only by fixed absolute path
 (`/usr/bin/plutil`, `/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found
@@ -92,6 +97,75 @@ version number is not an observation, and a policy, preference or flag may
 turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
 and Vivaldi are listed with their version and `unknown`. To see what a
 browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
+
+## `audit` for OpenSSL, files, VPN, disk and messaging
+
+Each finding below without an automatic fix links its guide in
+[docs/guides](docs/guides).
+
+- `openssl.mlkem`: each `openssl` on PATH, run with `version`,
+  `list -kem-algorithms` and `list -signature-algorithms`. `protected` when
+  the list has a hybrid ML-KEM entry (`X25519MLKEM768`, `X448MLKEM1024`,
+  `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), `unprotected` when it was read
+  without any ML-KEM entry, `unknown` when it lists pure ML-KEM only or
+  could not be read (LibreSSL, macOS's `/usr/bin/openssl`, has no such
+  list). It shows what the binary can do, not what a connection
+  uses. [Guide](docs/guides/openssl.md).
+- `files.age`: the age identities in the files SOPS and passage read by
+  default (`SOPS_AGE_KEY_FILE`, `sops/age/keys.txt` in the user
+  configuration directory, `~/.passage/identities` or
+  `PASSAGE_IDENTITIES_FILE`), each read whole (up to 1 MiB) into memory and
+  counted by line prefix without keeping any line text. Any X25519 identity (`AGE-SECRET-KEY-1`) is `unprotected`;
+  `protected` needs every identity to be hybrid (`AGE-SECRET-KEY-PQ-1`)
+  and every file readable; plugin identities, encrypted identity files
+  and a default under an empty or relative home directory are `unknown`.
+  `age` itself runs only with `--version`.
+  [Guide](docs/guides/age.md).
+- `files.gnupg`: the first `gpg` on PATH lists the public keys of
+  `$GNUPGHOME` or `~/.gnupg` with options observed to write no file and
+  start no agent (GnuPG 2.2, 2.4 and 2.5; on Windows only `--version`).
+  A certificate counts as yours when `private-keys-v1.d` has a file named
+  after any keygrip of any of its keys (followed through symlinks); every
+  usable encryption key in it is then judged, with or without its own
+  secret key file, since senders can still encrypt to it. A name there
+  that is a link with no target also makes the certificate yours, but then
+  the finding is never `protected`. No secret key and no user ID is read.
+  Any usable own RSA, ElGamal, ECDH or X25519 encryption key is
+  `unprotected`; `protected` needs every one to be an ML-KEM hybrid (GnuPG
+  2.5 Kyber). Keys that may be kept by keyboxd (`use-keyboxd`, an
+  unreadable `common.conf`, or `public-keys.d/pubring.db`), a `gpg` whose
+  version line is not exactly `gpg (GnuPG) X.Y.Z`, and an empty or
+  relative home directory are `unknown`. [Guide](docs/guides/gnupg.md).
+- `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
+  `WG_HIDE_KEYS=always`, so keys print as `(hidden)`, and as
+  `wg show interfaces`. Only interface names
+  and, per interface, how many peers have a preshared key are kept; no key,
+  address or endpoint. Any peer without a preshared key is `unprotected`;
+  `protected` needs at least one peer and a preshared key on every peer.
+  No `wg`, no interface, no right to read it (`wg show` needs root), or an
+  interface `wg show interfaces` lists but `wg show` left out is
+  `unknown`. `wg` is not run when the account can write to
+  `/var/run/wireguard` or `/run/wireguard`, where it deletes stale sockets.
+  [Guide](docs/guides/wireguard.md).
+- `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
+  volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
+  `manage-bde -status` for the system drive (Windows; needs an
+  administrator, else `unknown`) or `/proc/self/mountinfo` and
+  `/sys/class/block` (Linux, no program runs; a btrfs root counts only if
+  every member device listed in `/sys/fs/btrfs/<uuid>/devices` is LUKS). Other volumes, the cipher,
+  key storage and recovery escrow are not inspected. A device that a
+  running `btrfs replace` is copying to was not observed.
+  [Guide](docs/guides/disk.md).
+- `messaging.imessage` (macOS) and `messaging.signal`: the macOS version
+  and Signal Desktop's version, read from files (binary property lists
+  through `plutil -extract … raw -o -`) or `dpkg-query` without starting
+  either app. Never `protected`. iMessage below macOS 14.4, where
+  PQ3 starts, is `unprotected`; everything else, Signal included, is
+  `unknown`. [Guide](docs/guides/messaging.md).
+
+Each program runs by absolute path (`openssl`, `age`, `gpg` and `wg`: found
+on PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
+output cap. Browser findings link [docs/guides/browsers.md](docs/guides/browsers.md).
 
 ## `verify tls`
 

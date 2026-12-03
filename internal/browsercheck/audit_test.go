@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/machine"
 )
 
 func plistXML(kv ...string) string {
@@ -95,6 +96,17 @@ func TestDarwin(t *testing.T) {
 		"browser.firefox": {finding.Unknown, "133.0", "HTTP/3"},
 		"browser.edge":    {finding.Unknown, "131.0.2903.48", ObserveURL},
 		"browser.safari":  {finding.Unprotected, "18.6", "macOS 26"},
+	}
+	// Edge's binary Info.plist goes to plutil, which takes only a file
+	// starting with "/" (machine.PlutilExtract). On a Windows host the
+	// temporary root is a drive path, so plutil is refused and no version
+	// is read.
+	if runtime.GOOS == "windows" {
+		want["browser.edge"] = struct {
+			st      finding.Status
+			version string
+			detail  string
+		}{finding.Unknown, "", "could not parse"}
 	}
 	for id, w := range want {
 		fs := got[id]
@@ -225,6 +237,37 @@ func TestWindows(t *testing.T) {
 	}
 }
 
+// A network or relative install root is not looked in and is named in
+// every finding, even where a browser would be found under the test root.
+func TestWindowsNetworkRoot(t *testing.T) {
+	root := t.TempDir()
+	e := map[string]string{"ProgramFiles": "/pf", "ProgramFiles(x86)": `\\server\share`, "LOCALAPPDATA": "//server/local"}
+	s := System{GOOS: "windows", Root: root, Home: "/home", Getenv: env(e), Run: (&recorder{}).run}
+	write(t, s.path("/pf/Mozilla Firefox/firefox.exe"), "")
+	write(t, s.path("/pf/Mozilla Firefox/application.ini"), "[App]\r\nVersion=134.0.2\r\n")
+	write(t, s.path("/server/local/BraveSoftware/Brave-Browser/Application/brave.exe"), "")
+	write(t, s.path("/server/share/Microsoft/Edge/Application/msedge.exe"), "")
+	fs := Audit(context.Background(), s)
+	got := byID(fs)
+	if len(fs) != 1 || len(got["browser.firefox"]) != 1 {
+		t.Fatalf("%+v", fs)
+	}
+	for _, want := range []string{
+		`ProgramFiles(x86) (\\server\share) is a network path, which audit does not open`,
+		"LOCALAPPDATA (//server/local) is a network path",
+	} {
+		if !strings.Contains(fs[0].Detail, want) || strings.Count(fs[0].Detail, want) != 1 {
+			t.Errorf("detail %q lacks %q", fs[0].Detail, want)
+		}
+	}
+	e = map[string]string{"LOCALAPPDATA": "local"}
+	s = System{GOOS: "windows", Root: root, Home: "/home", Getenv: env(e), Run: (&recorder{}).run}
+	write(t, s.path("local/BraveSoftware/Brave-Browser/Application/brave.exe"), "")
+	if fs := Audit(context.Background(), s); len(fs) != 1 || fs[0].ID != "browser.none" || !strings.Contains(fs[0].Detail, "LOCALAPPDATA (local) is not an absolute path") {
+		t.Fatalf("relative: %+v", fs)
+	}
+}
+
 func TestNothingFound(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux", "windows", "freebsd"} {
 		s := System{GOOS: goos, Root: t.TempDir(), Home: "/h", Getenv: env(map[string]string{"SystemRoot": `C:\Windows`}), Run: (&recorder{}).run}
@@ -260,7 +303,15 @@ func TestOnlyReadOnlyCommands(t *testing.T) {
 		}
 		seen[filepath.Base(strings.ReplaceAll(c[0], `\`, "/"))] = true
 	}
-	for _, n := range []string{"plutil", "dpkg-query", "rpm"} {
+	// plutil is refused on a Windows host (see TestDarwin), so it runs
+	// only elsewhere.
+	want := []string{"dpkg-query", "rpm"}
+	if runtime.GOOS != "windows" {
+		want = append(want, "plutil")
+	} else if seen["plutil"] {
+		t.Error("plutil ran on a Windows host")
+	}
+	for _, n := range want {
 		if !seen[n] {
 			t.Errorf("%s never ran; seen %v", n, seen)
 		}
@@ -405,10 +456,34 @@ func TestFakePATHProgramsNeverRun(t *testing.T) {
 		t.Fatal("a program from PATH ran")
 	}
 	// A bare name never reaches exec, even through the real runner.
-	if _, err := Real().Run(context.Background(), "dpkg-query", "-W", "-f=x", "y"); !errors.Is(err, errRefused) {
+	if _, err := Real().Run(context.Background(), "dpkg-query", "-W", "-f=x", "y"); !errors.Is(err, machine.ErrNotAbsolute) {
 		t.Errorf("bare name: %v", err)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("bare dpkg-query ran from PATH")
+	}
+}
+
+// An empty or relative home is not joined: ~/Applications and the user
+// Flatpak would be read from the working directory (under Root here).
+func TestHomeNotAbsolute(t *testing.T) {
+	for _, home := range []string{"", "Users/u", "./u"} {
+		s := System{GOOS: "darwin", Root: t.TempDir(), Home: home, Getenv: env(nil), Run: (&recorder{}).run}
+		// With an empty home the join is /Applications itself in this
+		// test, so only the note is checked.
+		if home != "" {
+			write(t, s.path(home, "Applications/Firefox.app/Contents/Info.plist"), plistXML("CFBundleShortVersionString", "133.0"))
+		}
+		fs := Audit(context.Background(), s)
+		if len(fs) != 1 || fs[0].ID != "browser.none" || !strings.Contains(fs[0].Detail, "~/Applications was not looked in, since the home directory") {
+			t.Errorf("darwin %q: %+v", home, fs)
+		}
+
+		s.GOOS, s.Root = "linux", t.TempDir()
+		write(t, s.path(home, ".local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox/application.ini"), "[App]\nVersion=140.0\n")
+		fs = Audit(context.Background(), s)
+		if len(fs) != 1 || fs[0].ID != "browser.none" || !strings.Contains(fs[0].Detail, "/.local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox was not looked in, since the home directory") {
+			t.Errorf("linux %q: %+v", home, fs)
+		}
 	}
 }
