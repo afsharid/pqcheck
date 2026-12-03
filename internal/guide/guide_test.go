@@ -77,7 +77,7 @@ func TestEveryFindingLinksAGuide(t *testing.T) {
 // Every link to a guide written anywhere in the Go sources names a file
 // that exists.
 func TestGuideNamesInSourcesExist(t *testing.T) {
-	re := regexp.MustCompile(`guide\.(?:Fix|URL)\([^;]*?"([a-z0-9-]+)"\)|guideName = "([a-z0-9-]+)"`)
+	re := regexp.MustCompile(`guide\.(?:Fix|URL)\([^;\n]*?"([a-z0-9-]+)"\)|guideName = "([a-z0-9-]+)"`)
 	err := filepath.WalkDir(filepath.Join("..", ".."), func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return err
