@@ -61,8 +61,10 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
     `ecdh-sha2-*` (RFC 5656), `curve25519-sha256` (RFC 8731).
   - Hybrid: `sntrup761x25519-sha512` (RFC 9941, "a hybrid construction using
     both sntrup761 and X25519", https://www.rfc-editor.org/info/rfc9941);
-    `mlkem768nistp256-sha256` and `mlkem768x25519-sha256` (RFC 10042, "PQ/T
-    Hybrid Key Exchange", https://www.rfc-editor.org/info/rfc10042).
+    `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` and
+    `mlkem768x25519-sha256` (RFC 10042 §2.3, "PQ/T Hybrid Key Exchange Method
+    Names", which defines exactly these three; IANA lists all three with
+    reference RFC 10042, https://www.rfc-editor.org/info/rfc10042).
   - The registry also lists pure ML-KEM names (`mlkem512-sha256`,
     `mlkem768-sha256`, `mlkem1024-sha384`, draft-harrison-mlkem-ssh-01).
     They are not hybrids and are absent from `kexTable`, so pqcheck reports
@@ -81,6 +83,72 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   `curve25519-sha256`, `curve25519-sha256@libssh.org`,
   `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`,
   `mlkem768x25519-sha256`. It does not print `mlkem1024nistp384-sha384`.
+- Upstream OpenSSH does not implement `mlkem1024nistp384-sha384` as of tag
+  `V_10_6_P2`: neither `kex-names.c` nor `kex.h` at that tag contains it
+  (`grep -c 1024 kex.h` → 0; the one match in `kex-names.c` is a length
+  limit). Fetched from
+  `https://raw.githubusercontent.com/openssh/openssh-portable/V_10_6_P2/`.
+
+### OpenSSH history (read 2026-12-03)
+
+- Release notes, https://www.openssh.com/txt/release-N:
+  - 8.5: `sntrup761x25519-sha512@openssh.com` replaces
+    `sntrup4591761x25519-sha512@tinyssh.org`; both disabled by default.
+  - 8.9: `sntrup761x25519-sha512@openssh.com` added to the default
+    KexAlgorithms list, "after the ECDH methods but before the prime-group DH
+    ones".
+  - 9.0: "use the hybrid Streamlined NTRU Prime + x25519 key exchange
+    method by default".
+  - 9.9: `mlkem768x25519-sha256` "is available by default"; the sntrup
+    method is "now also available under this name `sntrup761x25519-sha512`".
+  - 10.0: `mlkem768x25519-sha256` "is now used by default for key agreement".
+- `myproposal.h` `KEX_SERVER_KEX` (which `KEX_CLIENT_KEX` extends),
+  `https://raw.githubusercontent.com/openssh/openssh-portable/<tag>/myproposal.h`:
+  `V_9_9_P1` starts `sntrup761x25519-sha512`,
+  `sntrup761x25519-sha512@openssh.com`, `mlkem768x25519-sha256`;
+  `V_10_0_P1`, `V_10_4_P1`, `V_10_5_P1` and `V_10_6_P2` start
+  `mlkem768x25519-sha256`, `sntrup761x25519-sha512`,
+  `sntrup761x25519-sha512@openssh.com`, then `curve25519-sha256`.
+- `mlkem768nistp256-sha256`: `kex-names.c` line 70 at `V_10_5_P1` lists
+  `KEX_MLKEM768NISTP256_SHA256`, defined as `"mlkem768nistp256-sha256"` in
+  `kex.h` line 61; `V_10_4_P1` has neither. It is not in the default list:
+  `myproposal.h` at `V_10_5_P1` and `V_10_6_P2` does not contain it.
+
+### `ssh -G` side effects (observed 2026-12-03, OpenSSH_10.5p1, this Mac)
+
+- With a config holding `Match exec "touch M"`, `ssh -F cfg -G
+  pqcheck.invalid` exits 0 and creates `M`.
+- `SHELL=/nonexistent/x ssh -F cfg -G pqcheck.invalid` exits 255 with
+  `Shell "/nonexistent/x" is not executable: No such file or directory`, and
+  `M` is not created. With a config without `Match exec` the same
+  environment exits 0 and prints `kexalgorithms`.
+- With `CanonicalizeHostname yes` and `CanonicalDomains example.com`,
+  `ssh -vvv -G pqcheck` logs `resolve_canonicalize: attempting "pqcheck" =>
+  "pqcheck.example.com."` (a DNS lookup). With `-o CanonicalizeHostname=no`
+  it logs no `resolve_canonicalize` line and prints
+  `canonicalizehostname false`.
+- The same guard held under `OpenSSH_10.0p2 Debian-7+deb13u4` in the
+  `golang:1.27` image (pqcheck's `TestRealSSHMatchExecNeverRuns`).
+- Windows' own OpenSSH runs `Match exec` with `system(cmd)` and ignores
+  `SHELL`: `readconf.c` `execute_in_shell`, lines 540-541, `#ifdef WINDOWS
+  return system(cmd);`, PowerShell/openssh-portable commit
+  `0172cc6adb99d8b4324b8f0391b5b1fd6f39b2c6` (branch `latestw_all`).
+  pqcheck therefore also scans the config files for `Match ... exec` before
+  it runs `ssh -G`.
+
+### CI runners (run 47111717374, 2026-12-03, commit 2e40db7)
+
+Observed on those runner images only. From
+`gh run view 47111717374 --log`, step "audit --json on this runner";
+https://github.com/afsharid/pqcheck/actions/runs/47111717374
+
+- ubuntu-latest: `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8, OpenSSL 3.5.5 27 Jan 2026`,
+  first preference `mlkem768x25519-sha256`, exit 0.
+- macos-latest: `OpenSSH_10.5p1, LibreSSL 3.3.6`, first preference
+  `ecdh-sha2-nistp256`, exit 1.
+- windows-latest, bash step: `OpenSSH_10.6p1, OpenSSL 3.5.9 29 Sep 2026`,
+  first preference `mlkem768x25519-sha256`, exit 0. That is the ssh Git for
+  Windows puts first on bash's PATH, not Windows' own OpenSSH.
 
 ### golang.org/x/crypto/ssh (checked 2026-12-03, go1.27.4 darwin/arm64)
 
@@ -111,13 +179,15 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - A key exchange mismatch returns `*AlgorithmNegotiationError` with `What`
   `"key exchange"` and `RequestedAlgorithms` set to the server's list
   (`ssh/common.go` `findCommon`, lines 397-419).
+- `golang.org/x/crypto/ssh/knownhosts` (v0.59.0) returns `*KeyError` with an
+  empty `Want` for an unknown host and the recorded keys otherwise, and
+  `*RevokedError` for an `@revoked` key (`knownhosts.go` lines 326-397).
+  `New` fails on a file it cannot open (line 447).
 - Live check, 2026-12-03, `pqcheck verify ssh github.com` with this Mac's
   config: `negotiated ecdh-sha2-nistp256; host key ssh-ed25519
-  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`. With the order
-  `sntrup761x25519-sha512,mlkem768x25519-sha256,...` pqcheck computed
-  `sntrup761x25519-sha512` from github.com's list, and
-  `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` printed
-  `kex: algorithm: sntrup761x25519-sha512`.
+  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`.
+  `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` to github.com printed
+  `kex: algorithm: sntrup761x25519-sha512`, so github.com offers sntrup.
 
 ### Docker image `golang:1.27` (observed 2026-12-03, linux/arm64)
 
@@ -133,7 +203,9 @@ Debian GNU/Linux 13 (trixie), go1.27.4.
   diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,
   diffie-hellman-group14-sha256`.
 - `pqcheck verify ssh github.com` there: `negotiated mlkem768x25519-sha256;
-  host key ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`.
+  host key ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`;
+  `unknown` with no known_hosts file, `protected` after writing GitHub's
+  ed25519 key to `~/.ssh/known_hosts` in the container.
 
 ## Unverified
 
@@ -142,8 +214,6 @@ Check each before relying on it.
 - Windows: which OpenSSH version ships with current Windows 11, and whether
   it offers `mlkem768x25519-sha256`. Windows TLS (Schannel) hybrid support.
 - Linux: default OpenSSH and OpenSSL versions per major distribution.
-- `mlkem1024nistp384-sha384`: kept in `kexTable` as a hybrid since Phase 0.
-  Its primary source is being collected; until then no claim rests on it.
 - Whether Go's `crypto/tls` exposes the negotiated group in
   `ConnectionState`, and from which Go version.
 - age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
