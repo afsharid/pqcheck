@@ -7,6 +7,85 @@ Status: early. The SSH, browser, OpenSSL, age, GnuPG, WireGuard, disk and messag
 for SSH, `verify ssh` and `verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
+## Install
+
+No release of pqcheck is published yet, and pqcheck is in neither Homebrew
+nor winget. Until the first release, the download commands below fail;
+build from source instead (see "Build"). The rest of this section
+describes how installing will work once a release exists.
+
+Each release holds six binaries (macOS, Linux and Windows, each for amd64
+and arm64), a `SHA256SUMS` file, its signature `SHA256SUMS.sig`, and the
+two install scripts.
+
+On macOS and Linux:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSfL https://github.com/afsharid/pqcheck/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/afsharid/pqcheck/releases/latest/download/install.ps1 | iex
+```
+
+The scripts print every URL before they fetch it and install nothing unless
+the binary's SHA-256 matches its line in `SHA256SUMS`. They use no
+administrator rights and change no PATH and no shell startup file; when the
+install directory is not on PATH they print the command that adds it.
+Three environment variables change what they do:
+
+| Variable | Default |
+|---|---|
+| `PQCHECK_VERSION` | `latest`; or a tag such as `v0.1.0` |
+| `PQCHECK_INSTALL_DIR` | `~/.local/bin` on macOS and Linux, `%LOCALAPPDATA%\Programs\pqcheck` on Windows |
+| `PQCHECK_BASE_URL` | `https://github.com/afsharid/pqcheck/releases`; http is accepted only for 127.0.0.1 and localhost |
+
+Then run `pqcheck version` and `pqcheck audit`.
+
+### Check the signature yourself
+
+The install scripts check the SHA-256 only. To check that `SHA256SUMS`
+was signed by the pqcheck release key, download the files and the
+`release/allowed_signers` file of the same tag, then let `ssh-keygen`
+(OpenSSH 8.1 or later) check the signature and the checksum. For release
+`v0.1.0` on Linux on amd64:
+
+```sh
+curl --proto '=https' -sSfLO https://github.com/afsharid/pqcheck/releases/download/v0.1.0/SHA256SUMS
+curl --proto '=https' -sSfLO https://github.com/afsharid/pqcheck/releases/download/v0.1.0/SHA256SUMS.sig
+curl --proto '=https' -sSfLO https://github.com/afsharid/pqcheck/releases/download/v0.1.0/pqcheck_linux_amd64
+curl --proto '=https' -sSfL -o allowed_signers https://raw.githubusercontent.com/afsharid/pqcheck/v0.1.0/release/allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS
+grep ' pqcheck_linux_amd64$' SHA256SUMS | shasum -a 256 -c
+```
+
+`ssh-keygen` prints `Good "pqcheck-release" signature` and `shasum` prints
+`pqcheck_linux_amd64: OK`. On Linux, `sha256sum -c` does the same as
+`shasum -a 256 -c`.
+
+On Windows, after downloading the same files with `pqcheck_windows_amd64.exe`
+in place of the Linux binary, run this in PowerShell; PowerShell reserves
+`<` and has no input redirection, so `cmd` does it:
+
+```powershell
+cmd /c "C:\Windows\System32\OpenSSH\ssh-keygen.exe -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS"
+Get-FileHash pqcheck_windows_amd64.exe -Algorithm SHA256
+Select-String ' pqcheck_windows_amd64.exe$' SHA256SUMS
+```
+
+The two hashes must be equal (`Get-FileHash` prints upper case).
+
+A binary downloaded with a web browser can be marked as coming from the
+internet (the quarantine attribute on macOS, the Mark of the Web on
+Windows), and the system may warn about it or refuse to run it: pqcheck
+binaries are not notarized by Apple nor signed with a Windows code-signing
+certificate. On the macOS this was tried on, a file fetched with `curl`, as
+`install.sh` does, carried no quarantine attribute. Whether a copy made by
+`install.ps1` carries the Mark of the Web is not checked yet (see
+[docs/FACTS.md](docs/FACTS.md)).
+
 ## Build
 
 ```bash
@@ -14,7 +93,7 @@ make check
 ./bin/pqcheck audit
 ```
 
-## Commands
+## Usage
 
 | Command | What it does |
 |---|---|
@@ -22,6 +101,7 @@ make check
 | `pqcheck verify ssh [--json] [--ssh <path>] <host>` | Runs one real SSH key exchange with one host and reports what was negotiated. |
 | `pqcheck verify tls [--json] <host[:port]>` | Runs one real TLS handshake with one server (port 443 by default) and reports the negotiated key exchange group. |
 | `pqcheck fix [--apply \| --undo] [--ssh <path>]` | Prints the SSH config change as a unified diff and writes nothing. `--apply` backs up, writes, and audits again; `--undo` restores the latest backup's content and permission bits. See "`fix`". |
+| `pqcheck version` | Prints the version, the Go release it was built with, and the system and architecture, such as `pqcheck v0.1.0 (go1.27.4 linux/amd64)`. Writes no file, opens no connection. |
 
 Exit codes: 0 every item protected, 1 some item unprotected or unknown,
 2 usage error or output that could not be written. `fix` has its own:
@@ -469,11 +549,53 @@ gives `unknown`. This narrows the window; it does not close it. A file
 changed and changed back during the run, or a file ssh read that it does
 not log, is not detected.
 
-## What pqcheck is not
+## Threat model
 
-pqcheck implements no cryptography. It inspects and configures the tools
-already on your machine. A `protected` result covers the item checked and
-nothing else.
+pqcheck looks for one risk: traffic recorded today and decrypted later by a
+quantum computer ("harvest now, decrypt later"). It reports whether the key
+exchange of each tool it knows is hybrid post-quantum, and `verify` shows
+what one real handshake negotiated.
+
+The release itself is protected differently:
+
+- `SHA256SUMS` is signed with a classical Ed25519 SSH signature. A signature
+  is about authenticity, not secrecy: it says who made the file, and nothing
+  secret is sent, so there is nothing to record now and decrypt later. A
+  forged signature would need a quantum computer at the time of the forgery.
+  pqcheck will move to a post-quantum or hybrid signature once `ssh-keygen`
+  and the Go standard library offer one.
+- The install scripts check the binary's SHA-256 against `SHA256SUMS` from
+  the same release. That catches a damaged or cut-short download, not
+  someone who can change the release, since such a person can change both
+  files.
+- The signature check in "Check the signature yourself" catches a release
+  file changed without the signing key. Its `allowed_signers` file is in
+  this repository, on the same GitHub account as the release, so it shares
+  that trust root: whoever controls the account can change both.
+- The release builds are reproducible. Rebuilding a tag and comparing
+  `SHA256SUMS` byte for byte, as [docs/RELEASING.md](docs/RELEASING.md)
+  shows, checks a release without trusting the signing key or GitHub's
+  build machines.
+
+## Limits of the tool
+
+- pqcheck implements no cryptography. It inspects and configures the tools
+  already on your machine, and every handshake in `verify` comes from the Go
+  standard library and `golang.org/x/crypto`.
+- A `protected` result covers the item checked and nothing else. An item
+  pqcheck does not know is not reported at all.
+- `unknown` is a common and valid answer: pqcheck says it whenever it
+  cannot observe the protection. A version number alone never gives
+  `protected`.
+- `audit` sees this machine's settings. Whether a server you connect to
+  offers post-quantum key exchange shows only in `verify`, which contacts
+  one host you name.
+- `fix` changes the user's own SSH configuration only. Browsers, VPNs,
+  disk encryption and messaging apps are reported, not changed.
+- Data already recorded before a fix stays readable to whoever recorded it
+  if classical key exchange is broken later. A fix protects what comes
+  after it.
+- The Windows build is tested in CI, not on a Windows machine at hand.
 
 ## License
 
