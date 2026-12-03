@@ -22,7 +22,10 @@ jobs:
       - run: go vet ./...
       # -v keeps the real-ssh Match exec test's per-client log in the output.
       - run: go test -v -count=1 ./...
-      - run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
+      # Built even when a step above failed, so the evidence steps below
+      # still run; the job stays red.
+      - if: ${{ !cancelled() }}
+        run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
       # Puts this runner's audit evidence in the log. Exit 0 or 1 with valid
       # JSON passes; 2 or more (usage error, crash) fails the job.
       - name: audit --json on this runner
@@ -67,29 +70,33 @@ jobs:
       # not make audit read the wrong user config. Real OpenSSH 10.0p2
       # (golang:1.27) and 9.2p1 (buildpack-deps:bookworm-scm), no network.
       - name: account home repro (Docker)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: scripts/account-home-repro.sh golang:1.27 buildpack-deps:bookworm-scm
       # PLAN Phase 3 "Done when", with the real client and a real (container)
       # home: unprotected -> fix --apply -> protected -> fix --undo -> cmp.
       - name: fix end to end (Docker)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: scripts/fix-e2e.sh golang:1.27 buildpack-deps:bookworm-scm
-      # The same flow in this runner's own, disposable home, only when it
-      # has no ~/.ssh/config yet. The default there is classical because of
+      # The same flow in this runner's own, disposable home, which must have
+      # no ~/.ssh/config: a skipped round trip proves nothing, so an existing
+      # one fails the step. The default there is classical because of
       # /etc/ssh/crypto.conf, so audit starts unprotected.
       - name: fix end to end (macOS runner home)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
         run: |
-          if [ "$GITHUB_ACTIONS" != true ] || [ -e "$HOME/.ssh/config" ]; then
-            echo "skipped: not in GitHub Actions, or ~/.ssh/config exists"; exit 0
+          if [ "${GITHUB_ACTIONS:-}" != true ]; then
+            echo "FAIL: this step writes ~/.ssh and runs only in GitHub Actions; nothing was touched"; exit 1
+          fi
+          if [ -e "$HOME/.ssh/config" ]; then
+            echo "FAIL: $HOME/.ssh/config exists on this runner; the round trip needs a home without one"; exit 1
           fi
           had_dir=no; [ -d "$HOME/.ssh" ] && had_dir=yes
-          verdict() { ./pqcheck-ci audit --json | python3 -c 'import json,sys; print([f["status"] for f in json.load(sys.stdin) if f["id"]=="ssh.kex" and f.get("client")=="/usr/bin/ssh"][0])'; }
-          v=$(verdict); echo "before: $v"; [ "$v" = unprotected ]
+          bash scripts/ssh-verdict.sh before unprotected ./pqcheck-ci /usr/bin/ssh
           ./pqcheck-ci fix --ssh /usr/bin/ssh
           ./pqcheck-ci fix --apply --ssh /usr/bin/ssh
-          v=$(verdict); echo "after apply: $v"; [ "$v" = protected ]
+          cat "$HOME/.ssh/config"
+          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci /usr/bin/ssh
           ./pqcheck-ci fix --undo --ssh /usr/bin/ssh
           test ! -e "$HOME/.ssh/config"
           if [ $had_dir = no ]; then test ! -e "$HOME/.ssh"; fi
@@ -106,7 +113,7 @@ jobs:
       # The bash step above finds Git for Windows' ssh first. This one shows
       # every ssh on PATH and the Windows OpenSSH client itself.
       - name: Windows ssh clients
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           Get-Command ssh -All | Format-Table -AutoSize Source, Version
@@ -134,6 +141,14 @@ jobs:
             & $c -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | ForEach-Object { "$_" } |
               Where-Object { $_ -match '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' } |
               ForEach-Object { Write-Output $_ }
+            # Information only, never fails the step: does this client take
+            # -F none, and what is its built-in default (fix orders the
+            # hybrids by it)?
+            $o = & $c -F none -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | ForEach-Object { "$_" }
+            $rc = $LASTEXITCODE
+            Write-Output "== $c -F none -o CanonicalizeHostname=no -G pqcheck.invalid: exit $rc"
+            $o | Where-Object { $rc -ne 0 -or $_ -match '^(userknownhostsfile|kexalgorithms) ' } |
+              Select-Object -First 10 | ForEach-Object { Write-Output $_ }
           }
           $nss = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'etc\nsswitch.conf'
           if (Test-Path $nss) { Write-Output "== $nss"; Get-Content $nss | Select-String '^db_home' | Write-Output }
@@ -157,7 +172,7 @@ jobs:
       # home outside %TEMP% (Git's MSYS mounts %TEMP% as /tmp, a path
       # pqcheck does not map), with a CRLF config.
       - name: fix end to end (Windows, Git ssh)
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         run: |
           git_ssh='C:/Program Files/Git/usr/bin/ssh.exe'
@@ -171,13 +186,12 @@ jobs:
           echo "== how Git's ssh writes the user config path"
           "$git_ssh" -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | grep -E '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' || true
           "$git_ssh" -F none -o CanonicalizeHostname=no -G pqcheck.invalid | grep '^userknownhostsfile' || true
-          verdict() { ./pqcheck-ci.exe audit --json | python -c 'import json,sys; c=sys.argv[1].lower(); print([f["status"] for f in json.load(sys.stdin) if f["id"]=="ssh.kex" and f.get("client","").replace("\\","/").lower()==c][0])' "$git_ssh"; }
-          v=$(verdict); echo "before: $v"; [ "$v" = unprotected ]
+          bash scripts/ssh-verdict.sh before unprotected ./pqcheck-ci.exe "$git_ssh"
           ./pqcheck-ci.exe fix --ssh "$git_ssh"
           cmp orig-config "$home_u/.ssh/config"
           ./pqcheck-ci.exe fix --apply --ssh "$git_ssh"
           od -c "$home_u/.ssh/config" | head -5
-          v=$(verdict); echo "after apply: $v"; [ "$v" = protected ]
+          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci.exe "$git_ssh"
           ./pqcheck-ci.exe fix --undo --ssh "$git_ssh"
           cmp orig-config "$home_u/.ssh/config"
           echo "Windows Git ssh round trip ok"
