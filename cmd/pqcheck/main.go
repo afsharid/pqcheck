@@ -80,8 +80,10 @@ your own when private-keys-v1.d has a file named after any keygrip of any
 of its keys; every usable encryption key in it then counts, with or
 without its own secret key file. No secret key is read. Any own usable
 RSA, ElGamal, ECDH or X25519 encryption key is
-unprotected; protected needs every one to be ML-KEM hybrid. Possible
-keyboxd use, an unexpected version line and a relative home are unknown.
+unprotected; protected needs every one to be ML-KEM hybrid. A key file
+name that is a link with no target makes its certificate own but never
+allows protected. Possible keyboxd use, an unexpected version line and a
+relative home are unknown.
 
 audit vpn: WireGuard, by running the first wg on PATH as exactly ` + "`wg show`" + `
 with WG_HIDE_KEYS=always, so keys print as (hidden), and ` + "`wg show interfaces`" + `.

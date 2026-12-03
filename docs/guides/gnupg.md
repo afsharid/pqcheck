@@ -25,7 +25,8 @@ and disabled keys and never reads user IDs.
   ECDH or X25519.
 - `protected`: you have at least one usable encryption key, and every one
   is an ML-KEM hybrid.
-- `unknown`: no such key, another algorithm, keys that may be kept by
+- `unknown`: no such key, another algorithm, a key file name that is a
+  link with no target (and no classical key), keys that may be kept by
   keyboxd (`use-keyboxd` in `common.conf`, a `common.conf` pqcheck cannot
   read, or `public-keys.d/pubring.db`), another GnuPG version or build
   (the first line of `gpg --version` must be exactly
@@ -76,6 +77,10 @@ subkey; check what your contacts use first.
 - An encryption subkey counts even when its secret part was deleted or
   is kept on another computer, as long as it is valid in your public key.
   Let it expire or revoke it to stop it counting.
+- A link in `private-keys-v1.d` with no target makes its certificate
+  yours, but pqcheck cannot tell which key it stood for, so the finding
+  is then `unprotected` (a classical key) or `unknown`, never
+  `protected`.
 - A certificate whose secret parts are all elsewhere (an offline primary
   key and no subkey secrets on this computer) looks like someone else's
   and is not judged.

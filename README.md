@@ -127,14 +127,15 @@ Each finding below without an automatic fix links its guide in
   A certificate counts as yours when `private-keys-v1.d` has a file named
   after any keygrip of any of its keys (followed through symlinks); every
   usable encryption key in it is then judged, with or without its own
-  secret key file, since senders can still encrypt to it. No secret key
-  and no user ID is read. Any usable own RSA, ElGamal, ECDH or X25519
-  encryption key is `unprotected`; `protected` needs every one to be an
-  ML-KEM hybrid (GnuPG 2.5 Kyber). Keys that may be kept by keyboxd
-  (`use-keyboxd`, an unreadable `common.conf`, or
-  `public-keys.d/pubring.db`), a `gpg` whose version line is not exactly
-  `gpg (GnuPG) X.Y.Z`, and an empty or relative home directory are
-  `unknown`. [Guide](docs/guides/gnupg.md).
+  secret key file, since senders can still encrypt to it. A name there
+  that is a link with no target also makes the certificate yours, but then
+  the finding is never `protected`. No secret key and no user ID is read.
+  Any usable own RSA, ElGamal, ECDH or X25519 encryption key is
+  `unprotected`; `protected` needs every one to be an ML-KEM hybrid (GnuPG
+  2.5 Kyber). Keys that may be kept by keyboxd (`use-keyboxd`, an
+  unreadable `common.conf`, or `public-keys.d/pubring.db`), a `gpg` whose
+  version line is not exactly `gpg (GnuPG) X.Y.Z`, and an empty or
+  relative home directory are `unknown`. [Guide](docs/guides/gnupg.md).
 - `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
   `WG_HIDE_KEYS=always`, so keys print as `(hidden)`, and as
   `wg show interfaces`. Only interface names

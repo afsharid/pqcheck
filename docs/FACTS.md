@@ -1728,7 +1728,12 @@ from the `grp` records) of any of its keys, whatever their capability or
 validity; a certificate with no such file is someone else's and is not
 counted. Every keygrip of every key is checked: the name is followed
 through symlinks and nothing is opened, and a name that is not a regular
-file, or that cannot be checked, makes the finding `unknown`. Counting a
+file, or that cannot be checked, makes the finding `unknown`. A name that
+is a link with no target (`os.Stat` reports it missing, `os.Lstat` finds
+it) makes its certificate own but is not counted as a file; then any own
+usable classical key still gives `unprotected`, and otherwise the finding
+is `unknown`, never `protected`, since pqcheck cannot tell which key the
+link stood for. This is pqcheck's precaution rule too. Counting a
 key with no secret key file of its own is pqcheck's precaution rule, not
 a claim about GnuPG: an encryption subkey whose secret part is not on
 this machine (deleted, kept elsewhere, a broken link) is still in the
