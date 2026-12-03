@@ -7,7 +7,8 @@
 # file in the container's /etc/ssh/ssh_config.d, which fix must not touch).
 # The written KexAlgorithms line must start with the first hybrid of the
 # client's built-in default: mlkem768x25519-sha256 on OpenSSH 10, an
-# sntrup761x25519-sha512 name on OpenSSH 9.
+# sntrup761x25519-sha512 name on OpenSSH 9. A config the user breaks after
+# --apply is found by --undo and left alone.
 #
 # Usage: scripts/fix-e2e.sh [image...]   (needs docker and go)
 set -eu
@@ -90,6 +91,24 @@ named="Host pqcheck-named.example\n    KexAlgorithms ecdh-sha2-nistp256\n"
 roundtrip "existing config" "${named}Host *\n    KexAlgorithms curve25519-sha256\n"
 roundtrip "CRLF config" "Host *\r\n    KexAlgorithms curve25519-sha256\r\n"
 roundtrip "HOME elsewhere" "KexAlgorithms curve25519-sha256\n" "HOME=/tmp/other"
+
+# After --apply the user adds a line ssh refuses: ssh no longer reads the
+# config, yet --undo finds it, sees it changed since --apply, leaves it
+# alone (exit 1) and names the backup.
+label="broken after apply"
+rm -rf /home/u/.ssh
+as_u "mkdir -m 700 /home/u/.ssh && printf \"KexAlgorithms curve25519-sha256\n\" > /home/u/.ssh/config"
+c=$(code "pqcheck fix --apply"); check "$label: apply exit" 0 "$c"; show_on_fail 0 "$c"
+as_u "printf \"KexAlgorithms no-such-kex-pqcheck\n\" >> /home/u/.ssh/config"
+cp /home/u/.ssh/config /tmp/broken
+set +e; as_u "ssh -G x" >/dev/null 2>&1; c=$?; set -e
+check "$label: ssh refuses the config" 255 "$c"
+c=$(code "pqcheck fix --undo"); check "$label: undo exit" 1 "$c"; show_on_fail 1 "$c"
+grep -q "changed after pqcheck wrote it" /tmp/fixout && r=yes || r=no; check "$label: says changed after pqcheck wrote it" yes "$r"
+grep -q "/home/u/.ssh/pqcheck-backup/config\..*\.bak" /tmp/fixout && r=yes || r=no; check "$label: names the backup" yes "$r"
+cmp -s /tmp/broken /home/u/.ssh/config && r=untouched || r=changed; check "$label: file left alone" untouched "$r"
+sed "s/^/    out: /" /tmp/fixout
+
 mkdir -p /etc/ssh/ssh_config.d
 printf "KexAlgorithms curve25519-sha256\n" > /etc/ssh/ssh_config.d/50-pqcheck-test.conf
 roundtrip "no user config" ""
