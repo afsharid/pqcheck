@@ -3,7 +3,7 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH, browser, OpenSSL, age, disk and messaging audits, `fix`
+Status: early. The SSH, browser, OpenSSL, age, GnuPG, disk and messaging audits, `fix`
 for SSH, `verify ssh` and `verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
@@ -114,6 +114,14 @@ Each finding below without an automatic fix links its guide in
   and every file readable; plugin identities and encrypted identity files
   are `unknown`. `age` itself runs only with `--version`.
   [Guide](docs/guides/age.md).
+- `files.gnupg`: the first `gpg` on PATH lists the public keys of
+  `$GNUPGHOME` or `~/.gnupg` with options observed to write no file and
+  start no agent (GnuPG 2.2, 2.4 and 2.5; on Windows only `--version`).
+  A key counts as yours when `private-keys-v1.d` has a file named after
+  each keygrip; no secret key and no user ID is read. Any usable own RSA,
+  ElGamal, ECDH or X25519 encryption key is `unprotected`; `protected`
+  needs every one to be an ML-KEM hybrid (GnuPG 2.5 Kyber). Keys kept by
+  keyboxd are `unknown`. [Guide](docs/guides/gnupg.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
@@ -128,8 +136,8 @@ Each finding below without an automatic fix links its guide in
   PQ3 starts, is `unprotected`; everything else, Signal included, is
   `unknown`. [Guide](docs/guides/messaging.md).
 
-Each program runs by absolute path (`openssl` and `age`: each one found on
-PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
+Each program runs by absolute path (`openssl`, `age` and `gpg`: each one found
+on PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
 output cap. Browser findings link [docs/guides/browsers.md](docs/guides/browsers.md).
 
 ## `verify tls`

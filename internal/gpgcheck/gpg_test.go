@@ -1,0 +1,292 @@
+package gpgcheck
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/guide"
+	"github.com/afsharid/pqcheck/internal/machine"
+)
+
+// Listings follow the records gpg 2.2.40, 2.4.7 and 2.5.22 printed with
+// listArgs in Docker (docs/FACTS.md, "GnuPG"); fingerprints are left out
+// and keygrips are made up.
+func grip(c byte) string { return strings.Repeat(string(c), 40) }
+
+func pub(validity, algo, caps, curve string) string {
+	return "pub:" + validity + ":255:" + algo + ":0000000000000000:1796331442:::u:::" + caps + ":::::" + curve + ":::0:"
+}
+
+func sub(validity, algo, caps, curve string) string {
+	return "sub:" + validity + ":255:" + algo + ":0000000000000000:1796331442::::::" + caps + ":::::" + curve + "::"
+}
+
+func grp(g ...string) string { return "grp:::::::::" + strings.Join(g, ",") + ":" }
+
+const uid = "uid:-::::1796331442::0000::Alice Example <alice@example.invalid>::::::::::0:"
+
+type fake struct {
+	version string
+	listing string
+	listErr error
+	calls   []string
+}
+
+func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, filepath.ToSlash(name)+" "+args[0])
+	if len(args) == 1 {
+		return []byte(f.version), nil
+	}
+	return []byte(f.listing), f.listErr
+}
+
+// sys makes a system with gpg on PATH, a GnuPG home at /home/u/.gnupg
+// holding pubring.kbx and a private key file per grip in own.
+func sys(t *testing.T, goos string, f *fake, own ...string) machine.System {
+	t.Helper()
+	root := t.TempDir()
+	name, sep := "gpg", ":"
+	if goos == "windows" {
+		name, sep = "gpg.exe", ";"
+	}
+	mk := func(p string) {
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(filepath.Join(root, "usr", "bin", name))
+	home := filepath.Join(root, "home", "u", ".gnupg")
+	mk(filepath.Join(home, "pubring.kbx"))
+	for _, g := range own {
+		mk(filepath.Join(home, "private-keys-v1.d", g+".key"))
+	}
+	return machine.System{
+		GOOS: goos, Root: root, Home: "/home/u",
+		Getenv: func(k string) string {
+			if k == "PATH" {
+				return strings.ReplaceAll("/usr/bin:relative", ":", sep)
+			}
+			return ""
+		},
+		Run: f.run,
+	}
+}
+
+func one(t *testing.T, s machine.System) finding.Finding {
+	t.Helper()
+	fs := Audit(context.Background(), s)
+	if len(fs) != 1 {
+		t.Fatalf("%d findings", len(fs))
+	}
+	f := fs[0]
+	if f.ID != ID || f.Title != Title {
+		t.Fatalf("%+v", f)
+	}
+	if f.Status != finding.Unknown && f.Evidence == "" {
+		t.Fatalf("%s without evidence", f.Status)
+	}
+	if f.Status != finding.Protected && !strings.HasSuffix(f.Fix, guide.URL(guideName)) {
+		t.Fatalf("fix %q", f.Fix)
+	}
+	if all := f.Evidence + f.Detail; strings.Contains(all, "alice") || strings.Contains(all, "Alice") || strings.Contains(all, grip('A')) {
+		t.Fatalf("a user ID or keygrip in the finding: %+v", f)
+	}
+	f.Evidence, f.Detail, f.Client = filepath.ToSlash(f.Evidence), filepath.ToSlash(f.Detail), filepath.ToSlash(f.Client)
+	return f
+}
+
+const v25 = "gpg (GnuPG) 2.5.22\nlibgcrypt 1.12.4\n"
+
+func TestAudit(t *testing.T) {
+	A, B, C, D := grip('A'), grip('B'), grip('C'), grip('D')
+	cases := []struct {
+		name     string
+		listing  []string
+		own      []string
+		want     finding.Status
+		evidence string
+	}{
+		{"Kyber subkey", []string{"tru:ot:1:1:1:3:1:5", pub("-", "22", "scESC", "ed25519"), "fpr:::::::::X:", grp(A), uid, sub("-", "8", "e", "ky768_cv25519"), grp(B, C)},
+			[]string{A, B, C}, finding.Protected, "1 own usable encryption keys: 1 Kyber composite (ML-KEM + ECC) (ky768_cv25519)"},
+		{"RFC 9980 subkey", []string{pub("-", "27", "scESC", ""), grp(A), sub("-", "35", "e", ""), grp(B, C)},
+			[]string{A, B, C}, finding.Protected, "1 ML-KEM-768 + X25519"},
+		{"cv25519 subkey", []string{pub("-", "22", "scESC", "ed25519"), grp(A), uid, sub("-", "18", "e", "cv25519"), grp(B)},
+			[]string{A, B}, finding.Unprotected, "1 ECDH (cv25519)"},
+		{"RSA primary encrypts", []string{pub("-", "1", "scea", ""), grp(A)},
+			[]string{A}, finding.Unprotected, "1 RSA"},
+		{"RSA sign only, no encryption key", []string{pub("-", "1", "scSC", ""), grp(A)},
+			[]string{A}, finding.Unknown, "0 own usable"},
+		{"old ECDH still valid next to Kyber", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)},
+			[]string{A, B, C, D}, finding.Unprotected, "2 own usable encryption keys: 1 ECDH (cv25519), 1 Kyber"},
+		{"revoked ECDH next to Kyber", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("r", "18", "e", "cv25519"), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)},
+			[]string{A, B, C, D}, finding.Protected, "1 own usable encryption keys: 1 Kyber"},
+		{"expired ECDH next to Kyber", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("e", "18", "e", "cv25519"), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)},
+			[]string{A, B, C, D}, finding.Protected, "1 own usable"},
+		{"revoked primary", []string{pub("r", "22", "sc", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B)},
+			[]string{A, B}, finding.Unknown, "0 own usable"},
+		{"disabled primary", []string{pub("-", "22", "scESCD", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B)},
+			[]string{A, B}, finding.Unknown, "0 own usable"},
+		{"someone else's ECDH", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "18", "e", "cv25519"), grp(B)},
+			[]string{A}, finding.Unknown, "0 own usable"},
+		{"Kyber with one of two grips", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "8", "e", "ky768_cv25519"), grp(B, C)},
+			[]string{A, B}, finding.Unknown, "0 own usable"},
+		{"unknown algorithm", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "99", "e", ""), grp(B), sub("-", "8", "e", "ky768_cv25519"), grp(C, D)},
+			[]string{A, B, C, D}, finding.Unknown, "1 algorithm 99"},
+		{"X25519 (RFC 9580)", []string{pub("-", "27", "scESC", ""), grp(A), sub("-", "25", "e", ""), grp(B)},
+			[]string{A, B}, finding.Unprotected, "1 X25519"},
+		{"odd curve text", []string{pub("-", "22", "scESC", "ed25519"), grp(A), sub("-", "18", "e", "a b/../c"), grp(B)},
+			[]string{A, B}, finding.Unprotected, "1 ECDH (?)"},
+		{"no keys", nil, nil, finding.Unknown, "0 own usable"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fake{version: v25, listing: strings.Join(c.listing, "\n") + "\n"}
+			got := one(t, sys(t, "linux", f, c.own...))
+			text := got.Evidence + got.Detail
+			if got.Status != c.want || !strings.Contains(text, c.evidence) {
+				t.Fatalf("%s: %+v", got.Status, got)
+			}
+			if got.Version != "2.5.22" || got.Client != "/usr/bin/gpg" {
+				t.Fatalf("%+v", got)
+			}
+			if strings.Join(f.calls, "|") != "/usr/bin/gpg --version|/usr/bin/gpg --homedir" {
+				t.Fatalf("ran %q", f.calls)
+			}
+		})
+	}
+}
+
+func TestUnparsed(t *testing.T) {
+	A := grip('A')
+	for name, listing := range map[string]string{
+		"no grp":            pub("-", "18", "e", "cv25519") + "\n",
+		"grp before a key":  grp(A) + "\n" + pub("-", "18", "e", "") + "\n",
+		"two grp":           pub("-", "18", "e", "") + "\n" + grp(A) + "\n" + grp(A) + "\n",
+		"short grip":        pub("-", "18", "e", "") + "\n" + grp("ABC") + "\n",
+		"grip with a slash": pub("-", "18", "e", "") + "\n" + grp("../../../../etc/passwd0000000000000000000") + "\n",
+		"short record":      "pub:-:255:18\n" + grp(A) + "\n",
+		"algorithm text":    strings.Replace(pub("-", "18", "e", ""), ":18:", ":x:", 1) + "\n" + grp(A) + "\n",
+	} {
+		f := &fake{version: v25, listing: listing}
+		if got := one(t, sys(t, "linux", f, A)); got.Status != finding.Unknown || !strings.Contains(got.Detail, "not understood") {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+func TestNotListed(t *testing.T) {
+	cases := []struct {
+		name    string
+		version string
+		goos    string
+		setup   func(s machine.System)
+		env     map[string]string
+		want    string
+	}{
+		{"GnuPG 2.3", "gpg (GnuPG) 2.3.8\n", "linux", nil, nil, "GnuPG 2.3.8 was not observed"},
+		{"GnuPG 2.6", "gpg (GnuPG) 2.6.0\n", "linux", nil, nil, "GnuPG 2.6.0 was not observed"},
+		{"version not read", "something else\n", "linux", nil, nil, "the version of /usr/bin/gpg was not read"},
+		{"Windows", "gpg (GnuPG) 2.4.7\n", "windows", nil, nil, `does not list GnuPG keys on Windows`},
+		{"keyboxd", v25, "linux", func(s machine.System) {
+			os.WriteFile(s.Path("/home/u/.gnupg/common.conf"), []byte("# x\n  use-keyboxd\n"), 0o600)
+		}, nil, "kept by keyboxd"},
+		{"no pubring.kbx", v25, "linux", func(s machine.System) { os.Remove(s.Path("/home/u/.gnupg/pubring.kbx")) }, nil, "no regular file /home/u/.gnupg/pubring.kbx"},
+		{"pubring.kbx is a directory", v25, "linux", func(s machine.System) {
+			os.Remove(s.Path("/home/u/.gnupg/pubring.kbx"))
+			os.Mkdir(s.Path("/home/u/.gnupg/pubring.kbx"), 0o700)
+		}, nil, "no regular file"},
+		{"no home", v25, "linux", func(s machine.System) { os.RemoveAll(s.Path("/home/u/.gnupg")) }, nil, "no GnuPG home at /home/u/.gnupg"},
+		{"relative GNUPGHOME", v25, "linux", nil, map[string]string{"GNUPGHOME": "g"}, "GNUPGHOME is not an absolute path"},
+		{"GNUPGHOME elsewhere", v25, "linux", nil, map[string]string{"GNUPGHOME": "/g"}, "no GnuPG home at /g"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fake{version: c.version, listing: pub("-", "18", "e", "") + "\n" + grp(grip('A')) + "\n"}
+			s := sys(t, c.goos, f, grip('A'))
+			if c.setup != nil {
+				c.setup(s)
+			}
+			if c.env != nil {
+				path := s.Getenv("PATH")
+				s.Getenv = func(k string) string {
+					if k == "PATH" {
+						return path
+					}
+					return c.env[k]
+				}
+			}
+			got := one(t, s)
+			if got.Status != finding.Unknown || !strings.Contains(got.Detail, c.want) {
+				t.Fatalf("%+v", got)
+			}
+			if len(f.calls) != 1 {
+				t.Fatalf("ran %q; only --version expected", f.calls)
+			}
+		})
+	}
+}
+
+func TestNoGPG(t *testing.T) {
+	f := &fake{}
+	s := sys(t, "linux", f)
+	os.Remove(s.Path("/usr/bin/gpg"))
+	if got := one(t, s); got.Status != finding.Unknown || !strings.Contains(got.Detail, "no gpg executable on PATH") || len(f.calls) != 0 {
+		t.Fatalf("%+v %q", got, f.calls)
+	}
+}
+
+func TestListFails(t *testing.T) {
+	f := &fake{version: v25, listErr: errors.New("exit status 2")}
+	if got := one(t, sys(t, "linux", f)); got.Status != finding.Unknown || !strings.Contains(got.Detail, "could not list") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRunAllowList(t *testing.T) {
+	f := &fake{version: v25}
+	s := sys(t, "linux", f)
+	home := s.Path("/home/u/.gnupg")
+	allowed := [][]string{
+		append([]string{"/usr/bin/gpg"}, "--version"),
+		append([]string{"/usr/bin/gpg"}, listArgs(home)...),
+		append([]string{`C:\Program Files\GnuPG\bin\gpg.exe`}, "--version"),
+	}
+	for _, c := range allowed {
+		if _, err := run(context.Background(), s, c[0], c[1:]...); err != nil {
+			t.Errorf("%q refused: %v", c, err)
+		}
+	}
+	list := listArgs(home)
+	refused := [][]string{
+		{"/usr/bin/gpg"},
+		{"/usr/bin/gpg", "--version", "--list-keys"},
+		{"/usr/bin/gpg", "--list-secret-keys"},
+		{"/usr/bin/gpg", "--homedir", home, "--list-keys"},
+		{"/usr/bin/gpg", "--homedir", "rel", "--no-options"},
+		append([]string{"/usr/bin/gpg2"}, list...),
+		append([]string{"/usr/bin/gpgconf"}, "--version"),
+		append([]string{"/usr/bin/gpg-agent"}, "--version"),
+		append(append([]string{"/usr/bin/gpg"}, list[:len(list)-1]...), "--list-secret-keys"),
+		append(append([]string{"/usr/bin/gpg"}, list...), "--with-secret"),
+		append([]string{"/usr/bin/gpg"}, listArgs(home + "x")[:4]...),
+	}
+	// The keyring must be pubring.kbx in the same home.
+	odd := append([]string{"/usr/bin/gpg"}, list...)
+	odd[13] = "/tmp/other.kbx"
+	refused = append(refused, odd)
+	n := len(f.calls)
+	for _, c := range refused {
+		if _, err := run(context.Background(), s, c[0], c[1:]...); !errors.Is(err, errRefused) {
+			t.Errorf("%q not refused", c)
+		}
+	}
+	if len(f.calls) != n {
+		t.Fatalf("ran %q", f.calls[n:])
+	}
+}

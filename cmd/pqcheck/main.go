@@ -16,6 +16,7 @@ import (
 	"github.com/afsharid/pqcheck/internal/browsercheck"
 	"github.com/afsharid/pqcheck/internal/diskcheck"
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/gpgcheck"
 	"github.com/afsharid/pqcheck/internal/machine"
 	"github.com/afsharid/pqcheck/internal/msgcheck"
 	"github.com/afsharid/pqcheck/internal/opensslcheck"
@@ -65,7 +66,13 @@ audit files: age identities in the files SOPS and passage read by default
 (SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),
 by line prefix only; no key text is kept. Any X25519 identity is
 unprotected; protected needs every identity to be AGE-SECRET-KEY-PQ-1. age
-itself is run only with --version.
+itself is run only with --version. GnuPG: the first gpg on PATH lists the
+public keys of $GNUPGHOME or ~/.gnupg (gpg --no-autostart --lock-never
+--trust-model always ... --with-colons --with-keygrip --list-keys; GnuPG
+2.2, 2.4 and 2.5 only, and on Windows only --version). A key is your own
+when private-keys-v1.d has a file named after each keygrip; no secret key
+is read. Any own usable RSA, ElGamal, ECDH or X25519 encryption key is
+unprotected; protected needs every one to be ML-KEM hybrid.
 
 audit disk: whether the system volume is encrypted, and nothing about other
 volumes, the cipher or the key: macOS /usr/bin/fdesetup status, Windows
@@ -149,6 +156,7 @@ var (
 		m := machine.Real()
 		fs = append(fs, opensslcheck.Audit(ctx, m)...)
 		fs = append(fs, agecheck.Audit(ctx, m)...)
+		fs = append(fs, gpgcheck.Audit(ctx, m)...)
 		fs = append(fs, diskcheck.Audit(ctx, m)...)
 		return append(fs, msgcheck.Audit(ctx, m)...)
 	}

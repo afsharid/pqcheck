@@ -1566,6 +1566,85 @@ age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
 kind, no plugin identity and no file it could not judge (unreadable,
 encrypted or PEM). Everything else is `unknown`.
 
+### GnuPG (read and observed 2026-12-03)
+
+Sources, gnupg master b0b3d1de6e14b43537bb94ca912721c05899a5c5:
+
+- `common/openpgpdefs.h`, public-key algorithm IDs: `RSA = 1`,
+  `RSA_E = 2` ("RSA encrypt only (legacy)"), `KYBER = 8` ("Kyber
+  (FIPS-203)"), `ELGAMAL_E = 16`, `ECDH = 18` ("RFC-6637"),
+  `ELGAMAL = 20`, `X25519 = 25` ("X25519 (RFC9580)"), and
+  `MLK768_25519 = 35`, `MLK1024_448 = 36`, `MLK768_NP384 = 37`,
+  `MLK1024_NP521 = 38`, `MLK768_BP384 = 39`, `MLK1024_BP512 = 40`
+  ("ML-KEM-768+X25519 (RFC9980)" and so on).
+- `doc/DETAILS`, `--with-colons`: field 2 validity "r :: The key has been
+  revoked", "e :: The key has expired", "d :: The key has been disabled
+  (deprecated - use the 'D' in field 12 instead)", "i :: The key is
+  invalid", "n :: The key is not valid"; field 10 "A "grp" records puts
+  the keygrip here; for combined algorithms the keygrips are delimited by
+  comma."; field 12 "e :: Encrypt" and "the primary key has uppercase
+  versions of the letters to denote the _usable_ capabilities of the
+  entire key, and a potential letter 'D' to indicate a disabled key";
+  field 17 "For composite algorithms the first and the second algorithm
+  name, delimited by an underscore, are put here." Kyber keys are stored
+  as `(composite-key(<ecckey>)(<kyberkey>))`.
+- `NEWS`: 2.5.0 (2024-07-05) "gpg: Support composite Kyber+ECC public
+  key algorithms." and "Allow algo string "pqc" for --quick-gen-key.";
+  2.4.1 (2023-04-28) "If the ~/.gnupg directory does not exist, the
+  keyboxd is now automagically enabled."; 2.5.23 (2026-09-22) "New option
+  --allow-9980 to enable the processing of RFC-9980 specified data
+  structures."
+
+Observed in Docker (`--network none`, linux/arm64) with GnuPG 2.2.40
+(`debian:bookworm`), 2.4.7 (`debian:trixie`) and 2.5.22 (`alpine:edge`,
+libgcrypt 1.12.4). A test home was made first (an RSA key, an
+ed25519/cv25519 key, on 2.5 a `pqc` key, and one public key imported
+without its secret), the agent was stopped, and then each command ran as
+`env -i LC_ALL=C <command> </dev/null` between two listings of every path
+on the root file system (path, mtime, size, mode) and two process
+listings:
+
+| Command | 2.2.40 | 2.4.7 | 2.5.22 |
+| --- | --- | --- | --- |
+| `gpg --version` | no change, no process | no change, no process | no change, no process |
+| `gpg --homedir H --no-options --batch --no-tty --no-autostart --lock-never --no-auto-check-trustdb --trust-model always --no-default-keyring --keyring H/pubring.kbx --with-colons --with-keygrip --list-keys` | no change, no process; `diff -r` of H against a copy: none | same | same |
+| `gpg --homedir H --with-colons --list-keys` | `checking the trustdb`; `H/trustdb.gpg` and `H` rewritten | same | same |
+
+Records seen with the first listing (fields 2, 4, 12, 17): RSA
+`pub:-:3072:1:…:scSC`; ed25519 `pub:-:…:22:…:scESC…:ed25519` with
+`sub:-:…:18:…:e…:cv25519`; 2.5 `pqc`: `pub:-:384:19:…:brainpoolP384r1`
+with `sub:-:768:8:…:e…:ky768_bp256` and a `grp` record holding two
+comma-separated keygrips; 2.5 `--quick-add-key <fpr> ky768_cv25519 encr`:
+`sub:-:768:8:…:e…:ky768_cv25519`. With `--trust-model always` field 2 of
+a usable key is `-`; a revoked key is `pub:r` with `sub:r`, a subkey
+revoked through `--edit-key` `revkey` is `sub:r`, an expired subkey is
+`sub:e`, and a key disabled through `--edit-key` `disable` keeps `pub:-`
+and shows `scESCD` in field 12. Every own key's keygrip had a file
+`private-keys-v1.d/<keygrip>.key`; the imported public key's did not.
+A home made by plain `gpg --list-keys` with `HOME` set held
+`pubring.kbx` and `trustdb.gpg` on 2.2.40 and 2.4.7 (Debian), and
+`common.conf` (`use-keyboxd`) and `public-keys.d/pubring.db` on 2.5.22
+(Alpine). The guide's steps on 2.5.22: `--quick-add-key <fpr>
+ky768_cv25519 encr 2y` exits 0, and `--list-secret-keys --keyid-format
+long` then prints `ssb   cv25519/… [E]` and `ssb   ky768_cv25519/… [E]
+[expires: …]`.
+
+`files.gnupg` (`internal/gpgcheck`) runs `gpg --version` for up to four
+`gpg` on PATH, and only for the first one, only for the families 2.2,
+2.4 and 2.5, only off Windows, only when the home (`GNUPGHOME` if
+absolute, else `~/.gnupg`) exists, has no `use-keyboxd` in
+`common.conf` and has a regular `pubring.kbx`, the first listing above.
+From it, a `pub` or `sub` with `e` in field 12 counts when field 2 is not
+`r`, `e`, `d`, `i` or `n`, its primary has no `D`, and a file exists for
+every keygrip of its `grp` record (40 hex digits; nothing is opened).
+Any counted key with ID 1, 2, 16, 18, 20 or 25 is `unprotected`;
+`protected` needs at least one, all with ID 8 or 35-40. User IDs are not
+read. The same binary in the containers above, as `pqcheck audit --json`
+with `GNUPGHOME` set: an ed25519/cv25519 home was `unprotected` on all
+three (`1 ECDH (cv25519)`), an ed25519 + `ky768_cv25519` home on 2.5.22
+`protected`, and the keyboxd home on 2.5.22 `unknown`; no path and no
+process changed.
+
 ### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
 
 The linux/arm64 build of commit 44b01fa, run as `env -i LC_ALL=C
@@ -1705,7 +1784,12 @@ Check each before relying on it.
   `age-plugin-pq`, so a plugin line may be post-quantum or not, and
   pqcheck reports it `unknown`. rage's file handling and identities kept
   in `SOPS_AGE_KEY`, `SOPS_AGE_KEY_CMD` or other places were not read.
-- GnuPG 2.5: Kyber key support.
+- GnuPG: the RFC 9980 algorithms (IDs 35-40) were not observed in a
+  listing (2.5.22 predates `--allow-9980`); GnuPG 2.3, 2.6 and later,
+  Gpg4win and GPG Suite (macOS) were not observed and get `unknown`. Whether
+  upstream 2.4.1 and later builds (not Debian's) turn on keyboxd for a new
+  `~/.gnupg` was read in NEWS, not observed. Keys on a smartcard count as
+  own when their stub file exists, which was not observed.
 - Browser version locations not yet seen on a real machine: the
   `BLBeacon` `version` values of Chrome and Edge (Edge's value names are
   inherited from Chromium, no Microsoft source), Chrome and Edge under
