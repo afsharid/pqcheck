@@ -809,6 +809,24 @@ Homebrew ssh is not installed on this Mac; not run.
   (`getProfilesDirectory`). Go does not expand `REG_EXPAND_SZ`; pqcheck
   refuses a value containing `%`.
 
+### Go `os.Lstat` and Windows junctions (checked 2026-12-03, go1.27.4 source)
+
+- `$(go env GOROOT)/src/os/types_windows.go`, `fileStat.mode`: for a name
+  surrogate reparse point (`IO_REPARSE_TAG_SYMLINK` or
+  `IO_REPARSE_TAG_MOUNT_POINT`, a junction) it sets no `ModeDir`; for a
+  mount point it adds `ModeIrregular` (the `default` case), for a symlink
+  `ModeSymlink`. `fileStat.Mode` returns the pre-1.23 bits only with
+  `GODEBUG=winsymlink=0`; `internal/godebugs/table.go` lists `winsymlink`
+  as changed in Go 1.23, so with `go 1.26.0` in `go.mod` the new bits are
+  the default. `$(go env GOROOT)/doc/godebug.md` line 378: "As of Go 1.23
+  (`winsymlink=1`), mount points no longer have `os.ModeSymlink` set, and
+  reparse points that are not symlinks, Unix sockets, or dedup files now
+  always have `os.ModeIrregular` set"; at `winsymlink=0` "mount points are
+  treated as symlinks". Either way `Mode().Type()` of a junction is not
+  `ModeDir`, which `plainDir` (`internal/sshcheck/fixwrite.go`) refuses.
+  Not yet run on Windows here: `TestFixFakeJunctionTarget` makes a real
+  junction with `mklink /J` in CI.
+
 ### CI runner, Windows (run 47147812867, 2026-12-03, commit 3c0effd)
 
 Observed on that runner image only. From `gh run view 47147812867 --log`,
@@ -864,19 +882,91 @@ https://github.com/afsharid/pqcheck/actions/runs/47147812867.
   config 600; `/etc/ssh` digests unchanged.
 - OpenSSH_9.2p1 there lists `sntrup761x25519-sha512@openssh.com` and no
   `mlkem768x25519-sha256`, so the line it gets names sntrup only.
+- Since `a412e07` the script also checks the first name of the written
+  line: `mlkem768x25519-sha256` on OpenSSH_10.0p2 and
+  `sntrup761x25519-sha512` on OpenSSH_9.2p1 in all four cases (exit 0, see
+  "Hybrid order of fix"). The same script against the code before
+  `a412e07` (`38ed322`) exits 1 on `golang:1.27`: it wrote
+  `KexAlgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256`.
+
+### Hybrid order of fix (checked 2026-12-03)
+
+- `ssh -Q kex` lists names in the client's table order, not in a
+  preference order. Docker, `--network none`, 2026-12-03:
+  - `golang:1.27`, `OpenSSH_10.0p2 Debian-7+deb13u4`: `-Q kex` ends
+    `… curve25519-sha256 curve25519-sha256@libssh.org sntrup761x25519-sha512
+    sntrup761x25519-sha512@openssh.com mlkem768x25519-sha256`;
+    `ssh -F none -o CanonicalizeHostname=no -G pqcheck.invalid` (exit 0)
+    prints `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`.
+  - `buildpack-deps:bookworm-scm`, `OpenSSH_9.2p1 Debian-2+deb12u10`:
+    `-Q kex` lists `sntrup761x25519-sha512` and
+    `sntrup761x25519-sha512@openssh.com` and no ML-KEM name; the same
+    `-F none -G` (exit 0) prints `kexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`.
+  - On this Mac (OpenSSH_10.5p1, "SSH key exchange names" above) `-Q kex`
+    lists `mlkem768nistp256-sha256` before `mlkem768x25519-sha256`, while
+    `myproposal.h` at `V_10_5_P1` puts `mlkem768x25519-sha256` first and
+    does not contain `mlkem768nistp256-sha256` ("OpenSSH history").
+- Run 47155147454 (commit `0ea842d`, which ordered by `-Q kex` when the
+  config's own order named no hybrid) shows the effect: on the macOS
+  runner and with Git's ssh on Windows, `fix` wrote
+  `KexAlgorithms mlkem768nistp256-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,…`
+  (test `TestFixRealSSHRoundTrip`, both job logs).
+- So `fix` orders the hybrids by the built-in default of the first
+  unprotected client (`-F none -G`, no config file read, no connection),
+  then by the order of the Hybrid entries in `kexTable`:
+  `mlkem768x25519-sha256`, `sntrup761x25519-sha512`,
+  `sntrup761x25519-sha512@openssh.com` as in `myproposal.h` from
+  `V_10_0_P1` to `V_10_6_P2` ("OpenSSH history"), then
+  `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384`, which no
+  OpenSSH default lists. The order of these last two is pqcheck's choice
+  (OpenSSH implements the first since 10.5 and not the second), not a
+  source.
+
+### CI run 47155147454 (2026-12-03, commit 0ea842d)
+
+https://github.com/afsharid/pqcheck/actions/runs/47155147454; logs from
+`gh api repos/afsharid/pqcheck/actions/jobs/<job>/logs`.
+
+- Windows (job 144427009589), `TestClientHomeRealSSH`, with `HOME` set to
+  a `t.TempDir()` under `C:\Users\RUNNER~1\AppData\Local\Temp`:
+  `C:\Program Files\Git\usr\bin\ssh.exe: clientHome "C:\\Program Files\\Git\\tmp\\TestClientHomeRealSSH3946918938\\001", <nil>; account "C:\\Users\\runneradmin"`.
+  At `0ea842d` `localPath` joins Git's root only to a `/…` path that is
+  not `/<drive>/…`, so Git's ssh printed
+  `/tmp/TestClientHomeRealSSH3946918938/001/.ssh/known_hosts`: Git for
+  Windows shows `%TEMP%` as `/tmp`, and its `userknownhostsfile` follows
+  the `HOME` it was given. `C:\Program Files\Git\tmp\…` is a different
+  directory; `9a13958` maps no `/tmp` path and uses a reported home only
+  when it is a directory.
+- Windows, `TestFixFakeForeignHome` failed (`fix_test.go:507: exit 0`): on
+  Windows the home the client reports wins over the account database by
+  design (`homeFor`); the test now expects that there.
+- macOS (job 144427010371): `/usr/bin/ssh` is `OpenSSH_10.5p1, LibreSSL
+  3.3.6` (audit `version`); `audit --json` gives `ssh.kex` `unprotected`,
+  evidence `first preference: ecdh-sha2-nistp256; effective order:
+  ecdh-sha2-nistp256,mlkem768x25519-sha256,sntrup761x25519-sha512,…`.
+  The step "fix end to end (macOS runner home)" ended with exit 1 and no
+  output: `audit` exits 1 when something is unprotected, and
+  `v=$(audit | python3 …)` under `bash -e -o pipefail` stopped the step
+  first. `scripts/ssh-verdict.sh` (commit `38ed322`) reads the exit code
+  apart; run in Docker (`golang:1.27` plus python3, `--network none`,
+  classical default from `/etc/ssh/ssh_config.d`) the step's script went
+  `before: unprotected` → apply → `after apply: protected` → undo, exit 0.
 
 ## Unverified
 
 Check each before relying on it.
 
-- Win32-OpenSSH: whether it accepts `-F none` (the CI runner has not run it
-  yet); without it, pqcheck falls back to the account database for a home
-  with no config. Whether Git for Windows' ssh prints the `HOME` it uses in
-  `userknownhostsfile` (expected from `db_home: env`, seen only once the new
-  CI step runs).
-- Git for Windows' MSYS mount of `%TEMP%` as `/tmp`: pqcheck maps only
-  `/<drive>/…` and paths under Git's root, so a config under `%TEMP%` logged
-  as `/tmp/…` cannot be mapped and gives `unknown`. Not observed.
+- Win32-OpenSSH: whether it accepts `-F none`, and the `kexalgorithms`
+  line of its built-in default (fix orders by it). Indirect only: in run
+  47155147454 `TestClientHomeRealSSH` logged `clientHome
+  "C:\\Users\\runneradmin", <nil>` for `C:\Windows\System32\OpenSSH\ssh.exe`,
+  which at `0ea842d` needs `-F none -v -G` to exit 0. The step "Windows
+  ssh clients" prints the exit code and both lines from the next run on.
+  Without `-F none`, pqcheck takes the home from the account database and
+  the hybrid order from its table.
+- Git for Windows' ssh with a temporary `HOME` end to end (the step "fix
+  end to end (Windows, Git ssh)"): not yet run to the end; run 47155147454
+  stopped at `go test` before it.
 - The first OpenSSH release that accepts a `^` prefix in `KexAlgorithms`
   was not looked up. `fix` writes `^…` only when the line had no prefix
   (new line) or already had `^`, and a client that refuses it fails the
@@ -889,9 +979,10 @@ Check each before relying on it.
   "CI runner, Windows (run 47147812867…)").
 - Git for Windows' ssh: whether its user config follows `$HOME`. Its
   `nsswitch.conf` on the runner says `db_home: env windows cygwin desc`
-  (run 47147812867), and `env` takes `$HOME` first (uinfo.cc), but no run
-  has yet shown ssh reading a config under a `$HOME` it was given; pqcheck
-  treats a user file ssh does not report reading as `unknown`.
+  (run 47147812867), `env` takes `$HOME` first (uinfo.cc), and its
+  `userknownhostsfile` followed `HOME` in run 47155147454 (above), but no
+  run has yet shown ssh reading a config under a `$HOME` it was given;
+  pqcheck treats a user file ssh does not report reading as `unknown`.
 
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
