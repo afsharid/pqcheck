@@ -35,7 +35,9 @@ jobs:
           # The raw output the disk checks parse, for docs/FACTS.md.
           case "$RUNNER_OS" in
             macOS) /usr/bin/fdesetup status; echo "fdesetup exit: $?" ;;
-            Windows) manage-bde.exe -status "${SYSTEMDRIVE:-C:}"; echo "manage-bde exit: $?" ;;
+            Windows) manage-bde.exe -status "${SYSTEMDRIVE:-C:}"; echo "manage-bde exit: $?"
+              echo "SystemRoot env: $SYSTEMROOT"
+              MSYS2_ARG_CONV_EXCL='*' reg.exe query 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' /v SystemRoot ;;
             Linux) awk '$5 == "/"' /proc/self/mountinfo ;;
           esac || true
           # Write observation: a listing of the runner home before and after
