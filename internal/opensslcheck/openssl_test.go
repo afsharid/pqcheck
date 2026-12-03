@@ -120,7 +120,7 @@ func TestVerdicts(t *testing.T) {
 			}
 		}},
 		{"3.0 lists no ML-KEM", map[string]reply{
-			"version": {out: "OpenSSL 3.0.22 25 Aug 2026 (Library: OpenSSL 3.0.22 25 Aug 2026)\n"},
+			"version":              {out: "OpenSSL 3.0.22 25 Aug 2026 (Library: OpenSSL 3.0.22 25 Aug 2026)\n"},
 			"list -kem-algorithms": {out: fixture(t, "kem-3.0.22.txt")}, "list -signature-algorithms": {out: fixture(t, "sig-3.0.22.txt")},
 		}, finding.Unprotected, func(t *testing.T, f finding.Finding) {
 			if !strings.Contains(f.Evidence, "RSA, rsaEncryption") || !strings.Contains(f.Detail, "ML-DSA signatures: not listed") {
