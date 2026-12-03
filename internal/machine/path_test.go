@@ -3,6 +3,7 @@ package machine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +62,25 @@ func TestExecutablesSkipsNetworkPath(t *testing.T) {
 	got := Executables(s, "tool", 4)
 	if len(got) != 1 || filepath.ToSlash(got[0]) != "/bin/tool.exe" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHomeDir(t *testing.T) {
+	for _, c := range []struct {
+		goos, home, why string
+	}{
+		{"linux", "/home/u", ""}, {"darwin", "/Users/u", ""}, {"windows", `C:\Users\u`, ""},
+		{"linux", "", "not known"}, {"darwin", "", "not known"}, {"windows", "", "not known"},
+		{"linux", "home/u", "not an absolute path"}, {"darwin", "~", "not an absolute path"},
+		{"windows", `Users\u`, "not an absolute path"}, {"windows", "/Users/u", "not an absolute path"},
+		{"windows", `\\server\share\u`, "network path"},
+	} {
+		h, err := HomeDir(System{GOOS: c.goos, Home: c.home})
+		switch {
+		case c.why == "" && (err != nil || h != c.home):
+			t.Errorf("%s %q: %q %v", c.goos, c.home, h, err)
+		case c.why != "" && (err == nil || h != "" || !strings.Contains(err.Error(), c.why)):
+			t.Errorf("%s %q: %q %v, want %q", c.goos, c.home, h, err, c.why)
+		}
 	}
 }

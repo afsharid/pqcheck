@@ -1,6 +1,8 @@
 package machine
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,6 +45,22 @@ func Executables(s System, name string, max int) []string {
 		}
 	}
 	return out
+}
+
+// HomeDir returns s.Home for files audit reads under the home directory.
+// An empty or relative home is refused, since a file under it would be
+// read from the working directory, and so is a network path on Windows
+// (IsNetwork), which audit does not open.
+func HomeDir(s System) (string, error) {
+	switch {
+	case s.Home == "":
+		return "", errors.New("the home directory is not known")
+	case IsNetwork(s, s.Home):
+		return "", fmt.Errorf("the home directory %s is a network path, which audit does not open", s.Home)
+	case !IsAbs(s, s.Home):
+		return "", fmt.Errorf("the home directory %q is not an absolute path", s.Home)
+	}
+	return s.Home, nil
 }
 
 // IsAbs reports whether a path from PATH or the environment is one audit
