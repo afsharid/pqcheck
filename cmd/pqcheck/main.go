@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
 )
 
@@ -23,59 +26,98 @@ Usage:
 Exit codes: 0 every item protected, 1 some item unprotected or unknown, 2 usage error.
 `
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+// Checks the commands run. Tests replace them.
+var (
+	auditChecks = func(ctx context.Context) []finding.Finding {
+		return []finding.Finding{sshcheck.Audit(ctx)}
 	}
-	switch os.Args[1] {
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run executes one command and returns its exit code.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return report.ExitUsage
+	}
+	switch args[0] {
 	case "audit":
-		os.Exit(audit(len(os.Args) > 2 && os.Args[2] == "--json"))
+		return audit(args[1:], stdout, stderr)
 	case "fix", "verify":
-		fmt.Fprintf(os.Stderr, "pqcheck %s: not implemented yet (see docs/PLAN.md)\n", os.Args[1])
-		os.Exit(2)
-	case "help", "-h", "--help":
-		fmt.Print(usage)
+		fmt.Fprintf(stderr, "pqcheck %s: not implemented yet (see docs/PLAN.md)\n", args[0])
+		return report.ExitUsage
+	case "help", "-h", "-help", "--help":
+		fmt.Fprint(stdout, usage)
+		return 0
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		fmt.Fprintf(stderr, "pqcheck: unknown command %q\n\n%s", args[0], usage)
+		return report.ExitUsage
 	}
 }
 
-func audit(asJSON bool) int {
+func audit(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("audit", stderr)
+	asJSON := fs.Bool("json", false, "print findings as JSON")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(pos) != 0 {
+		fmt.Fprintf(stderr, "pqcheck audit: unexpected argument %q\n", pos[0])
+		return report.ExitUsage
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return emit(auditChecks(ctx), *asJSON, stdout, stderr)
+}
 
-	findings := []finding.Finding{
-		sshcheck.Audit(ctx),
-	}
-
-	code := 0
-	for _, f := range findings {
-		if f.Status != finding.Protected {
-			code = 1
-		}
-	}
+// emit renders findings and returns the exit code for them.
+func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int {
+	format := report.Text
 	if asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(findings); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 2
-		}
-		return code
+		format = report.JSON
 	}
-	for _, f := range findings {
-		fmt.Printf("[%s] %s\n", f.Status, f.Title)
-		if f.Evidence != "" {
-			fmt.Printf("  evidence: %s\n", f.Evidence)
-		}
-		if f.Detail != "" {
-			fmt.Printf("  detail:   %s\n", f.Detail)
-		}
-		if f.Fix != "" {
-			fmt.Printf("  fix:      %s\n", f.Fix)
-		}
+	if err := report.Render(stdout, findings, format); err != nil {
+		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		return report.ExitUsage
 	}
-	return code
+	return report.ExitCode(findings)
+}
+
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("pqcheck "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	return fs
+}
+
+// parse accepts flags before, between and after positional arguments and
+// returns the positional ones. A "--" ends flag parsing.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+// parseExit maps a parse error to an exit code: 0 for -h, 2 otherwise.
+func parseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return report.ExitUsage
 }
