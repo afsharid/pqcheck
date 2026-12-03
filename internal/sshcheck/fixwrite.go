@@ -37,6 +37,12 @@ type manifest struct {
 
 var errUnsafe = errors.New("pqcheck does not write this file")
 
+// plainDir reports whether an Lstat mode is a directory and nothing else.
+// A symlink is not. Nor is a Windows junction: since Go 1.23 (go.mod sets
+// 1.26, so winsymlink=1) Lstat gives a mount point ModeIrregular and no
+// ModeDir; with winsymlink=0 it gives ModeSymlink (os/types_windows.go).
+func plainDir(m fs.FileMode) bool { return m.Type() == fs.ModeDir }
+
 func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
 // within reports whether p is dir or below it. Both are resolved paths.
@@ -81,7 +87,7 @@ func (fx Fixer) checkTarget(ctx context.Context, p FixPlan) error {
 	}
 	resolved := filepath.Join(rhome, ".ssh")
 	if fi, err := os.Lstat(sshDir); err == nil {
-		if fi.Mode().Type() != fs.ModeDir {
+		if !plainDir(fi.Mode()) {
 			return fmt.Errorf("%w: %s is a symlink, junction or not a directory", errUnsafe, sshDir)
 		}
 		if !ownedByMe(fi) {
@@ -171,7 +177,7 @@ func mkdirOwn(dir string) (bool, error) {
 	err := os.Mkdir(dir, 0o700)
 	if errors.Is(err, os.ErrExist) {
 		fi, err := os.Lstat(dir)
-		if err != nil || fi.Mode().Type() != fs.ModeDir {
+		if err != nil || !plainDir(fi.Mode()) {
 			return false, fmt.Errorf("%w: %s is not a plain directory", errUnsafe, dir)
 		}
 		return false, nil
@@ -427,7 +433,7 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			continue
 		}
 		for _, dir := range []string{filepath.Dir(t.path), filepath.Join(filepath.Dir(t.path), backupDir)} {
-			if fi, err := os.Lstat(dir); err != nil || fi.Mode().Type() != fs.ModeDir {
+			if fi, err := os.Lstat(dir); err != nil || !plainDir(fi.Mode()) {
 				fmt.Fprintf(fx.Out, "  not restored: %s is not a plain directory\n", dir)
 				worse(FixExitNotDone)
 				goto next

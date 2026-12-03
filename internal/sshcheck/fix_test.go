@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -24,11 +26,17 @@ import (
 // any KexAlgorithms line names an algorithm it does not list.
 type fakeClient struct {
 	home  string
+	cfg   string   // the user config it reads; "" means <home>/.ssh/config
 	list  []string // ssh -Q kex
 	deflt []string // order without any config
 }
 
-func (fc *fakeClient) userConfig() string { return filepath.Join(fc.home, ".ssh", "config") }
+func (fc *fakeClient) userConfig() string {
+	if fc.cfg != "" {
+		return fc.cfg
+	}
+	return filepath.Join(fc.home, ".ssh", "config")
+}
 
 func (fc *fakeClient) resolve(files []string, host string) ([]string, error) {
 	var got []string
@@ -440,15 +448,10 @@ func TestFixFakeUndoChain(t *testing.T) {
 
 // FAKE ssh. A symlinked config (a dotfiles setup) is never written.
 func TestFixFakeSymlinkTarget(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need a privilege on Windows")
-	}
 	home, fx, out := oneFake(t)
 	real := writeFile(t, filepath.Join(t.TempDir(), "dotfiles", "ssh_config"), "KexAlgorithms curve25519-sha256\n")
 	os.MkdirAll(filepath.Join(home, ".ssh"), 0o700)
-	if err := os.Symlink(real, filepath.Join(home, ".ssh", "config")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, real, filepath.Join(home, ".ssh", "config"))
 	before, beforeReal := tree(t, home), tree(t, filepath.Dir(real))
 	if code := fx.Apply(context.Background()); code != FixExitNotDone {
 		t.Fatalf("exit %d\n%s", code, out)
@@ -460,11 +463,58 @@ func TestFixFakeSymlinkTarget(t *testing.T) {
 	home2, fx2, out2 := oneFake(t)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "config"), "KexAlgorithms curve25519-sha256\n")
-	if err := os.Symlink(dir, filepath.Join(home2, ".ssh")); err != nil {
+	symlinkOrSkip(t, dir, filepath.Join(home2, ".ssh"))
+	before2 := tree(t, dir)
+	if code := fx2.Apply(context.Background()); code != FixExitNotDone || !strings.Contains(out2.String(), "symlink") || tree(t, dir) != before2 {
+		t.Fatalf(".ssh symlink: exit %d\n%s", code, out2)
+	}
+}
+
+// symlinkOrSkip makes a symlink. Windows needs a privilege or developer
+// mode for it; without one the test is skipped there, never elsewhere.
+func symlinkOrSkip(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("no symlink on this Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
-	if code := fx2.Apply(context.Background()); code != FixExitNotDone || !strings.Contains(out2.String(), "symlink") {
-		t.Fatalf(".ssh symlink: exit %d\n%s", code, out2)
+}
+
+// Every system. The modes os.Lstat gives a Windows junction are not a
+// plain directory: ModeIrregular without ModeDir (Go 1.23 and later, the
+// default for go.mod's go 1.26) and ModeSymlink (GODEBUG winsymlink=0).
+// TestFixFakeJunctionTarget makes a real junction where Windows runs.
+func TestPlainDir(t *testing.T) {
+	for m, want := range map[fs.FileMode]bool{
+		fs.ModeDir | 0o700:            true,
+		fs.ModeIrregular | 0o666:      false, // junction, Go >= 1.23
+		fs.ModeSymlink | 0o666:        false, // junction with winsymlink=0, or a symlink
+		fs.ModeDir | fs.ModeIrregular: false,
+		0o600:                         false,
+	} {
+		if got := plainDir(m); got != want {
+			t.Errorf("plainDir(%v) = %v, want %v", m, got, want)
+		}
+	}
+}
+
+// FAKE ssh, Windows only. A .ssh that is a junction (a directory mount
+// point, which needs no privilege) is not written through.
+func TestFixFakeJunctionTarget(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions are a Windows feature")
+	}
+	home, fx, out := oneFake(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "config"), "KexAlgorithms curve25519-sha256\n")
+	if b, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(home, ".ssh"), dir).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, b)
+	}
+	before := tree(t, dir)
+	if code := fx.Apply(context.Background()); code != FixExitNotDone || !strings.Contains(out.String(), "junction") || tree(t, dir) != before {
+		t.Fatalf("junction: exit %d\n%s", code, out)
 	}
 }
 
@@ -498,13 +548,55 @@ func TestFixFakeNothingToDo(t *testing.T) {
 	}
 }
 
-// FAKE ssh. The target is outside the home the client and the account use.
+// FAKE ssh. The account database names one home, the client reports
+// another, and no config exists yet.
+//
+// POSIX: OpenSSH takes both from getpwuid, so a difference means pqcheck
+// misreads something; homeFor refuses and nothing is written anywhere.
+// Windows: the difference is expected (Git's ssh follows $HOME, db_home:
+// env), so the home the client reports wins: the file is created under it,
+// where the client then reports reading it, and nothing under the account
+// database's home.
 func TestFixFakeForeignHome(t *testing.T) {
-	_, fx, out := oneFake(t)
+	home, fx, out := oneFake(t)
 	other := t.TempDir()
 	lookupAccountHome = func() (string, error) { return other, nil }
-	if code := fx.Apply(context.Background()); code == FixExitOK {
+	beforeHome, beforeOther := tree(t, home), tree(t, other)
+	code := fx.Apply(context.Background())
+	if tree(t, other) != beforeOther {
+		t.Fatalf("something was written under the account database's home\n%s", out)
+	}
+	if scanGOOS == "windows" {
+		if code != FixExitOK || !exists(filepath.Join(home, ".ssh", "config")) {
+			t.Fatalf("Windows: exit %d, want the file under the client's home\n%s", code, out)
+		}
+		return
+	}
+	if code != FixExitNotDone || tree(t, home) != beforeHome || !strings.Contains(out.String(), "account database gives") {
+		t.Fatalf("POSIX: exit %d, want a refusal and nothing written\n%s", code, out)
+	}
+}
+
+// FAKE ssh, every system. The client reports reading <third>/.ssh/config,
+// which is under neither the account's home nor the home the client
+// reports: --apply refuses, exits 1 and creates nothing.
+func TestFixFakeObservedConfigOutsideHomes(t *testing.T) {
+	third := t.TempDir()
+	cfg := writeFile(t, filepath.Join(third, ".ssh", "config"), "KexAlgorithms curve25519-sha256\n")
+	fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
+	home := fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
+	fc.cfg = cfg
+	out := &strings.Builder{}
+	fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Out: out}
+	beforeHome, beforeThird := tree(t, home), tree(t, third)
+	if code := fx.Apply(context.Background()); code != FixExitNotDone {
 		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if tree(t, home) != beforeHome || tree(t, third) != beforeThird {
+		t.Fatalf("something was written\n%s", out)
+	}
+	if !strings.Contains(out.String(), "not the home directory of this account or of the ssh clients") {
+		t.Fatalf("reason:\n%s", out)
 	}
 }
 

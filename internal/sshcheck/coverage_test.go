@@ -207,15 +207,10 @@ func TestAuditNoConfigVersusUnreadableLog(t *testing.T) {
 // (d) A symlinked path counts as the file it points to (macOS
 // /etc/ssh/crypto.conf -> crypto/apple.conf).
 func TestCoverSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need a privilege on Windows")
-	}
 	dir := t.TempDir()
 	real := writeFile(t, filepath.Join(dir, "crypto", "apple.conf"), "KexAlgorithms ^ecdh-sha2-nistp256\n")
 	link := filepath.Join(dir, "crypto.conf")
-	if err := os.Symlink("crypto/apple.conf", link); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, filepath.FromSlash("crypto/apple.conf"), link)
 	sc := &scanner{probes: []string{placeholderA}}
 	if err := sc.file(real, dir, 0); err != nil {
 		t.Fatal(err)
