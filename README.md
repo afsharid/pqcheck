@@ -43,6 +43,13 @@ command prints the usage and exits 0.
   `unknown`. So do a pattern other than `*` in your config (or a file it
   includes) that matches a placeholder name, and two placeholder names that
   get different orders. For a host with its own settings use `verify ssh`.
+- Each `ssh -G` runs with `-v`, and ssh then logs every configuration file
+  it opened. pqcheck gives `protected` or `unprotected` only when it has
+  scanned each of those files (compared as files, so a symlink such as
+  macOS's `/etc/ssh/crypto.conf` counts as its target). A logged file it had
+  not scanned is scanned then; one it cannot open, a path ssh cut to 200
+  bytes, a log without ssh's `OpenSSH_…` release line, or a user config
+  pqcheck found but ssh did not read gives `unknown`, naming the file.
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;
   when it lists none, pqcheck suggests no `KexAlgorithms` line.
@@ -66,9 +73,11 @@ opens no connection.
   `CurrentVersion`; Firefox's `application.ini`; and the version-named
   folders Chrome, Edge and Brave install into.
 
-The audit runs programs only by fixed absolute path (`/usr/bin/plutil`,
-`/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found on PATH or named by
-an environment variable, and passes them no inherited environment.
+For browsers, the audit runs programs only by fixed absolute path
+(`/usr/bin/plutil`, `/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found
+on PATH or named by an environment variable, and passes them no inherited
+environment. The SSH audit is different on purpose: it runs every `ssh` it
+finds on PATH, because that client is what it audits.
 
 The verdict comes from a table with one sourced threshold per browser
 (see [docs/FACTS.md](docs/FACTS.md), "Browser defaults"): Chrome and Edge
@@ -133,10 +142,14 @@ connecting to github.com:22
 
 How it works:
 
-1. It runs `ssh -G <host>` with the first `ssh` on PATH, or the one given with
-   `--ssh`, to read the key exchange order, host name, port, host key
+1. It runs `ssh -v -G <host>` with the first `ssh` on PATH, or the one given
+   with `--ssh`, to read the key exchange order, host name, port, host key
    algorithms and known_hosts files. This opens no connection. Without an
-   `ssh` client the result is `unknown` and nothing is contacted.
+   `ssh` client the result is `unknown` and nothing is contacted. The same
+   scan as `audit` runs first (see below), and the same file check after:
+   when a file ssh read was not scanned and cannot be, the result is
+   `unknown` and nothing is contacted. The order itself is ssh's own answer
+   for this host.
 2. It prints `connecting to host:port` and makes one connection. It offers
    your order minus the algorithms it cannot run, in the same order. The
    server picks the first offered algorithm it also lists (RFC 4253 §7.1);
@@ -201,8 +214,22 @@ the scan is the guard.
 
 The scan reads only the forms it understands. A `Match` line containing
 `exec` anywhere, and any `Include` line outside a plain form, give `unknown`.
-It assumes `$HOME` (on Windows `%USERPROFILE%`) is the account's home
-directory, which is where ssh looks for `~/.ssh`.
+
+Which files it scans before ssh runs: the user config in the account's home
+directory as the account database records it (`getpwuid` on macOS and
+Linux, the registry's profile path on Windows), because that is where
+OpenSSH reads `~/.ssh/config`, whatever `$HOME` says; then `/etc/ssh/ssh_config`
+(`%ProgramData%\ssh\ssh_config` on Windows) and `<prefix>/etc/ssh/ssh_config`
+for a client at `<prefix>/bin/ssh`, with every `Include`. An `Include` that
+starts with `~/` is expanded with `$HOME`, as OpenSSH's glob does.
+
+A client may read a file this list misses, for example one built with
+another `--sysconfdir`. ssh's `-v` log names it, and pqcheck scans it after
+that run. Until then only the `SHELL` guard stands between a `Match exec`
+in that file and its command, and on Windows' own OpenSSH that guard does
+not hold: such a command may already have run once when pqcheck reports
+`unknown`. This was so before the check was added; the check does not make
+it worse.
 
 ## What pqcheck is not
 

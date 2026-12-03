@@ -36,7 +36,10 @@ Usage:
 audit ssh: every ssh client found (each one on PATH, plus the usual install
 places) gets its own finding with its path. pqcheck reads each client's
 default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
-without their own settings. Use verify ssh for a host that has some.
+without their own settings. Use verify ssh for a host that has some. It runs
+each ssh it finds, PATH included: that client is what it audits. A result
+other than unknown needs pqcheck to have scanned every config file that ssh
+-v reports reading.
 
 audit browsers: reads the version of each installed browser from files, the
 Windows registry, /usr/bin/plutil, /usr/bin/dpkg-query or /usr/bin/rpm,
