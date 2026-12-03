@@ -34,9 +34,13 @@ command prints the usage and exits 0.
 - It reads each client's order with `ssh -G` for two placeholder names of
   different shape (`pqcheck.invalid`, `pqcheckdefaultprobe`), with DNS
   canonicalization off. The result is the default: the order of a host that
-  no `Host` or `Match` pattern names. If any pattern other than `*` in your
-  config (or a file it includes) matches a placeholder name, or the two
-  names get different orders, the result is `unknown`.
+  no `Host` or `Match` pattern names. It can vouch for that only through
+  `Match` criteria that answer the same for every invocation: `all`,
+  `final`, `host`, `originalhost`, `localuser` and `version`. Any other
+  criterion (`canonical`, `user`, `localnetwork`, `tagged`, …) gives
+  `unknown`. So do a pattern other than `*` in your config (or a file it
+  includes) that matches a placeholder name, and two placeholder names that
+  get different orders. For a particular host use `verify ssh`.
   For a host with its own settings use `verify ssh`.
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;

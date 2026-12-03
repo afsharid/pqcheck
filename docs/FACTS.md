@@ -161,6 +161,25 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
     `example.com` gets `curve25519-sha256`.
   - `Ho"st"pqcheck.invalid`: `pqcheck.invalid` gets `mlkem768x25519-sha256`,
     `pqcheckdefaultprobe` and `example.com` get `curve25519-sha256`.
+- Match criteria that depend on the invocation, re-checked 2026-12-03 on
+  OpenSSH_10.5p1 (all exit 0):
+  - `c1` = `CanonicalizeHostname yes`, `Match canonical`,
+    `KexAlgorithms curve25519-sha256`: `ssh -F c1 -G pqcheck.invalid` prints
+    `kexalgorithms curve25519-sha256`; `ssh -F c1 -o CanonicalizeHostname=no
+    -G pqcheck.invalid` prints the default starting `mlkem768x25519-sha256`.
+  - `c4` = `Match user git`, `KexAlgorithms curve25519-sha256`:
+    `ssh -F c4 -G pqcheck.invalid` prints the default starting
+    `mlkem768x25519-sha256`; `ssh -F c4 -G git@pqcheck.invalid` prints
+    `curve25519-sha256`.
+  - `Match final` with the same line gives `curve25519-sha256` with and
+    without `-o CanonicalizeHostname=no`. `Match canonical` without a
+    `CanonicalizeHostname` line gives the default in both.
+- An unknown KexAlgorithms name fails `ssh -G` even in a block that does
+  not apply, re-checked 2026-12-03 on OpenSSH_10.5p1: a config with
+  `Host github.com` / `KexAlgorithms nosuch-kex` / `Host *` /
+  `KexAlgorithms curve25519-sha256` makes `ssh -F cu -G pqcheck.invalid`
+  exit 255 with `Unsupported KEX algorithm "nosuch-kex"`, `cu line 2: Bad
+  SSH2 KexAlgorithms 'nosuch-kex'.`
 - Upstream `match.c` (`V_10_5_P1`) `match_pattern` treats `*` as any run and
   `?` as one character; `match_pattern_list` lowercases the pattern when
   asked (line 184), and `match_hostname` lowercases the host.
@@ -388,6 +407,25 @@ inside an Include path.
   `C:/Users/RUNNER~1/…` path, created the marker.
 - For both clients, audit and verify gave `unknown` and left no marker for
   every spelling.
+
+### CI runner, Windows (run 47125149826, 2026-12-03, commit f50ea30)
+
+Observed on that runner image only. From `gh run view 47125149826 --log`,
+`go test -v`; https://github.com/afsharid/pqcheck/actions/runs/47125149826.
+
+- The job failed on one test: `TestRealSSHProbePatterns` for
+  `C:\Windows\System32\OpenSSH\ssh.exe`, line
+  `matchexec_test.go:231: control: got {… Status:unknown …
+  Detail:could not read the effective SSH configuration: ssh -G: exit status
+  255 …}`. That control config named `mlkem768x25519-sha256` in a
+  `Host github.com` block; this client's `-Q kex` (run 47117108039) lists no
+  such name, and an unknown name fails `ssh -G` on OpenSSH_10.5p1 even in an
+  inactive block (above). The log does not hold ssh's own stderr. The
+  control now names only algorithms every client lists.
+- `TestRealSSHMatchExecNeverRuns`, Windows-only Include spellings. Windows'
+  own ssh: `windows backslash` created the marker; `windows driveless` and
+  `windows upper glob` did not (err nil). Git for Windows' ssh: none of the
+  Include spellings created it, the three Windows ones included.
 
 ## Unverified
 
