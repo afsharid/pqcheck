@@ -28,7 +28,7 @@ func fileVault(ctx context.Context, s machine.System) finding.Finding {
 		f.Detail = fdesetup + " not found."
 		return f
 	}
-	out, err := s.Run(ctx, fdesetup, "status")
+	out, err := run(ctx, s, fdesetup, "status")
 	text := strings.TrimSpace(string(out))
 	code, hasCode := machine.ExitCode(err)
 	switch {

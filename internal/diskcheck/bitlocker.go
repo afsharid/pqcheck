@@ -39,7 +39,7 @@ func bitLocker(ctx context.Context, s machine.System) finding.Finding {
 		f.Detail = bin + " not found."
 		return f
 	}
-	out, err := s.Run(ctx, bin, "-status", drive)
+	out, err := run(ctx, s, bin, "-status", drive)
 	text := decode(out)
 	conv, prot := field(text, "Conversion Status"), field(text, "Protection Status")
 	ev := fmt.Sprintf("manage-bde -status %s: Conversion Status: %s; Protection Status: %s", drive, conv, prot)

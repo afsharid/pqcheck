@@ -334,3 +334,26 @@ func TestOtherSystems(t *testing.T) {
 		t.Fatalf("%+v", fs)
 	}
 }
+
+func TestRunAllowList(t *testing.T) {
+	var calls []call
+	s := newSys(t, "darwin", nil, "", nil, &calls)
+	bde := `C:\Windows\System32\manage-bde.exe`
+	for _, ok := range [][]string{{fdesetup, "status"}, {bde, "-status", "C:"}, {`D:\WINDOWS\system32\Manage-BDE.exe`, "-status", "d:"}} {
+		if _, err := run(context.Background(), s, ok[0], ok[1:]...); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range [][]string{
+		{fdesetup, "list"}, {fdesetup, "status", "-extended"}, {fdesetup}, {"/tmp/fdesetup", "status"},
+		{bde, "-status"}, {bde, "-status", "C:", "-protectors"}, {bde, "-protectors", "-get", "C:"}, {bde, "-off", "C:"},
+		{bde, "-status", "C:\\"}, {`C:\x\manage-bde.exe.bak`, "-status", "C:"}, {"/bin/sh", "-c", "true"},
+	} {
+		if _, err := run(context.Background(), s, bad[0], bad[1:]...); !errors.Is(err, errRefused) {
+			t.Errorf("%q not refused: %v", bad, err)
+		}
+	}
+	if len(calls) != 3 {
+		t.Fatalf("ran %d commands: %+v", len(calls), calls)
+	}
+}

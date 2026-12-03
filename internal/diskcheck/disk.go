@@ -27,6 +27,19 @@ const limits = "Only the system volume is reported; its cipher, where its key is
 
 var errRefused = errors.New("diskcheck: command not on the read-only list")
 
+// run is the only way diskcheck starts a program. It allows exactly
+// `/usr/bin/fdesetup status` and `<SystemRoot>\System32\manage-bde.exe
+// -status <drive>`; anything else is refused before it starts.
+func run(ctx context.Context, s machine.System, name string, args ...string) ([]byte, error) {
+	switch {
+	case name == fdesetup && len(args) == 1 && args[0] == "status":
+	case strings.HasSuffix(strings.ToLower(name), `\system32\manage-bde.exe`) && len(args) == 2 && args[0] == "-status" && driveRe.MatchString(args[1]):
+	default:
+		return nil, errRefused
+	}
+	return s.Run(ctx, name, args...)
+}
+
 // Audit returns one finding for the system volume, or none on a system
 // pqcheck has no disk check for.
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
