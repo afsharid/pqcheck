@@ -1028,8 +1028,114 @@ on this image only.
   given as `C:\PROGRA~1` resolves to `C:\Program Files`, and `fix`'s home
   rule tests both names (`systemHome(home, rhome)`). The file is byte for
   byte the same in go1.26.0 (the `go.mod` version) and go1.27.4 (`diff`).
-  `TestFixFakeShortNameSystemHomeWindows` exercises it on CI only; not yet
-  seen.
+  `TestFixFakeShortNameSystemHomeWindows` exercises it on CI only; seen
+  in job 144510817129 (below).
+
+### CI run 47178480701, Windows job 144510817129 (2026-12-03, commit f231472)
+
+https://github.com/afsharid/pqcheck/actions/runs/47178480701/job/144510817129,
+conclusion `failure`; read from
+`gh api --allow-escape-sequences repos/afsharid/pqcheck/actions/jobs/144510817129/logs`.
+The job checked out `615b925`, GitHub's merge of `f231472` into `main`
+(`ea7ce05`). Image `windows-2025-vs2026`, version `20261123.321.1`;
+runner image provisioner `20261111.635`. The macOS and Linux jobs of the
+run passed. Seen on this image only.
+
+First passes on Windows (each was added at or before `f231472`):
+
+- `TestFixFakeShortNameSystemHomeWindows` PASS, logging
+  `short name C:\PROGRA~1 for C:\Program Files` and
+  `refused: pqcheck does not write this file: the home C:\PROGRA~1 is in or under a Windows system directory and is not this account's profile`:
+  the 8.3 name exists on this image and the home rule catches it.
+- `TestFixFakeKeepsACLWindows` PASS; `icacls` before `--apply` listed
+  `NT AUTHORITY\SYSTEM:(F)`, `BUILTIN\Administrators:(F)` and
+  `runnervmop6rv\runneradmin:(M)`, the same three entries as job
+  144475595049. In this run `writeInPlace` compared, with `os.SameFile`, a
+  FileInfo from `os.Lstat` while its own read-write handle was open, and
+  the write succeeded: Go's lazy identity open (access 0, share 0, below)
+  did not fail with a sharing violation here.
+- `TestFixFakeSystemRootHomeWindows` PASS: `C:\Windows\.ssh\config` was
+  `not written: pqcheck does not write this file: the home C:\Windows is in or under a Windows system directory and is not this account's profile`.
+- `TestFixFakeInPlaceFailures` PASS with its four subtests (`write fails,
+  old bytes back`, `write fails, putting back fails`, `write fails, put
+  back reads back wrong`, `close fails after the write`): the put-back and
+  exit-code logic runs on Windows with failures injected through
+  `inPlaceOps`, not with a real disk.
+
+The three failures, all in `internal/sshcheck`:
+
+- `TestFixFakeUndoRecordTargetElsewhere/dotdot_through_a_symlink`:
+  `exit 0`, `restored from the backup of 20261203T120001.000000000Z`. A
+  record target `<home>\work\..\.ssh\config`, with `work` a symlink to
+  another directory, named the checked `<home>\.ssh\config` on Windows,
+  so `--undo` restored it. The test expected the POSIX result.
+- `TestSamePathDotDot`: `existing files: the same`. On Windows
+  `samePath(<home>\work\..\x, <home>\x)` is true for existing files.
+- `TestFixFakeSwapBeforeReplace/this_system/hard_link` and
+  `/in_place/hard_link`: `written through the hard link:
+  "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\n" (exit 0)`.
+  The config was replaced, right before the write, by a hard link to
+  another file with the same bytes; `--apply` wrote into that other file.
+  At `f231472` the kept identity came from `os.Lstat`, which on Windows
+  does not hold the file's identity (next section). The symlink variants
+  passed.
+
+### Windows removes `..` as text (read 2026-12-03)
+
+Microsoft, "File path formats on Windows systems",
+https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats
+(page dated 2025-10-22, updated 2026-08-04; accessed 2026-12-03):
+
+- "Almost all paths passed to Windows APIs are normalized." The steps,
+  in order: identify the path, apply the current directory, canonicalize
+  separators, "Evaluates relative directory components (`.` for the
+  current directory and `..` for the parent directory)", trim characters.
+- "For a double period, the current segment and the parent segment are
+  removed, since the double period refers to the parent directory."
+  "Parent directories are only removed if they aren't past the root of
+  the path."
+- "Unless the path starts exactly with `\\?\` (note the use of the
+  canonical backslash), it is normalized."
+- Trim characters: "If a segment ends in a single period, that period is
+  removed. (A segment of a single or double period is normalized in the
+  previous step. A segment of three or more periods isn't normalized and
+  is actually a valid file/directory name.)" and "If the path doesn't end
+  in a separator, all trailing periods and spaces (U+0020) are removed."
+- Its section "Example: Ways to refer to the same file" lists
+  `\\127.0.0.1\c$\temp\test-file.txt` and
+  `\\LOCALHOST\c$\temp\test-file.txt` among the paths; the page does not
+  otherwise describe local or administrative shares.
+
+So on Windows `<home>\work\..\.ssh\config` is `<home>\.ssh\config` even
+when `work` is a link, unlike POSIX. Job 144510817129 (above) shows it.
+
+### Go `os.Lstat` on Windows does not hold a file's identity (checked 2026-12-03, go1.26.0 and go1.27.4 sources)
+
+`src/os/stat_windows.go` and `src/os/types_windows.go` are byte for byte
+the same in go1.26.0 (the `go.mod` version) and go1.27.4 (`cmp`); line
+numbers are those of both.
+
+- `stat_windows.go:34-48`: for a path that is not a reparse point,
+  `os.Stat` and `os.Lstat` use `GetFileAttributesEx` and then
+  `fs.saveInfoFromPath(name)` (line 45), which keeps only the path
+  (`types_windows.go:340-351`).
+- `types_windows.go:287-336` `loadFileId`: when the identity is needed,
+  it opens the saved path then, with `syscall.CreateFile(pathp, 0, 0, nil,
+  syscall.OPEN_EXISTING, attrs, 0)` (line 321), attrs
+  `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` (line 319).
+- `types_windows.go:353-362` `sameFile` calls `loadFileId` on both sides
+  and compares `vol`, `idxhi` and `idxlo`. So `os.SameFile(old, new)`
+  with `old` from `os.Lstat` compares the file at the path now with
+  itself.
+- `File.Stat` goes to `statHandle` (`stat_windows.go:17-21`, 108), and
+  `newFileStatFromGetFileInformationByHandle` (`types_windows.go:46`)
+  sets `vol`, `idxhi` and `idxlo` from the open handle at once.
+- `src/syscall/syscall_windows.go:395`: Go opens files with share mode
+  `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`, so a
+  file Go holds open cannot be renamed over or removed.
+
+Job 144510817129 (above) shows the effect: the two `hard_link` subtests
+of `TestFixFakeSwapBeforeReplace` wrote through the swapped-in link.
 
 ## Unverified
 
@@ -1069,6 +1175,26 @@ Check each before relying on it.
 - Windows: whether the in-place write keeps an ACL with inherited entries,
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
+- `fix` at the commit after `f231472` (round 4): awaiting the Windows
+  job for this commit. That `pinFile` (identity from an open handle) makes
+  `TestFixFakeSwapBeforeReplace` and `TestFixFakeUndoSwapBeforeReplace`
+  refuse the hard-link swap on Windows, that `TestPinFile` passes there,
+  and that the new Windows expectations of
+  `TestFixFakeUndoRecordTargetElsewhere/dotdot_through_a_symlink` and
+  `TestSamePathDotDot` hold. On POSIX `os.Lstat` already holds the inode,
+  so local runs do not show the Windows fix.
+- Known limits of the Windows system-root rule (`inSystemTree`,
+  `winNorm`), recorded by `TestSystemTreeKnownLimits` and not changed:
+  a home given as a loopback administrative share (`\\localhost\C$\Windows`,
+  `\\127.0.0.1\C$\Windows`, `\\?\UNC\localhost\C$\Windows`) is not in
+  the root `C:\Windows`; Microsoft's own example uses such a share for a
+  local file (above), but what it resolves to on a given machine was not
+  observed. `winNorm` drops an element `.. ` or `...` (it trims trailing
+  periods and spaces to nothing), so `C:\Users\me\...\Windows` becomes
+  `c:/users/me/windows`; Microsoft says a segment of three or more periods
+  is a valid name, and whether Windows treats a middle `.. ` as `..` was
+  not checked. If it does, `C:\Users\.. \.. \Windows` would name
+  `C:\Windows` while pqcheck places it under `C:\Users`.
 - What a real partial in-place write does (a full disk, a lock, a
   failing close). The code writes the old bytes back, reads them back, and
   exits 3 unless they read back the same; a close failure after the write
