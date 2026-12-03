@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,12 +126,14 @@ func TestLinux(t *testing.T) {
 	write(t, s.path("/usr/lib/firefox/application.ini"), "[App]\nVendor=Mozilla\nName=Firefox\nVersion=128.5.0esr\n")
 	write(t, s.path("/snap/chromium/current/meta/snap.yaml"), "name: chromium\nversion: '131.0.6778.85'\n")
 	write(t, s.path("/home/u/.local/share/flatpak/app/org.mozilla.firefox/current/active/files/lib/firefox/application.ini"), "[App]\nVersion=140.0\n")
-	q := "dpkg-query -W -f=${db:Status-Abbrev} ${Version} "
+	write(t, s.path(dpkgQuery), "")
+	write(t, s.path(rpmBin), "")
+	q := dpkgQuery + " -W -f=${db:Status-Abbrev} ${Version} "
 	r := &recorder{out: map[string]string{
-		q + "google-chrome-stable":           "ii  131.0.6778.85-1",
-		q + "firefox":                        "ii  1:1snap1-0ubuntu5",
-		q + "microsoft-edge-stable":          "rc  130.0.2849.80-1",
-		"rpm -q --qf %{VERSION} firefox-esr": "128.5.0",
+		q + "google-chrome-stable":                 "ii  131.0.6778.85-1",
+		q + "firefox":                              "ii  1:1snap1-0ubuntu5",
+		q + "microsoft-edge-stable":                "rc  130.0.2849.80-1",
+		rpmBin + " -q --qf %{VERSION} firefox-esr": "128.5.0",
 	}}
 	s.Run = r.run
 	got := byID(Audit(context.Background(), s))
@@ -159,7 +162,8 @@ func TestLinuxUbuntuFirefoxOneFinding(t *testing.T) {
 	root := t.TempDir()
 	s := System{GOOS: "linux", Root: root, Home: "/home/u", Getenv: env(nil)}
 	write(t, s.path("/usr/lib/firefox/application.ini"), "[App]\nVendor=Mozilla\nName=Firefox\nVersion=161.0\n")
-	q := "dpkg-query -W -f=${db:Status-Abbrev} ${Version} "
+	write(t, s.path(dpkgQuery), "")
+	q := dpkgQuery + " -W -f=${db:Status-Abbrev} ${Version} "
 	s.Run = (&recorder{out: map[string]string{
 		q + "firefox":               "ii  161.0+build1-0ubuntu0.26.04.1~mt1",
 		q + "google-chrome-stable":  "ii  158.0.8127.88-1",
@@ -193,16 +197,21 @@ func TestWindows(t *testing.T) {
 	write(t, s.path("/pf/Mozilla Firefox/firefox.exe"), "")
 	write(t, s.path("/pf/Mozilla Firefox/application.ini"), "[App]\r\nVersion=134.0.2\r\n")
 	write(t, s.path("/local/Vivaldi/Application/vivaldi.exe"), "")
-	reg := `C:\Windows\System32\reg.exe query `
-	r := &recorder{out: map[string]string{
-		reg + `HKLM\SOFTWARE\WOW6432Node\Google\Update\Clients\` + chromeGUID + ` /v pv`: "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Google\\Update\\Clients\\" + chromeGUID + "\r\n    pv    REG_SZ    131.0.6778.86\r\n\r\n",
-		reg + `HKLM\SOFTWARE\Mozilla\Mozilla Firefox /v CurrentVersion`:                  "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Mozilla\\Mozilla Firefox\r\n    CurrentVersion    REG_SZ    134.0.2 (x64 en-US)\r\n",
-	}}
-	s.Run = r.run
+	reg := map[string]string{
+		`HKLM\SOFTWARE\WOW6432Node\Google\Update\Clients\` + chromeGUID + ` pv`: "131.0.6778.86",
+		`HKLM\SOFTWARE\Mozilla\Mozilla Firefox CurrentVersion`:                  "134.0.2 (x64 en-US)",
+	}
+	s.RegRead = func(key, value string) (string, error) {
+		if v, ok := reg[key+" "+value]; ok {
+			return v, nil
+		}
+		return "", errors.New("The system cannot find the file specified.")
+	}
+	s.Run = (&recorder{}).run
 	got := byID(Audit(context.Background(), s))
 	c := got["browser.chrome"]
 	if len(c) != 1 || c[0].Version != "131.0.6778.86" || c[0].Status != finding.Unknown ||
-		!strings.Contains(c[0].Evidence, " value pv") || !strings.Contains(c[0].Evidence, "version-named directory") || !strings.HasSuffix(c[0].Client, "chrome.exe") {
+		!strings.Contains(c[0].Evidence, "registry HKLM\\SOFTWARE\\WOW6432Node\\Google\\Update\\Clients\\"+chromeGUID+" value pv") || !strings.Contains(c[0].Evidence, "version-named directory") || !strings.HasSuffix(c[0].Client, "chrome.exe") {
 		t.Errorf("chrome %+v", c)
 	}
 	if ed := got["browser.edge"]; len(ed) != 1 || ed[0].Status != finding.Unprotected || ed[0].Version != "130.0.2849.80" {
@@ -233,7 +242,10 @@ func TestOnlyReadOnlyCommands(t *testing.T) {
 	e := map[string]string{"SystemRoot": `C:\Windows`, "ProgramFiles": "/pf", "LOCALAPPDATA": "/l"}
 	for _, goos := range []string{"darwin", "linux", "windows"} {
 		root := t.TempDir()
-		s := System{GOOS: goos, Root: root, Home: "/h", Getenv: env(e), Run: r.run}
+		s := System{GOOS: goos, Root: root, Home: "/h", Getenv: env(e), Run: r.run,
+			RegRead: func(string, string) (string, error) { return "", errors.New("absent") }}
+		write(t, s.path(dpkgQuery), "")
+		write(t, s.path(rpmBin), "")
 		write(t, s.path("/Applications/Safari.app/Contents/Info.plist"), "bplist00")
 		write(t, s.path("/System/Library/CoreServices/SystemVersion.plist"), "bplist00")
 		Audit(context.Background(), s)
@@ -248,7 +260,7 @@ func TestOnlyReadOnlyCommands(t *testing.T) {
 		}
 		seen[filepath.Base(strings.ReplaceAll(c[0], `\`, "/"))] = true
 	}
-	for _, n := range []string{"plutil", "dpkg-query", "rpm", "reg.exe"} {
+	for _, n := range []string{"plutil", "dpkg-query", "rpm"} {
 		if !seen[n] {
 			t.Errorf("%s never ran; seen %v", n, seen)
 		}
@@ -259,6 +271,10 @@ func TestOnlyReadOnlyCommands(t *testing.T) {
 		{plutil, "-replace", "x", "-string", "y", "f"}, {plutil, "-extract", "k", "raw", "f"},
 		{`C:\Windows\System32\reg.exe`, "add", `HKCU\x`, "/v"}, {"rpm", "-e", "x", "y"},
 		{"dpkg-query", "--purge", "-f=", "x"}, {"sh", "-c", "true"},
+		{"dpkg-query", "-W", "-f=${Version}", "firefox"}, {"rpm", "-q", "--qf", "%{VERSION}", "firefox"},
+		{"usr/bin/dpkg-query", "-W", "-f=${Version}", "firefox"}, {"/tmp/bin/dpkg-query", "-W", "-f=${Version}", "firefox"},
+		{`C:\attacker\System32\reg.exe`, "query", `HKLM\SOFTWARE\x`, "/v", "pv"},
+		{`C:\Windows\System32\reg.exe`, "query", `HKLM\SOFTWARE\x`, "/v", "pv"},
 	} {
 		s := System{Run: func(context.Context, string, ...string) ([]byte, error) {
 			t.Fatalf("refused command %q reached Run", bad)
@@ -348,16 +364,48 @@ func TestHelpers(t *testing.T) {
 	if v := snapUpstream("133.0-1"); v != "133.0" {
 		t.Errorf("snapUpstream %q", v)
 	}
-	if v, ok := regValue([]byte("x\r\n    CurrentVersion    REG_SZ    133.0 (x64 en-US)\r\n"), "currentversion"); !ok || v != "133.0 (x64 en-US)" {
-		t.Errorf("regValue %q %v", v, ok)
-	}
-	if _, ok := regValue([]byte("ERROR: The system was unable to find the specified registry key or value.\r\n"), "pv"); ok {
-		t.Error("regValue parsed an error")
-	}
 	if _, err := xmlPlistString([]byte(plistXML("A", "b")), "CFBundleShortVersionString"); err == nil {
 		t.Error("nested dict key leaked to the top level")
 	}
 	if !lessVersion("131.0.6778.9", "131.0.6778.86") || lessVersion("131.1.0.0", "131.0.9.9") {
 		t.Error("lessVersion")
+	}
+}
+
+// With programs named dpkg-query and rpm first on PATH that would write a
+// marker file, the real runner still runs neither: it names only fixed
+// absolute paths and passes no PATH on.
+func TestFakePATHProgramsNeverRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts on PATH do not run on Windows")
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	for _, name := range []string{"dpkg-query", "rpm", "plutil", "reg.exe", "reg"} {
+		script := "#!/bin/sh\necho ran >> '" + marker + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SystemRoot", bin)
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		s := Real()
+		s.GOOS = goos
+		s.Root = t.TempDir()
+		write(t, s.path(dpkgQuery), "")
+		write(t, s.path(rpmBin), "")
+		write(t, s.path("/Applications/Safari.app/Contents/Info.plist"), "bplist00")
+		Audit(context.Background(), s)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a program from PATH ran")
+	}
+	// A bare name never reaches exec, even through the real runner.
+	if _, err := Real().Run(context.Background(), "dpkg-query", "-W", "-f=x", "y"); !errors.Is(err, errRefused) {
+		t.Errorf("bare name: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("bare dpkg-query ran from PATH")
 	}
 }

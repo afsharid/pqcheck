@@ -38,8 +38,9 @@ places) gets its own finding with its path. pqcheck reads each client's
 default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
 without their own settings. Use verify ssh for a host that has some.
 
-audit browsers: reads the version of each installed browser from files,
-plutil, dpkg-query, rpm or reg.exe query, without starting it. Below the
+audit browsers: reads the version of each installed browser from files, the
+Windows registry, /usr/bin/plutil, /usr/bin/dpkg-query or /usr/bin/rpm,
+without starting it. Below the
 first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
 Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
 because a version is not an observation. Open

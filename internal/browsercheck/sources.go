@@ -48,7 +48,7 @@ var linuxSnaps = []struct{ name, key string }{
 }
 
 // winReg lists registry values that hold a version: key, value name,
-// table key.
+// table key. System.RegRead reads them.
 const chromeGUID = "{8A69D345-D564-463C-AFF1-A69D9E530F96}"
 const edgeGUID = "{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}"
 
@@ -104,16 +104,21 @@ func (s System) darwin(ctx context.Context) []install {
 
 func (s System) linux(ctx context.Context) []install {
 	var out []install
+	hasDpkg, hasRPM := s.exists(s.path(dpkgQuery)), s.exists(s.path(rpmBin))
 	for _, p := range linuxPackages {
-		if o, err := s.run(ctx, "dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}", p.pkg); err == nil {
-			st, v, _ := strings.Cut(strings.TrimSpace(string(o)), " ")
-			if strings.HasPrefix(st, "ii") {
-				out = append(out, install{key: p.key, version: debianUpstream(v), from: "dpkg-query package " + p.pkg + " (" + strings.TrimSpace(v) + ")"})
+		if hasDpkg {
+			if o, err := s.run(ctx, dpkgQuery, "-W", "-f=${db:Status-Abbrev} ${Version}", p.pkg); err == nil {
+				st, v, _ := strings.Cut(strings.TrimSpace(string(o)), " ")
+				if strings.HasPrefix(st, "ii") {
+					out = append(out, install{key: p.key, version: debianUpstream(v), from: "dpkg-query package " + p.pkg + " (" + strings.TrimSpace(v) + ")"})
+				}
 			}
 		}
-		if o, err := s.run(ctx, "rpm", "-q", "--qf", "%{VERSION}", p.pkg); err == nil {
-			if v := strings.TrimSpace(string(o)); v != "" && !strings.Contains(v, " ") {
-				out = append(out, install{key: p.key, version: v, from: "rpm -q package " + p.pkg})
+		if hasRPM {
+			if o, err := s.run(ctx, rpmBin, "-q", "--qf", "%{VERSION}", p.pkg); err == nil {
+				if v := strings.TrimSpace(string(o)); v != "" && !strings.Contains(v, " ") {
+					out = append(out, install{key: p.key, version: v, from: "rpm -q package " + p.pkg})
+				}
 			}
 		}
 	}
@@ -140,21 +145,16 @@ func (s System) linux(ctx context.Context) []install {
 
 func (s System) windows(ctx context.Context) []install {
 	var out []install
-	if root := s.Getenv("SystemRoot"); root != "" {
-		reg := strings.TrimRight(root, `\`) + `\System32\reg.exe`
+	if s.RegRead != nil {
 		for _, r := range winReg {
-			o, err := s.run(ctx, reg, "query", r.key, "/v", r.value)
-			if err != nil {
-				continue
-			}
-			v, ok := regValue(o, r.value)
-			if !ok {
+			v, err := s.RegRead(r.key, r.value)
+			if err != nil || strings.TrimSpace(v) == "" {
 				continue
 			}
 			if f := strings.Fields(v); len(f) > 0 {
 				v = f[0] // Firefox: "133.0 (x64 en-US)"
 			}
-			out = append(out, install{key: r.browser, version: v, from: r.key + ` value ` + r.value})
+			out = append(out, install{key: r.browser, version: v, from: "registry " + r.key + " value " + r.value})
 		}
 	}
 	for _, d := range winDirs {

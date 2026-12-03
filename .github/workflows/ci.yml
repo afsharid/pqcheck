@@ -40,6 +40,11 @@ jobs:
           "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
           # The runner images ship browsers; at least one version must be read.
           "$py" -c 'import json; d=json.load(open("audit.json")); b=[f for f in d if f["id"].startswith("browser.") and f.get("version")]; print("browser findings with a version:", [(f["id"], f["version"], f["status"]) for f in b]); assert b, "no browser.* finding with a version"'
+          # On Windows the registry reader must have produced one of them;
+          # the directory method alone would leave it untested.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            "$py" -c 'import json; d=json.load(open("audit.json")); r=[f["evidence"] for f in d if f["id"].startswith("browser.") and "registry " in f.get("evidence", "")]; print("registry evidence:", r); assert r, "no browser version read from the registry"'
+          fi
       # PLAN Phase 2 "Done when": a hybrid handshake with a known post-quantum
       # server. Up to three tries for network noise; three failures fail the job.
       - name: verify tls against a post-quantum server

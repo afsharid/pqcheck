@@ -58,11 +58,17 @@ opens no connection.
   binary plists go through `plutil -extract … raw -o -`). Safari is judged
   by the macOS version (`SystemVersion.plist`), because it uses the system
   TLS stack.
-- Linux: `dpkg-query -W` and `rpm -q` for the browser packages, Firefox's
-  `application.ini`, and a snap's `meta/snap.yaml`.
-- Windows: `reg.exe query` for Chrome's and Edge's `pv` and `BLBeacon`
-  values and Firefox's `CurrentVersion`, Firefox's `application.ini`, and
-  the version-named folders Chrome, Edge and Brave install into.
+- Linux: `/usr/bin/dpkg-query -W` and `/usr/bin/rpm -q` for the browser
+  packages (skipped when that file is absent), Firefox's `application.ini`,
+  and a snap's `meta/snap.yaml`.
+- Windows: the registry, read in-process with read-only access (no program
+  runs), for Chrome's and Edge's `pv` and `BLBeacon` values and Firefox's
+  `CurrentVersion`; Firefox's `application.ini`; and the version-named
+  folders Chrome, Edge and Brave install into.
+
+The audit runs programs only by fixed absolute path (`/usr/bin/plutil`,
+`/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found on PATH or named by
+an environment variable, and passes them no inherited environment.
 
 The verdict comes from a table with one sourced threshold per browser
 (see [docs/FACTS.md](docs/FACTS.md), "Browser defaults"): Chrome and Edge

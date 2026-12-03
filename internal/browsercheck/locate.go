@@ -23,8 +23,12 @@ type System struct {
 	Root   string
 	Home   string
 	Getenv func(string) string
-	// Run executes one read-only command and returns its standard output.
+	// Run executes one read-only command, named by absolute path, and
+	// returns its standard output.
 	Run func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// RegRead reads one string value from the Windows registry, such as
+	// RegRead(`HKLM\SOFTWARE\Mozilla\Mozilla Firefox`, "CurrentVersion").
+	RegRead func(key, value string) (string, error)
 }
 
 // Real returns the running system.
@@ -35,12 +39,26 @@ func Real() System {
 		Home:   home,
 		Getenv: os.Getenv,
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, name, args...).Output()
+			if !filepath.IsAbs(name) {
+				return nil, errRefused
+			}
+			cmd := exec.CommandContext(ctx, name, args...)
+			// No PATH and no inherited variables such as LD_PRELOAD.
+			cmd.Env = []string{"LC_ALL=C"}
+			return cmd.Output()
 		},
+		RegRead: readRegistry,
 	}
 }
 
-const plutil = "/usr/bin/plutil"
+// The only programs the audit runs, by fixed absolute path. None comes
+// from PATH or an environment variable. See docs/FACTS.md, "Reading
+// browser versions".
+const (
+	plutil    = "/usr/bin/plutil"
+	dpkgQuery = "/usr/bin/dpkg-query"
+	rpmBin    = "/usr/bin/rpm"
+)
 
 // readOnlyCommand reports whether name and args form one of the read-only
 // queries this package may run. The audit refuses everything else.
@@ -48,12 +66,10 @@ func readOnlyCommand(name string, args []string) bool {
 	switch {
 	case name == plutil:
 		return len(args) == 6 && args[0] == "-extract" && args[2] == "raw" && args[3] == "-o" && args[4] == "-"
-	case name == "dpkg-query":
+	case name == dpkgQuery:
 		return len(args) == 3 && args[0] == "-W" && strings.HasPrefix(args[1], "-f=")
-	case name == "rpm":
+	case name == rpmBin:
 		return len(args) == 4 && args[0] == "-q" && args[1] == "--qf"
-	case strings.HasSuffix(strings.ToLower(name), `\system32\reg.exe`):
-		return len(args) == 4 && args[0] == "query" && args[2] == "/v"
 	}
 	return false
 }
@@ -222,20 +238,6 @@ func snapVersion(file string) (string, error) {
 		}
 	}
 	return "", errors.New("no version in " + file)
-}
-
-// regValue parses `reg query <key> /v <name>` output: the line that names
-// the value, then its REG_ type, then the data.
-func regValue(out []byte, name string) (string, bool) {
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 || !strings.EqualFold(f[0], name) || !strings.HasPrefix(f[1], "REG_") {
-			continue
-		}
-		i := strings.Index(line, f[1])
-		return strings.TrimSpace(line[i+len(f[1]):]), true
-	}
-	return "", false
 }
 
 // versionDir returns the highest version-named subdirectory of dir, as
