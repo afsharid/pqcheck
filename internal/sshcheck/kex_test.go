@@ -318,14 +318,14 @@ func TestClassifyEvidenceAndFix(t *testing.T) {
 			// This Mac's default (docs/FACTS.md).
 			[]string{"ecdh-sha2-nistp256", "mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"},
 			"first preference: ecdh-sha2-nistp256; effective order: ecdh-sha2-nistp256,mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
-			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com",
+			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com" + sharedWarning,
 			finding.Unprotected,
 		},
 		{
 			// An older client that lists only sntrup.
 			[]string{"curve25519-sha256", "sntrup761x25519-sha512@openssh.com"},
 			"first preference: curve25519-sha256; effective order: curve25519-sha256,sntrup761x25519-sha512@openssh.com",
-			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^sntrup761x25519-sha512@openssh.com",
+			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^sntrup761x25519-sha512@openssh.com" + sharedWarning,
 			finding.Unprotected,
 		},
 		{
