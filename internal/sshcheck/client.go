@@ -245,19 +245,24 @@ func scanFile(path, baseDir string, depth int) error {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for n := 1; sc.Scan(); n++ {
-		words := configWords(sc.Text())
-		if len(words) == 0 {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		switch strings.ToLower(words[0]) {
+		switch keyword, rest := splitKeyword(line); keyword {
 		case "match":
-			for _, w := range words[1:] {
-				if lw := strings.ToLower(w); lw == "exec" || lw == "!exec" {
-					return fmt.Errorf("%w (%s line %d)", errMatchExec, path, n)
-				}
+			// Deliberately cruder than OpenSSH's parser: any "exec" left
+			// after removing quotes and backslashes counts. A false alarm
+			// costs an unknown; a miss runs a command.
+			if strings.Contains(rest, "exec") {
+				return fmt.Errorf("%w (%s line %d)", errMatchExec, path, n)
 			}
 		case "include":
-			for _, pat := range words[1:] {
+			pats, err := includePatterns(line)
+			if err != nil {
+				return fmt.Errorf("%s line %d: %w", path, n, err)
+			}
+			for _, pat := range pats {
 				if err := scanInclude(pat, baseDir, depth); err != nil {
 					return err
 				}
@@ -270,13 +275,89 @@ func scanFile(path, baseDir string, depth int) error {
 	return nil
 }
 
+// splitKeyword drops every quote and backslash, lowercases the line and
+// splits it at the first space, tab or "=".
+func splitKeyword(line string) (keyword, rest string) {
+	l := strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(line))
+	i := strings.IndexAny(l, " \t=")
+	if i < 0 {
+		return l, ""
+	}
+	return l[:i], l[i+1:]
+}
+
+// includePatterns returns the paths of one Include line. Both quote kinds
+// group. Anything pqcheck cannot resolve the way ssh would is an error, so
+// the result becomes unknown.
+func includePatterns(line string) ([]string, error) {
+	var words []string
+	var cur strings.Builder
+	var quote rune
+	have := false
+	flush := func() {
+		if have {
+			words = append(words, cur.String())
+		}
+		cur.Reset()
+		have = false
+	}
+	rs := []rune(line)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '\\':
+			if i+1 < len(rs) && (rs[i+1] == '"' || rs[i+1] == '\'') {
+				return nil, fmt.Errorf("cannot resolve Include: backslash before a quote")
+			}
+			if runtime.GOOS != "windows" {
+				return nil, fmt.Errorf("cannot resolve Include: backslash in %q", line)
+			}
+			cur.WriteRune(r)
+			have = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, have = r, true
+		case r == ' ' || r == '\t':
+			flush()
+		case r == '=' && len(words) == 0:
+			flush()
+		case r == '#' && !have:
+			flush()
+			return words[min(1, len(words)):], nil
+		default:
+			cur.WriteRune(r)
+			have = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("cannot resolve Include: unclosed quote in %q", line)
+	}
+	flush()
+	if len(words) == 0 {
+		return nil, nil
+	}
+	return words[1:], nil
+}
+
 func scanInclude(pat, baseDir string, depth int) error {
 	if strings.Contains(pat, "%") || strings.Contains(pat, "${") {
 		return fmt.Errorf("cannot resolve ssh config Include %q without running ssh's token expansion", pat)
 	}
-	if pat == "~" || strings.HasPrefix(pat, "~/") {
+	if strings.HasPrefix(pat, "~") {
 		home, _ := os.UserHomeDir()
-		pat = filepath.Join(home, pat[1:])
+		switch {
+		case pat == "~":
+			pat = home
+		case strings.HasPrefix(pat, "~/"), runtime.GOOS == "windows" && strings.HasPrefix(pat, `~\`):
+			pat = filepath.Join(home, pat[2:])
+		default:
+			return fmt.Errorf("cannot resolve ssh config Include %q (~user form)", pat)
+		}
 	} else if !filepath.IsAbs(pat) {
 		pat = filepath.Join(baseDir, pat)
 	}
@@ -290,42 +371,4 @@ func scanInclude(pat, baseDir string, depth int) error {
 		}
 	}
 	return nil
-}
-
-// configWords splits one ssh_config line into words. It honours double
-// quotes, drops comments and accepts "Keyword=value".
-func configWords(line string) []string {
-	line = strings.TrimSpace(line)
-	if line == "" || strings.HasPrefix(line, "#") {
-		return nil
-	}
-	var words []string
-	var cur strings.Builder
-	inQuote, have := false, false
-	flush := func() {
-		if have {
-			words = append(words, cur.String())
-		}
-		cur.Reset()
-		have = false
-	}
-	for i, r := range line {
-		switch {
-		case r == '"':
-			inQuote = !inQuote
-			have = true
-		case !inQuote && (r == ' ' || r == '\t'):
-			flush()
-		case !inQuote && r == '=' && len(words) == 0:
-			flush()
-		case !inQuote && r == '#' && !have && i > 0:
-			flush()
-			return words
-		default:
-			cur.WriteRune(r)
-			have = true
-		}
-	}
-	flush()
-	return words
 }

@@ -192,26 +192,49 @@ func TestPrescanFindsMatchExec(t *testing.T) {
 	if err := prescan("/fake/ssh", redhat); err != nil {
 		t.Fatalf("Match final all: %v", err)
 	}
+	write(filepath.Join(inc, "a.conf"), "Host x\n  Match all exec \"y\"\n")
 	for name, body := range map[string]string{
-		"plain":   "Match exec \"touch x\"\n",
-		"negated": "match host a !exec \"x\"\n",
-		"equals":  "Match=exec x\n",
-		"include": "Include " + filepath.ToSlash(filepath.Join(inc, "*.conf")) + "\n",
+		"plain":          "Match exec \"touch x\"\n",
+		"negated":        "match host a !exec \"x\"\n",
+		"equals":         "Match=exec x\n",
+		"exec equals":    "Match exec=\"touch x\"\n",
+		"single quotes":  "Match 'exec' 'touch x'\n",
+		"quoted keyword": "\"Match\" exec \"x\"\n",
+		"backslash":      "Match e\\xec x\n",
+		"include":        "Include " + filepath.ToSlash(filepath.Join(inc, "*.conf")) + "\n",
+		"include dquote": "Include \"" + filepath.ToSlash(filepath.Join(inc, "a.conf")) + "\"\n",
+		"include squote": "Include '" + filepath.ToSlash(filepath.Join(inc, "a.conf")) + "'\n",
+		"include equals": "Include=" + filepath.ToSlash(filepath.Join(inc, "a.conf")) + "\n",
 	} {
-		p := filepath.Join(dir, name)
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
 		write(p, body)
-		if name == "include" {
-			write(filepath.Join(inc, "a.conf"), "Host x\n  Match all exec \"y\"\n")
-		}
 		if err := prescan("/fake/ssh", p); !errors.Is(err, errMatchExec) {
 			t.Errorf("%s: err = %v, want errMatchExec", name, err)
 		}
 	}
 	// An Include pqcheck cannot resolve is an error, so the result is unknown.
-	tok := filepath.Join(dir, "token")
-	write(tok, "Include ~/.ssh/%h.conf\n")
-	if err := prescan("/fake/ssh", tok); err == nil {
-		t.Error("unresolvable Include: no error")
+	bad := map[string]string{
+		"token":         "Include ~/.ssh/%h.conf\n",
+		"env":           "Include ${HOME}/x\n",
+		"tilde user":    "Include ~root/x\n",
+		"unclosed":      "Include \"/tmp/x\n",
+		"escaped quote": "Include \\\"/tmp/x\\\"\n",
+	}
+	if runtime.GOOS != "windows" {
+		bad["backslash"] = "Include /tmp/a\\ b\n"
+	}
+	for name, body := range bad {
+		p := filepath.Join(dir, "bad-"+strings.ReplaceAll(name, " ", "-"))
+		write(p, body)
+		if err := prescan("/fake/ssh", p); err == nil || errors.Is(err, errMatchExec) {
+			t.Errorf("%s: err = %v, want an unresolvable-Include error", name, err)
+		}
+	}
+	// A host pattern containing "exec" is a false alarm pqcheck accepts.
+	fa := filepath.Join(dir, "false-alarm")
+	write(fa, "Match host executor.example\n")
+	if err := prescan("/fake/ssh", fa); !errors.Is(err, errMatchExec) {
+		t.Errorf("false alarm: err = %v", err)
 	}
 }
 
