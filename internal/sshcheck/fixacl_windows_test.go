@@ -4,8 +4,12 @@ package sshcheck
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -43,4 +47,37 @@ func TestFixFakeKeepsACLWindows(t *testing.T) {
 	if got := icacls(t, cfg); got != before {
 		t.Fatalf("after undo:\n%s", got)
 	}
+}
+
+// O5. Windows only (CI). A client that reports a system directory by its
+// short name (C:\PROGRA~1) is refused as a home: the textual name is not
+// under a root, but the name EvalSymlinks returns is the long one.
+func TestFixFakeShortNameSystemHomeWindows(t *testing.T) {
+	long := os.Getenv("ProgramFiles")
+	if long == "" {
+		t.Skip("no ProgramFiles")
+	}
+	p, err := syscall.UTF16PtrFromString(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, 512)
+	n, err := syscall.GetShortPathName(p, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) > len(buf) {
+		t.Skipf("no short name for %s: %v", long, err)
+	}
+	short := syscall.UTF16ToString(buf[:n])
+	if strings.EqualFold(short, long) {
+		t.Skipf("%s has no short name", long)
+	}
+	t.Logf("short name %s for %s", short, long)
+	fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
+	fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
+	fc.home = short
+	plan := FixPlan{Target: filepath.Join(short, ".ssh", "config"), Clients: []string{"/fake/bin/ssh"}}
+	err = Fixer{Clients: plan.Clients, Out: &strings.Builder{}}.checkTarget(context.Background(), plan)
+	if !errors.Is(err, errUnsafe) || !strings.Contains(err.Error(), "system directory") {
+		t.Fatalf("checkTarget(%s) = %v", plan.Target, err)
+	}
+	t.Logf("refused: %v", err)
 }
