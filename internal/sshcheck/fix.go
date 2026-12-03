@@ -62,6 +62,7 @@ type FixPlan struct {
 	Hybrids []string
 	Order   string // where the hybrids' order comes from
 	Change  string // one-line description
+	Home    string // set when the home is not the account's: what it is and where it comes from
 	Diff    string
 
 	exists   bool
@@ -87,34 +88,73 @@ type target struct {
 	err     error
 }
 
+// samePath reports whether a and b name the same file. Two names of files
+// that do not exist are the same when their nearest existing ancestors are
+// the same directory (os.SameFile) and the parts below them are equal
+// (case-insensitive on Windows).
 func samePath(a, b string) bool {
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if scanGOOS == "windows" {
-		ca, cb = strings.ToLower(filepath.ToSlash(ca)), strings.ToLower(filepath.ToSlash(cb))
-	}
-	if ca == cb {
+	if eqPath(filepath.Clean(a), filepath.Clean(b)) {
 		return true
 	}
 	fa, err1 := os.Stat(a)
 	fb, err2 := os.Stat(b)
-	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
+	if err1 == nil && err2 == nil {
+		return os.SameFile(fa, fb)
+	}
+	if !errors.Is(err1, os.ErrNotExist) || !errors.Is(err2, os.ErrNotExist) {
+		return false
+	}
+	da, ra, ok1 := existingAncestor(a)
+	db, rb, ok2 := existingAncestor(b)
+	return ok1 && ok2 && eqPath(ra, rb) && os.SameFile(da, db)
+}
+
+func eqPath(a, b string) bool {
+	if scanGOOS == "windows" {
+		return strings.EqualFold(filepath.ToSlash(a), filepath.ToSlash(b))
+	}
+	return a == b
+}
+
+// existingAncestor climbs from p to the nearest ancestor that exists and
+// returns it with the part of p below it.
+func existingAncestor(p string) (os.FileInfo, string, bool) {
+	p, err := filepath.Abs(p)
+	if err != nil {
+		return nil, "", false
+	}
+	var rest []string
+	for {
+		fi, err := os.Stat(p)
+		if err == nil {
+			slices.Reverse(rest)
+			return fi, filepath.Join(rest...), true
+		}
+		parent := filepath.Dir(p)
+		if !errors.Is(err, os.ErrNotExist) || parent == p {
+			return nil, "", false
+		}
+		rest = append(rest, filepath.Base(p))
+		p = parent
+	}
 }
 
 // targets finds the user config of every client and groups the clients
-// that read the same file.
-func (fx Fixer) targets(ctx context.Context) ([]target, error) {
+// that read the same file. It returns every client's target; --ssh is
+// applied by Plan.
+func (fx Fixer) targets(ctx context.Context) ([]target, []string, error) {
 	clients := fx.Clients
 	if clients == nil {
 		clients = Clients()
 	}
 	if fx.SSH != "" && !slices.ContainsFunc(clients, func(c string) bool { return samePath(c, fx.SSH) }) {
 		if !isExecutable(fx.SSH) {
-			return nil, fmt.Errorf("%s is not an executable file", fx.SSH)
+			return nil, nil, fmt.Errorf("%s is not an executable file", fx.SSH)
 		}
 		clients = append(slices.Clone(clients), fx.SSH)
 	}
 	if len(clients) == 0 {
-		return nil, errNoSSH
+		return nil, nil, errNoSSH
 	}
 	var out []target
 	for _, c := range clients {
@@ -139,26 +179,65 @@ func (fx Fixer) targets(ctx context.Context) ([]target, error) {
 			}
 		}
 	}
-	if fx.SSH != "" {
-		out = slices.DeleteFunc(out, func(t target) bool {
-			return !slices.ContainsFunc(t.clients, func(c string) bool { return samePath(c, fx.SSH) })
-		})
-	}
-	return out, nil
+	return out, clients, nil
 }
 
 // Plan audits every client and plans one change per user config. It reads
-// files and runs ssh -V, -Q and -G only; it writes nothing.
+// files and runs ssh -V, -Q and -G only; it writes nothing. When pqcheck
+// cannot tell the user config of some client, it plans no change at all,
+// with or without --ssh: that client may read one of the files.
 func (fx Fixer) Plan(ctx context.Context) ([]FixPlan, error) {
-	ts, err := fx.targets(ctx)
+	ts, clients, err := fx.targets(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var broken []string
+	for _, t := range ts {
+		if t.err != nil {
+			broken = append(broken, fmt.Sprintf("%s (%v)", t.clients[0], t.err))
+		}
+	}
+	if fx.SSH != "" {
+		ts = slices.DeleteFunc(ts, func(t target) bool {
+			return !slices.ContainsFunc(t.clients, func(c string) bool { return samePath(c, fx.SSH) })
+		})
+	}
 	var out []FixPlan
+	if len(broken) > 0 {
+		reason := "pqcheck changes no file while it cannot tell which user config every client reads: " + strings.Join(broken, "; ")
+		if line := manualLine(ctx, clients); line != "" {
+			reason += "; the line to put first by hand, where it applies to hosts without their own settings: " + line
+		}
+		for _, t := range ts {
+			out = append(out, FixPlan{Target: t.path, How: t.how, Clients: t.clients, State: FixRefused, Reason: reason})
+		}
+		return out, nil
+	}
 	for _, t := range ts {
 		out = append(out, fx.plan(ctx, t))
 	}
 	return out, nil
+}
+
+// manualLine is the KexAlgorithms line with the hybrids every client
+// lists, in pqcheck's table order, or "" when that cannot be told.
+func manualLine(ctx context.Context, clients []string) string {
+	var common []string
+	for i, c := range clients {
+		hy, err := clientHybrids(ctx, c)
+		if err != nil {
+			return ""
+		}
+		if i == 0 {
+			common = hy
+		} else {
+			common = slices.DeleteFunc(common, func(n string) bool { return !slices.Contains(hy, n) })
+		}
+	}
+	if len(common) == 0 {
+		return ""
+	}
+	return kexLine(hybridOrder(common, nil))
 }
 
 func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
@@ -167,6 +246,7 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 		p.Reason = t.err.Error()
 		return p
 	}
+	p.Home = fx.homeNote(t)
 	opts := fx.opts()
 	protected := 0
 	first := ""
@@ -272,6 +352,23 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 	return p
 }
 
+// homeNote says so when the home of t is not the account's home.
+func (fx Fixer) homeNote(t target) string {
+	if fx.ConfigFile != "" {
+		return ""
+	}
+	home := filepath.Dir(filepath.Dir(t.path))
+	acct, err := lookupAccountHome()
+	if err == nil && sameDir(acct, home) {
+		return ""
+	}
+	from := "the account database gives no home (" + fmt.Sprint(err) + ")"
+	if err == nil {
+		from = "the account database gives " + acct
+	}
+	return fmt.Sprintf("%s is not this account's home: %s; the path comes from %s (%s)", home, from, strings.Join(t.clients, ", "), t.how)
+}
+
 func orNone(list []string) string {
 	if len(list) == 0 {
 		return "no hybrid"
@@ -339,6 +436,9 @@ func (fx Fixer) printPlan(p FixPlan) {
 		fmt.Fprintf(w, " (path %s)", p.How)
 	}
 	fmt.Fprintf(w, "\n  read by: %s\n", strings.Join(p.Clients, ", "))
+	if p.Home != "" {
+		fmt.Fprintf(w, "  home:    %s\n", p.Home)
+	}
 	for _, f := range p.Before {
 		fmt.Fprintf(w, "  before:  [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
 	}
