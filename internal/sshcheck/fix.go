@@ -1,0 +1,496 @@
+package sshcheck
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/afsharid/pqcheck/internal/finding"
+)
+
+// Exit codes of fix. 0, 1 and 2 keep their meaning from audit and verify.
+const (
+	FixExitOK      = 0 // nothing left to change, every change written and confirmed, or the undo done
+	FixExitNotDone = 1 // some config has no automatic change, a change was refused or rolled back, or no undo was possible
+	FixExitUsage   = 2 // usage error, or output that could not be written (cmd/pqcheck)
+	FixExitFileOp  = 3 // a file operation failed part way; the message names the file
+)
+
+// maxHosts bounds the named hosts Fixer checks before and after a change.
+const maxHosts = 32
+
+// Fixer plans, applies and undoes the SSH change: putting the hybrid key
+// exchanges first in the user config every found client reads.
+type Fixer struct {
+	// Clients replaces Clients(). Tests use it.
+	Clients []string
+	// SSH limits the change to the user config this client reads. Every
+	// other found client that reads the same file still counts.
+	SSH string
+	// ConfigFile is passed to ssh as -F and is then the target for every
+	// client. Tests use it; it must be <dir>/.ssh/config.
+	ConfigFile string
+	// Out receives the report.
+	Out io.Writer
+	// Now stamps backups. Nil means time.Now.
+	Now func() time.Time
+}
+
+// FixState is what a plan says about one user config.
+type FixState int
+
+const (
+	FixNothing FixState = iota // every client that reads it is protected
+	FixPlanned                 // a change is planned
+	FixRefused                 // no automatic change; Reason says why
+)
+
+// FixPlan is the planned change of one user config file.
+type FixPlan struct {
+	Target  string
+	How     HowFound
+	Clients []string
+	Before  []finding.Finding
+	State   FixState
+	Reason  string
+	Hybrids []string
+	Order   string // where the hybrids' order comes from
+	Change  string // one-line description
+	Home    string // set when the home is not the account's: what it is and where it comes from
+	Diff    string
+
+	exists   bool
+	old, new []byte
+	mode     os.FileMode
+	defaults map[string][]string            // client -> default order before
+	hosts    map[string]map[string][]string // client -> named host -> order before
+}
+
+func (fx Fixer) now() time.Time {
+	if fx.Now != nil {
+		return fx.Now()
+	}
+	return time.Now()
+}
+
+func (fx Fixer) opts() Options { return Options{ConfigFile: fx.ConfigFile} }
+
+type target struct {
+	path    string
+	how     HowFound
+	clients []string
+	err     error
+}
+
+// samePath reports whether a and b name the same file. Two names of files
+// that do not exist are the same when their nearest existing ancestors are
+// the same directory (os.SameFile) and the parts below them are equal
+// (case-insensitive on Windows). A name with a ".." element is compared
+// by stat only, so the answer is the system's: POSIX resolves ".." after
+// following any symlink before it, which filepath.Clean does not; Windows
+// removes ".." and the element before it as text before it opens the path
+// (docs/FACTS.md), so there <home>\work\..\.ssh\config is
+// <home>\.ssh\config even when work is a link.
+func samePath(a, b string) bool {
+	if hasDotDot(a) || hasDotDot(b) {
+		fa, err1 := os.Stat(a)
+		fb, err2 := os.Stat(b)
+		return err1 == nil && err2 == nil && os.SameFile(fa, fb)
+	}
+	if eqPath(filepath.Clean(a), filepath.Clean(b)) {
+		return true
+	}
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	if err1 == nil && err2 == nil {
+		return os.SameFile(fa, fb)
+	}
+	if !errors.Is(err1, os.ErrNotExist) || !errors.Is(err2, os.ErrNotExist) {
+		return false
+	}
+	da, ra, ok1 := existingAncestor(a)
+	db, rb, ok2 := existingAncestor(b)
+	return ok1 && ok2 && eqPath(ra, rb) && os.SameFile(da, db)
+}
+
+func hasDotDot(p string) bool {
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..")
+}
+
+func eqPath(a, b string) bool {
+	if scanGOOS == "windows" {
+		return strings.EqualFold(filepath.ToSlash(a), filepath.ToSlash(b))
+	}
+	return a == b
+}
+
+// existingAncestor climbs from p to the nearest ancestor that exists and
+// returns it with the part of p below it.
+func existingAncestor(p string) (os.FileInfo, string, bool) {
+	p, err := filepath.Abs(p)
+	if err != nil {
+		return nil, "", false
+	}
+	var rest []string
+	for {
+		fi, err := os.Stat(p)
+		if err == nil {
+			slices.Reverse(rest)
+			return fi, filepath.Join(rest...), true
+		}
+		parent := filepath.Dir(p)
+		if !errors.Is(err, os.ErrNotExist) || parent == p {
+			return nil, "", false
+		}
+		rest = append(rest, filepath.Base(p))
+		p = parent
+	}
+}
+
+// targets finds the user config of every client and groups the clients
+// that read the same file. It returns every client's target; --ssh is
+// applied by Plan.
+func (fx Fixer) targets(ctx context.Context) ([]target, []string, error) {
+	clients := fx.Clients
+	if clients == nil {
+		clients = Clients()
+	}
+	if fx.SSH != "" && !slices.ContainsFunc(clients, func(c string) bool { return samePath(c, fx.SSH) }) {
+		if !isExecutable(fx.SSH) {
+			return nil, nil, fmt.Errorf("%s is not an executable file", fx.SSH)
+		}
+		clients = append(slices.Clone(clients), fx.SSH)
+	}
+	if len(clients) == 0 {
+		return nil, nil, errNoSSH
+	}
+	var out []target
+	for _, c := range clients {
+		var u UserConfigPath
+		var err error
+		if fx.ConfigFile != "" {
+			u = UserConfigPath{Path: fx.ConfigFile, How: Observed}
+		} else {
+			u, err = UserConfig(ctx, c)
+		}
+		if err != nil {
+			out = append(out, target{clients: []string{c}, err: err})
+			continue
+		}
+		i := slices.IndexFunc(out, func(t target) bool { return t.err == nil && samePath(t.path, u.Path) })
+		if i < 0 {
+			out = append(out, target{path: u.Path, how: u.How, clients: []string{c}})
+		} else {
+			out[i].clients = append(out[i].clients, c)
+			if u.How == Observed {
+				out[i].how = Observed
+			}
+		}
+	}
+	return out, clients, nil
+}
+
+// Plan audits every client and plans one change per user config. It reads
+// files and runs ssh -V, -Q and -G only; it writes nothing. When pqcheck
+// cannot tell the user config of some client, it plans no change at all,
+// with or without --ssh: that client may read one of the files.
+func (fx Fixer) Plan(ctx context.Context) ([]FixPlan, error) {
+	ts, clients, err := fx.targets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var broken []string
+	for _, t := range ts {
+		if t.err != nil {
+			broken = append(broken, fmt.Sprintf("%s (%v)", t.clients[0], t.err))
+		}
+	}
+	if fx.SSH != "" {
+		ts = slices.DeleteFunc(ts, func(t target) bool {
+			return !slices.ContainsFunc(t.clients, func(c string) bool { return samePath(c, fx.SSH) })
+		})
+	}
+	var out []FixPlan
+	if len(broken) > 0 {
+		reason := "pqcheck changes no file while it cannot tell which user config every client reads: " + strings.Join(broken, "; ")
+		if line := manualLine(ctx, clients); line != "" {
+			reason += "; the line to put first by hand, where it applies to hosts without their own settings: " + line
+		}
+		for _, t := range ts {
+			out = append(out, FixPlan{Target: t.path, How: t.how, Clients: t.clients, State: FixRefused, Reason: reason})
+		}
+		return out, nil
+	}
+	for _, t := range ts {
+		out = append(out, fx.plan(ctx, t))
+	}
+	return out, nil
+}
+
+// manualLine is the KexAlgorithms line with the hybrids every client
+// lists, in pqcheck's table order, or "" when that cannot be told.
+func manualLine(ctx context.Context, clients []string) string {
+	var common []string
+	for i, c := range clients {
+		hy, err := clientHybrids(ctx, c)
+		if err != nil {
+			return ""
+		}
+		if i == 0 {
+			common = hy
+		} else {
+			common = slices.DeleteFunc(common, func(n string) bool { return !slices.Contains(hy, n) })
+		}
+	}
+	if len(common) == 0 {
+		return ""
+	}
+	return kexLine(hybridOrder(common, nil))
+}
+
+func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
+	p := FixPlan{Target: t.path, How: t.how, Clients: t.clients, State: FixRefused}
+	if t.err != nil {
+		p.Reason = t.err.Error()
+		return p
+	}
+	p.Home = fx.homeNote(t)
+	opts := fx.opts()
+	protected := 0
+	first := ""
+	for _, c := range t.clients {
+		f := auditClient(ctx, c, opts)
+		p.Before = append(p.Before, f)
+		switch f.Status {
+		case finding.Unknown:
+			p.Reason = "pqcheck changes nothing it cannot measure: the audit of " + c + " is unknown (" + f.Detail + ")"
+			return p
+		case finding.Protected:
+			protected++
+		default:
+			if first == "" {
+				first = c
+			}
+		}
+	}
+	if protected == len(t.clients) {
+		p.State, p.Reason = FixNothing, "every client that reads it already prefers a hybrid exchange"
+		return p
+	}
+
+	// Names every client lists: an unknown name in the file stops a client
+	// from reading the config at all (docs/FACTS.md).
+	var common []string
+	var lists []string
+	for i, c := range t.clients {
+		hy, err := clientHybrids(ctx, c)
+		if err != nil {
+			p.Reason = "ssh -Q kex failed for " + c + ": " + err.Error()
+			return p
+		}
+		lists = append(lists, fmt.Sprintf("%s lists %s", c, orNone(hy)))
+		if i == 0 {
+			common = hy
+		} else {
+			common = slices.DeleteFunc(common, func(n string) bool { return !slices.Contains(hy, n) })
+		}
+	}
+	if len(common) == 0 {
+		p.Reason = "no hybrid exchange is listed by every client that reads this file (" + strings.Join(lists, "; ") +
+			"); a name one of them does not know would stop it from reading the config, so pqcheck suggests no line; upgrade the client without one"
+		return p
+	}
+	p.defaults = map[string][]string{}
+	p.hosts = map[string]map[string][]string{}
+	for _, c := range t.clients {
+		r, err := Resolve(ctx, c, placeholderA, opts, noCanonicalize...)
+		if err != nil {
+			p.Reason = "cannot read the default order of " + c + ": " + err.Error()
+			return p
+		}
+		p.defaults[c] = r.Kex
+	}
+	// The first unprotected client's built-in default decides the order,
+	// then the table. `ssh -Q kex` order is not a preference and is not used.
+	builtin, berr := builtinKex(ctx, first)
+	p.Hybrids = hybridOrder(common, builtin)
+	if berr != nil {
+		p.Order = "pqcheck's table order (" + first + ": " + berr.Error() + ")"
+	} else {
+		p.Order = "as in the built-in default of " + first + " (ssh -F none -G), then pqcheck's table order"
+	}
+
+	fi, err := os.Lstat(t.path)
+	switch {
+	case err == nil:
+		p.exists, p.mode = true, fi.Mode().Perm()
+		if p.old, err = os.ReadFile(t.path); err != nil {
+			p.Reason = "cannot read " + t.path + ": " + err.Error()
+			return p
+		}
+	case errors.Is(err, os.ErrNotExist):
+		p.mode = 0o600
+	default:
+		p.Reason = "cannot read " + t.path + ": " + err.Error()
+		return p
+	}
+	p.new, p.Change, err = editConfig(p.old, p.Hybrids)
+	if err != nil {
+		p.Reason = err.Error() + "; the line to put first for hosts without their own settings: " + kexLine(p.Hybrids)
+		return p
+	}
+	p.Diff = unifiedDiff(filepath.ToSlash(t.path), p.old, p.exists, p.new)
+
+	hosts := literalHosts(p.old)
+	if len(hosts) > maxHosts {
+		hosts = hosts[:maxHosts]
+	}
+	for _, c := range t.clients {
+		p.hosts[c] = map[string][]string{}
+		for _, h := range hosts {
+			r, err := Resolve(ctx, c, h, Options{ConfigFile: fx.ConfigFile}, noCanonicalize...)
+			if err != nil {
+				p.Reason = "cannot read the settings of host " + h + " with " + c + ": " + err.Error()
+				return p
+			}
+			p.hosts[c][h] = r.Kex
+		}
+	}
+	p.State, p.Reason = FixPlanned, ""
+	return p
+}
+
+// homeNote says so when the home of t is not the account's home.
+func (fx Fixer) homeNote(t target) string {
+	if fx.ConfigFile != "" {
+		return ""
+	}
+	home := filepath.Dir(filepath.Dir(t.path))
+	acct, err := lookupAccountHome()
+	if err == nil && sameDir(acct, home) {
+		return ""
+	}
+	from := "the account database gives no home (" + fmt.Sprint(err) + ")"
+	if err == nil {
+		from = "the account database gives " + acct
+	}
+	return fmt.Sprintf("%s is not this account's home: %s; the path comes from %s (%s)", home, from, strings.Join(t.clients, ", "), t.how)
+}
+
+func orNone(list []string) string {
+	if len(list) == 0 {
+		return "no hybrid"
+	}
+	return strings.Join(list, ",")
+}
+
+// builtinKex returns the client's built-in key exchange order. With -F none
+// ssh reads no config file, and -G opens no connection (docs/FACTS.md).
+func builtinKex(ctx context.Context, c string) ([]string, error) {
+	args := append([]string{"-F", "none"}, noCanonicalize...)
+	o, _, err := runSSH(ctx, c, append(args, "-G", placeholderA)...)
+	if err != nil {
+		return nil, fmt.Errorf("ssh -F none -G failed: %v", err)
+	}
+	k := ParseG(string(o)).Kex
+	if len(k) == 0 {
+		return nil, errors.New("ssh -F none -G printed no kexalgorithms line")
+	}
+	return k, nil
+}
+
+// hybridOrder orders the candidates: those in the client's built-in
+// default first, in its order, then the rest in kexTable's order.
+func hybridOrder(cands, builtin []string) []string {
+	var out []string
+	for _, n := range builtin {
+		if slices.Contains(cands, n) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	for _, e := range kexTable {
+		if slices.Contains(cands, e.name) && !slices.Contains(out, e.name) {
+			out = append(out, e.name)
+		}
+	}
+	return out
+}
+
+// clientHybrids returns the hybrids in kexTable that `ssh -Q kex` lists.
+func clientHybrids(ctx context.Context, c string) ([]string, error) {
+	o, _, err := runSSH(ctx, c, "-Q", "kex")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, n := range strings.Fields(string(o)) {
+		if KindOf(n) == Hybrid && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+const otherClients = "an ssh program pqcheck did not find that reads this file must know these names too, or it stops reading the config"
+
+func (fx Fixer) printPlan(p FixPlan) {
+	w := fx.Out
+	where := p.Target
+	if where == "" {
+		where = "(not found)"
+	}
+	fmt.Fprintf(w, "ssh user config: %s", where)
+	if p.How != "" {
+		fmt.Fprintf(w, " (path %s)", p.How)
+	}
+	fmt.Fprintf(w, "\n  read by: %s\n", strings.Join(p.Clients, ", "))
+	if p.Home != "" {
+		fmt.Fprintf(w, "  home:    %s\n", p.Home)
+	}
+	for _, f := range p.Before {
+		fmt.Fprintf(w, "  before:  [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+	}
+	switch p.State {
+	case FixNothing:
+		fmt.Fprintf(w, "  no change: %s\n", p.Reason)
+	case FixRefused:
+		fmt.Fprintf(w, "  no automatic change: %s\n", p.Reason)
+	case FixPlanned:
+		fmt.Fprintf(w, "  planned change: %s\n  hybrid order: %s\n  note: %s\n%s", p.Change, p.Order, otherClients, p.Diff)
+	}
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func (fx Fixer) footer() {
+	fmt.Fprintln(fx.Out, "pqcheck changes SSH configuration only; browsers and the other audited items have no automatic fix (run `pqcheck audit` for advice).")
+}
+
+// Show prints the plan and writes nothing.
+func (fx Fixer) Show(ctx context.Context) int {
+	plans, err := fx.Plan(ctx)
+	if err != nil {
+		fmt.Fprintln(fx.Out, "pqcheck fix:", err)
+		return FixExitNotDone
+	}
+	code := FixExitOK
+	for _, p := range plans {
+		fx.printPlan(p)
+		if p.State == FixRefused {
+			code = FixExitNotDone
+		}
+	}
+	fx.footer()
+	return code
+}

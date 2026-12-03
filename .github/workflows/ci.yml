@@ -22,7 +22,10 @@ jobs:
       - run: go vet ./...
       # -v keeps the real-ssh Match exec test's per-client log in the output.
       - run: go test -v -count=1 ./...
-      - run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
+      # Built even when a step above failed, so the evidence steps below
+      # still run; the job stays red.
+      - if: ${{ !cancelled() }}
+        run: go build -o pqcheck-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/pqcheck
       # Puts this runner's audit evidence in the log. Exit 0 or 1 with valid
       # JSON passes; 2 or more (usage error, crash) fails the job.
       - name: audit --json on this runner
@@ -63,6 +66,41 @@ jobs:
             sleep 10
           done
           exit 1
+      # The wrong-protected report on bd1f658: $HOME elsewhere or unset must
+      # not make audit read the wrong user config. Real OpenSSH 10.0p2
+      # (golang:1.27) and 9.2p1 (buildpack-deps:bookworm-scm), no network.
+      - name: account home repro (Docker)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: scripts/account-home-repro.sh golang:1.27 buildpack-deps:bookworm-scm
+      # PLAN Phase 3 "Done when", with the real client and a real (container)
+      # home: unprotected -> fix --apply -> protected -> fix --undo -> cmp.
+      - name: fix end to end (Docker)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: scripts/fix-e2e.sh golang:1.27 buildpack-deps:bookworm-scm
+      # The same flow in this runner's own, disposable home, which must have
+      # no ~/.ssh/config: a skipped round trip proves nothing, so an existing
+      # one fails the step. The default there is classical because of
+      # /etc/ssh/crypto.conf, so audit starts unprotected.
+      - name: fix end to end (macOS runner home)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          if [ "${GITHUB_ACTIONS:-}" != true ]; then
+            echo "FAIL: this step writes ~/.ssh and runs only in GitHub Actions; nothing was touched"; exit 1
+          fi
+          if [ -e "$HOME/.ssh/config" ]; then
+            echo "FAIL: $HOME/.ssh/config exists on this runner; the round trip needs a home without one"; exit 1
+          fi
+          had_dir=no; [ -d "$HOME/.ssh" ] && had_dir=yes
+          bash scripts/ssh-verdict.sh before unprotected ./pqcheck-ci /usr/bin/ssh
+          ./pqcheck-ci fix --ssh /usr/bin/ssh
+          ./pqcheck-ci fix --apply --ssh /usr/bin/ssh
+          cat "$HOME/.ssh/config"
+          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci /usr/bin/ssh
+          ./pqcheck-ci fix --undo --ssh /usr/bin/ssh
+          test ! -e "$HOME/.ssh/config"
+          if [ $had_dir = no ]; then test ! -e "$HOME/.ssh"; fi
+          echo "macOS runner round trip ok"
       # Information only: the server may change. Exit 0 or 1 passes.
       - name: verify tls github.com (information)
         shell: bash
@@ -75,27 +113,85 @@ jobs:
       # The bash step above finds Git for Windows' ssh first. This one shows
       # every ssh on PATH and the Windows OpenSSH client itself.
       - name: Windows ssh clients
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           Get-Command ssh -All | Format-Table -AutoSize Source, Version
           $builtin = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-          if (Test-Path $builtin) {
-            # ssh -V writes to stderr; 2>&1 keeps it in the log.
-            & $builtin -V 2>&1 | Write-Output
-            if ($LASTEXITCODE -ne 0) { Write-Output "ssh -V exit $LASTEXITCODE"; exit 1 }
-            $kex = & $builtin -Q kex
-            if ($LASTEXITCODE -ne 0 -or -not $kex) { Write-Output "ssh -Q kex exit $LASTEXITCODE or empty"; exit 1 }
-            $kex | Write-Output
-            $g = & $builtin -G pqcheck.invalid 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $g) { Write-Output "ssh -G exit $LASTEXITCODE or empty"; exit 1 }
-            $g | Select-String '^kexalgorithms '
-          } else {
-            Write-Output "no $builtin"
+          if (-not (Test-Path $builtin)) { Write-Output "no $builtin"; exit 1 }
+          # ssh -V writes to stderr; 2>&1 keeps it in the log.
+          & $builtin -V 2>&1 | Write-Output
+          if ($LASTEXITCODE -ne 0) { Write-Output "ssh -V exit $LASTEXITCODE"; exit 1 }
+          $kex = & $builtin -Q kex
+          if ($LASTEXITCODE -ne 0 -or -not $kex) { Write-Output "ssh -Q kex exit $LASTEXITCODE or empty"; exit 1 }
+          $kex | Write-Output
+          $g = & $builtin -G pqcheck.invalid 2>$null
+          if ($LASTEXITCODE -ne 0 -or -not $g) { Write-Output "ssh -G exit $LASTEXITCODE or empty"; exit 1 }
+          $line = $g | Select-String '^kexalgorithms '
+          if (-not $line) { Write-Output "no kexalgorithms line in ssh -G output"; exit 1 }
+          $line | Write-Output
+          # Evidence for docs/FACTS.md: the release line and the config
+          # files each client logs with -v, which audit relies on.
+          $git = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr\bin\ssh.exe'
+          foreach ($c in @($builtin, $git)) {
+            if (-not (Test-Path $c)) { Write-Output "no $c"; continue }
+            Write-Output "== $c -v -G"
+            # Both release line forms: "debug1: OpenSSH_..." (10.0 and later)
+            # and plain "OpenSSH_..." (before 10.0). Whole lines, as strings.
+            & $c -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | ForEach-Object { "$_" } |
+              Where-Object { $_ -match '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' } |
+              ForEach-Object { Write-Output $_ }
+            # Information only, never fails the step: does this client take
+            # -F none, and what is its built-in default (fix orders the
+            # hybrids by it)?
+            $o = & $c -F none -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | ForEach-Object { "$_" }
+            $rc = $LASTEXITCODE
+            Write-Output "== $c -F none -o CanonicalizeHostname=no -G pqcheck.invalid: exit $rc"
+            $o | Where-Object { $rc -ne 0 -or $_ -match '^(userknownhostsfile|kexalgorithms) ' } |
+              Select-Object -First 10 | ForEach-Object { Write-Output $_ }
           }
+          $nss = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'etc\nsswitch.conf'
+          if (Test-Path $nss) { Write-Output "== $nss"; Get-Content $nss | Select-String '^db_home' | Write-Output }
+          Write-Output "HOME=$env:HOME USERPROFILE=$env:USERPROFILE"
           ./pqcheck-ci.exe audit --json | Tee-Object -FilePath audit-pwsh.json
           $code = $LASTEXITCODE
           Write-Output "exit code: $code"
           if ($code -ge 2) { exit 1 }
-          $null = Get-Content audit-pwsh.json -Raw | ConvertFrom-Json
+          $d = Get-Content audit-pwsh.json -Raw | ConvertFrom-Json
+          # Expected on this image: the built-in client classical, Git's
+          # hybrid. An unknown for either means a check misread it.
+          $want = @{ $builtin = 'unprotected'; $git = 'protected' }
+          foreach ($c in $want.Keys) {
+            $f = $d | Where-Object { $_.id -eq 'ssh.kex' -and $_.client -ieq $c }
+            if (-not $f) { Write-Output "no ssh.kex finding for $c"; exit 1 }
+            Write-Output "$c -> $($f.status) ($($f.detail))"
+            if ($f.status -ne $want[$c]) { Write-Output "want $($want[$c])"; exit 1 }
+          }
           exit 0
+      # PLAN Phase 3 on Windows with Git's ssh: HOME points at a temporary
+      # home outside %TEMP% (Git's MSYS mounts %TEMP% as /tmp, a path
+      # pqcheck does not map), with a CRLF config.
+      - name: fix end to end (Windows, Git ssh)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          git_ssh='C:/Program Files/Git/usr/bin/ssh.exe'
+          test -f "$git_ssh"
+          home_u="$(cygpath -u "$RUNNER_TEMP")/pqfix-home"
+          mkdir -p "$home_u/.ssh"
+          printf 'Host *\r\n    KexAlgorithms curve25519-sha256\r\n' > "$home_u/.ssh/config"
+          cp "$home_u/.ssh/config" orig-config
+          export HOME="$(cygpath -m "$home_u")"
+          echo "HOME=$HOME"
+          echo "== how Git's ssh writes the user config path"
+          "$git_ssh" -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | grep -E '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' || true
+          "$git_ssh" -F none -o CanonicalizeHostname=no -G pqcheck.invalid | grep '^userknownhostsfile' || true
+          bash scripts/ssh-verdict.sh before unprotected ./pqcheck-ci.exe "$git_ssh"
+          ./pqcheck-ci.exe fix --ssh "$git_ssh"
+          cmp orig-config "$home_u/.ssh/config"
+          ./pqcheck-ci.exe fix --apply --ssh "$git_ssh"
+          od -c "$home_u/.ssh/config" | head -5
+          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci.exe "$git_ssh"
+          ./pqcheck-ci.exe fix --undo --ssh "$git_ssh"
+          cmp orig-config "$home_u/.ssh/config"
+          echo "Windows Git ssh round trip ok"

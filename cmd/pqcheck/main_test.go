@@ -178,3 +178,83 @@ func TestVerifyTLSArgs(t *testing.T) {
 		t.Fatalf("exit %d output %q err %v", code, out, err)
 	}
 }
+
+type stubFixer struct {
+	t    *testing.T
+	code int
+	ran  *string
+	out  io.Writer
+}
+
+func (s stubFixer) Show(context.Context) int {
+	*s.ran = "show"
+	io.WriteString(s.out, "x\n")
+	return s.code
+}
+func (s stubFixer) Apply(context.Context) int {
+	*s.ran = "apply"
+	io.WriteString(s.out, "x\n")
+	return s.code
+}
+func (s stubFixer) Undo(context.Context) int {
+	*s.ran = "undo"
+	io.WriteString(s.out, "x\n")
+	return s.code
+}
+
+func stubFix(t *testing.T, code int) (*string, *string) {
+	t.Helper()
+	ran, gotSSH := new(string), new(string)
+	old := newFixer
+	newFixer = func(sshPath string, out io.Writer) fixer {
+		*gotSSH = sshPath
+		return stubFixer{t: t, code: code, ran: ran, out: out}
+	}
+	t.Cleanup(func() { newFixer = old })
+	return ran, gotSSH
+}
+
+// The fix exit codes in --help are the contract; this pins them and the
+// flags that pick the mode.
+func TestFixArgsAndExitCodes(t *testing.T) {
+	for _, want := range []string{"fix exit codes: 0 done or nothing to change, 1 some config not changed,", "2 usage error or output that\ncould not be written, 3 a file operation failed part way"} {
+		if !strings.Contains(usage, want) {
+			t.Fatalf("usage no longer states %q", want)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		mode string
+	}{
+		{[]string{"fix"}, "show"}, {[]string{"fix", "--apply"}, "apply"}, {[]string{"fix", "--undo"}, "undo"},
+		{[]string{"fix", "--apply", "--ssh", "/x/ssh"}, "apply"},
+	} {
+		for _, code := range []int{0, 1, 3} {
+			ran, ssh := stubFix(t, code)
+			if got, _, _ := runArgs(c.args...); got != code || *ran != c.mode {
+				t.Errorf("%v: exit %d mode %q, want %d %q", c.args, got, *ran, code, c.mode)
+			}
+			if strings.Contains(strings.Join(c.args, " "), "/x/ssh") && *ssh != "/x/ssh" {
+				t.Errorf("--ssh not passed: %q", *ssh)
+			}
+		}
+	}
+	for _, args := range [][]string{{"fix", "--apply", "--undo"}, {"fix", "extra"}, {"fix", "--nosuch"}} {
+		ran, _ := stubFix(t, 0)
+		if got, _, _ := runArgs(args...); got != 2 || *ran != "" {
+			t.Errorf("%v: exit %d ran %q, want 2 and nothing run", args, got, *ran)
+		}
+	}
+	if !strings.Contains(usage, "Output that could not be written turns 0 into 2; 1 and 3 stay.") {
+		t.Fatal("usage no longer states the exit code precedence")
+	}
+	// Unwritable output: 0 becomes 2, while 1 and 3 say more and stay.
+	for _, c := range []struct{ base, want int }{{0, 2}, {1, 1}, {3, 3}} {
+		for _, args := range [][]string{{"fix"}, {"fix", "--apply"}, {"fix", "--undo"}} {
+			ran, _ := stubFix(t, c.base)
+			if code := run(args, failWriter{}, io.Discard); code != c.want || *ran == "" {
+				t.Errorf("%v, unwritable output, fix returned %d: exit %d, want %d", args, c.base, code, c.want)
+			}
+		}
+	}
+}

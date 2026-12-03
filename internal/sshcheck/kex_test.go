@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,8 +74,34 @@ func TestClassifyUnlistedFirst(t *testing.T) {
 	}
 }
 
-// fakeSSH replaces the ssh runner for one test.
+// releaseLines are the two forms of ssh's -v release line: OpenSSH 10.0
+// and later, and 8.9 to 9.9 (docs/FACTS.md).
+var releaseLines = map[string]string{
+	"debug1": "debug1: OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.9 29 Sep 2026\n",
+	"plain":  "OpenSSH_9.2p1 Debian-2+deb12u10, OpenSSL 3.0.22 25 Aug 2026\n",
+}
+
+// fakeRelease is the release line fakeSSH writes; tests may switch it.
+var fakeRelease = releaseLines["debug1"]
+
+// fakeSSH replaces the ssh runner for one test. For a -G run whose fn
+// returns no stderr, it writes what real `ssh -v` logs: fakeRelease and
+// the -F file, when one is given and exists. fakeSSHRaw leaves stderr alone.
 func fakeSSH(t *testing.T, fn func(args ...string) (stdout, stderr string, err error)) {
+	t.Helper()
+	fakeSSHRaw(t, func(args ...string) (string, string, error) {
+		o, e, err := fn(args...)
+		if e == "" && err == nil && slices.Contains(args, "-G") {
+			e = fakeRelease
+			if i := slices.Index(args, "-F"); i >= 0 && exists(args[i+1]) {
+				e += readPrefix + args[i+1] + "\n"
+			}
+		}
+		return o, e, err
+	})
+}
+
+func fakeSSHRaw(t *testing.T, fn func(args ...string) (stdout, stderr string, err error)) {
 	t.Helper()
 	old := runSSH
 	runSSH = func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
@@ -291,14 +318,14 @@ func TestClassifyEvidenceAndFix(t *testing.T) {
 			// This Mac's default (docs/FACTS.md).
 			[]string{"ecdh-sha2-nistp256", "mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"},
 			"first preference: ecdh-sha2-nistp256; effective order: ecdh-sha2-nistp256,mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
-			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com",
+			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com" + sharedWarning,
 			finding.Unprotected,
 		},
 		{
 			// An older client that lists only sntrup.
 			[]string{"curve25519-sha256", "sntrup761x25519-sha512@openssh.com"},
 			"first preference: curve25519-sha256; effective order: curve25519-sha256,sntrup761x25519-sha512@openssh.com",
-			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^sntrup761x25519-sha512@openssh.com",
+			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^sntrup761x25519-sha512@openssh.com" + sharedWarning,
 			finding.Unprotected,
 		},
 		{

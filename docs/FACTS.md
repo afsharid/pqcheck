@@ -697,10 +697,549 @@ builds; the same on macOS, Windows and Linux unless noted.
   own TLS code (BoringSSL, NSS), so this setting does not decide their
   result.
 
+### Which config files ssh reads (checked 2026-12-03)
+
+Sources: openssh-portable tag `V_10_0_P2`; PowerShell/openssh-portable
+branch `latestw_all` at 0172cc6adb99d8b4324b8f0391b5b1fd6f39b2c6;
+git-for-windows/msys2-runtime `main` at 2fa60dfed72f45387dbc5be45752a4a6f80642d1.
+
+- The user config is `<pw_dir>/.ssh/config` with `pw = getpwuid(getuid())`
+  (ssh.c line 716 and `process_config_files`, lines 579-583). `$HOME` plays
+  no part. The system file (`_PATH_HOST_CONFIG_FILE`, `SSHDIR "/ssh_config"`)
+  is read after it (line 587). With `-F`, only that file (lines 570-576).
+- readconf.c `read_config_file_depth`: `fopen` failing returns 0 silently
+  (line 2576), so a missing or unopenable file is not logged; an opened one
+  is logged as `debug("Reading configuration data %.200s", filename)`
+  (line 2589). The path is cut at 200 bytes.
+- The release line comes in two forms (ssh.c, read at each tag):
+  - `V_8_9_P1` line 1143, `V_9_2_P1` line 1156, `V_9_6_P1` and `V_9_9_P1`
+    line 1205: `if (debug_flag) logit("%s, %s", SSH_RELEASE,
+    SSH_OPENSSL_VERSION);`, printed without a prefix: `OpenSSH_…`.
+  - `V_10_0_P1` and `V_10_0_P2` line 1210: `debug("%s, %s", SSH_RELEASE,
+    SSH_OPENSSL_VERSION);`, printed as `debug1: OpenSSH_…`.
+  - Tags between these were not read; pqcheck accepts either form.
+  - PowerShell/openssh-portable `latestw_all` (0172cc6, version.h
+    `SSH_WINDOWS_VERSION "OpenSSH_for_Windows_10.5"`) has the `debug()`
+    form at ssh.c line 1193. The 9.5p2 client on the CI runner was built
+    from an older branch that was not read.
+- In V_10_0_P2 the line follows `log_init` (line 1203) and precedes the
+  first `process_config_files` (line 1221). `-v` sets `options.log_level`
+  before any file is read (lines 926-929), so a config `LogLevel` does not
+  silence these lines.
+- A leading `~/` in `Include` goes through `glob(..., GLOB_TILDE)`
+  (readconf.c line 2109); a relative user `Include` is prefixed with
+  `~/.ssh/` (line 2103). OpenSSH's own glob expands `~` with `$HOME`, then
+  `getpwuid` (openbsd-compat/glob.c lines 397-401).
+- Win32-OpenSSH: `pw_dir` is the registry value
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`
+  `ProfileImagePath`, expanded with `ExpandEnvironmentStringsW`, falling back
+  to the Windows directory (contrib/win32/win32compat/pwd.c lines 267-281).
+  `SSHDIR` is `"__PROGRAMDATA__\\ssh"` (contrib/win32/openssh/config.h.vs
+  line 1728); the prefix is matched case-insensitively and replaced by the
+  `ProgramData` environment variable (win32compat/misc.c line 976,
+  w32fd.c line 232). Not seen on a Windows machine whether the debug line
+  prints the placeholder or the resolved path; pqcheck maps both.
+- Git for Windows' MSYS runtime has a home scheme `env` that takes `$HOME`,
+  then `HOMEDRIVE`+`HOMEPATH`, then `USERPROFILE` (winsup/cygwin/uinfo.cc
+  `fetch_home_env`, lines 937-976, and `NSS_SCHEME_ENV`, line 747). Which
+  scheme Git for Windows' shipped `/etc/nsswitch.conf` selects was not read
+  (the file was not found in git-for-windows/build-extra); the runner's
+  copy says `db_home: env windows cygwin desc` (run 47147812867).
+
+Observed on this Mac (OpenSSH_10.5p1) and in Docker `golang:1.27`
+(OpenSSH_10.0p2 Debian-7+deb13u4), `ssh -v -o CanonicalizeHostname=no -G
+pqcheck.invalid`:
+
+- Both print the release line (the `ssh -V` text) first, as
+  `debug1: OpenSSH_…`, then one
+  `debug1: Reading configuration data <path>` per file opened. Mac: the user
+  config, a file it includes, `/etc/ssh/ssh_config`,
+  `/etc/ssh/ssh_config.d/100-macos.conf`, `/etc/ssh/crypto.conf` (a symlink
+  to `crypto/apple.conf`; the link path is logged). Debian with no user
+  config: `/etc/ssh/ssh_config` only.
+- With `HOME=/tmp/other` or `HOME` unset, both still read the account's
+  file (`/Users/<me>/.ssh/config`, `/root/.ssh/config`). On the Mac the user
+  config's one `Include ~/…` line opened nothing with `HOME=/tmp/pqx`: `~`
+  in `Include` follows `$HOME`.
+- An `Include` inside a `Host` block that does not match is still opened and
+  logged (`-F` test file, `Host nomatch` + `Include /tmp/pqx/inc`).
+- `-v` changes one line of `-G` output, `loglevel INFO` to
+  `loglevel DEBUG` (`diff` of both outputs); `kexalgorithms` is unchanged.
+- Docker repro of the bd1f658 report, `scripts/account-home-repro.sh`:
+  ea7ce05 gives `[protected]` for `HOME=/tmp/other` and `HOME` unset, as root
+  and as a normal user; the fixed tree gives `[unknown]` in all four, and
+  keeps `[unprotected]` for a classical user config and `[protected]` with
+  none.
+- Docker `buildpack-deps:bookworm-scm`, `ssh -V`: `OpenSSH_9.2p1
+  Debian-2+deb12u10, OpenSSL 3.0.22 25 Aug 2026`. The first stderr line of
+  `ssh -v -o CanonicalizeHostname=no -G pqcheck.invalid` is that text with
+  no prefix; the next is `debug1: Reading configuration data
+  /etc/ssh/ssh_config`. 5fc9d36 gives `[unknown]` for every case of
+  `scripts/account-home-repro.sh` there (D and E wrong); ea7ce05 gives
+  `[protected]` for B and C; 1d15fb2 passes all 14 cases in this image and
+  in `golang:1.27`. 9.2p1 refuses a config naming `mlkem768x25519-sha256`
+  even in a block that does not apply, so the script's probe block uses
+  `sntrup761x25519-sha512@openssh.com`.
+- Not checked: whether `sudo pqcheck audit` on macOS keeps the caller's
+  `$HOME` (no sudo was run).
+
+Homebrew: Formula/o/openssh.rb (homebrew-core
+15295e0afdaedfa91f0e9cec6ed426c3f2ee0cae, openssh 10.6p2) configures
+`--sysconfdir=#{etc}/ssh` (line 56), and `Formula#etc` is
+`HOMEBREW_PREFIX/"etc"`, outside the Cellar (Homebrew/brew
+d7171904e6325646c94791c131032103a5c548b0, Library/Homebrew/formula.rb
+line 1454). `<prefix>/bin/ssh` links into the Cellar, so the old roots
+(`EvalSymlinks` then `../etc/ssh`) missed `<prefix>/etc/ssh/ssh_config`.
+Homebrew ssh is not installed on this Mac; not run.
+
+### Go `os/user` (checked 2026-12-03, go1.27.4 and go1.26.0 sources)
+
+- Without cgo on Linux, `lookup_unix.go` (build tag
+  `((unix && !android) || …) && ((!cgo && !darwin) || osusergo)`) reads
+  `/etc/passwd` only; NSS sources such as LDAP are not consulted.
+  `LookupId` fails when the uid has no line.
+- `Current` in that build (`lookup_stubs.go`) falls back to
+  `os.UserHomeDir()`, that is `$HOME`, when the lookup fails (line 32).
+  pqcheck therefore calls `LookupId`, which has no such fallback.
+- On macOS `cgo_lookup_syscall.go` (`!osusergo && darwin`) calls libc
+  `getpwuid_r` without cgo.
+- On Windows `LookupId` reads the same `ProfileList\<SID>`
+  `ProfileImagePath` (`findHomeDirInRegistry`, lookup_windows.go line 159),
+  falling back to the profiles directory plus the user name
+  (`getProfilesDirectory`). Go does not expand `REG_EXPAND_SZ`; pqcheck
+  refuses a value containing `%`.
+
+### Go `os.Lstat` and Windows junctions (checked 2026-12-03, go1.27.4 source)
+
+- `$(go env GOROOT)/src/os/types_windows.go`, `fileStat.mode`: for a name
+  surrogate reparse point (`IO_REPARSE_TAG_SYMLINK` or
+  `IO_REPARSE_TAG_MOUNT_POINT`, a junction) it sets no `ModeDir`; for a
+  mount point it adds `ModeIrregular` (the `default` case), for a symlink
+  `ModeSymlink`. `fileStat.Mode` returns the pre-1.23 bits only with
+  `GODEBUG=winsymlink=0`; `internal/godebugs/table.go` lists `winsymlink`
+  as changed in Go 1.23, so with `go 1.26.0` in `go.mod` the new bits are
+  the default. `$(go env GOROOT)/doc/godebug.md` line 378: "As of Go 1.23
+  (`winsymlink=1`), mount points no longer have `os.ModeSymlink` set, and
+  reparse points that are not symlinks, Unix sockets, or dedup files now
+  always have `os.ModeIrregular` set"; at `winsymlink=0` "mount points are
+  treated as symlinks". Either way `Mode().Type()` of a junction is not
+  `ModeDir`, which `plainDir` (`internal/sshcheck/fixwrite.go`) refuses.
+  `TestFixFakeJunctionTarget` (a real `mklink /J` junction) passed on the
+  Windows runner in run 47161915989.
+
+### CI runner, Windows (run 47147812867, 2026-12-03, commit 3c0effd)
+
+Observed on that runner image only. From `gh run view 47147812867 --log`,
+step "Windows ssh clients";
+https://github.com/afsharid/pqcheck/actions/runs/47147812867.
+
+- `C:\Windows\System32\OpenSSH\ssh.exe -V`: `OpenSSH_for_Windows_9.5p2,
+  LibreSSL 3.8.2`. With `-v -o CanonicalizeHostname=no -G pqcheck.invalid`
+  its release line is in the plain form (`OpenSSH_for_Windows_9.5p2, …`,
+  no `debug1: `), and no `Reading configuration data` line follows: the
+  runner has no config file it reads. `-Q kex` lists no hybrid; audit says
+  `unprotected`.
+- `C:\Program Files\Git\usr\bin\ssh.exe`: `debug1: OpenSSH_10.6p1, OpenSSL
+  3.5.9 29 Sep 2026`, then `debug1: Reading configuration data
+  /etc/ssh/ssh_config` (a POSIX path under Git's MSYS root); audit says
+  `protected`.
+- `C:\Program Files\Git\etc\nsswitch.conf`: `db_home: env windows cygwin
+  desc`. In the pwsh step `HOME` is empty and
+  `USERPROFILE=C:\Users\runneradmin`.
+- How either client writes a *user* config path in that log was not seen:
+  the runner has none. From this round the CI step "fix end to end
+  (Windows, Git ssh)" prints it for Git's ssh with `HOME` set.
+
+### The home ssh expands `~` with (checked 2026-12-03, V_10_0_P2)
+
+- The default `UserKnownHostsFile` is `~/.ssh/known_hosts ~/.ssh/known_hosts2`
+  (readconf.c lines 2893-2897, pathnames.h lines 75 and 77). ssh.c line 1556
+  expands it with `tilde_expand_filename(..., getuid())`, and misc.c
+  `tilde_expand` (line 1199) takes `getpwuid(uid)` (line 1239) and prefixes
+  `pw->pw_dir` (line 1247). This is the same `pw_dir` the user config is
+  read from (ssh.c line 579).
+- So `ssh -F none -G <name>` (no config file read; with `-v` it logs no
+  `Reading configuration data` line) prints the client's home in its
+  `userknownhostsfile` line. Observed in Docker `golang:1.27` (OpenSSH_10.0p2)
+  and `buildpack-deps:bookworm-scm` (OpenSSH_9.2p1): `/root/.ssh/known_hosts`
+  for root with `HOME=/root`, `HOME=/tmp/other` and `HOME` unset, and with a
+  user config setting `UserKnownHostsFile /x/y`; `/home/u/.ssh/known_hosts`
+  for user `u` with `HOME=/tmp`. On this Mac (OpenSSH_10.5p1) the account's
+  home with `HOME=/tmp` too.
+- An `Include` restores the including file's Host/Match state afterwards
+  (readconf.c line 2121 saves `*activep`, line 2144 restores it), so a line
+  added after an `Include` belongs to the block it follows in that file.
+
+### `fix` end to end (observed 2026-12-03)
+
+- `scripts/fix-e2e.sh`, Docker `golang:1.27` (OpenSSH_10.0p2) and
+  `buildpack-deps:bookworm-scm` (OpenSSH_9.2p1), normal user, `--network
+  none`: an existing classical config, a CRLF one, one with `HOME=/tmp/other`,
+  and none at all (classical default from a file in the container's
+  `/etc/ssh/ssh_config.d`) each go audit `[unprotected]` → `fix` (no byte
+  changed) → `fix --apply` exit 0 → `[protected]` → `fix --undo` exit 0 →
+  `cmp` identical (or `.ssh` gone again); modes 640 kept, new `.ssh` 700 and
+  config 600; `/etc/ssh` digests unchanged.
+- OpenSSH_9.2p1 there lists `sntrup761x25519-sha512@openssh.com` and no
+  `mlkem768x25519-sha256`, so the line it gets names sntrup only.
+- Since `a412e07` the script also checks the first name of the written
+  line: `mlkem768x25519-sha256` on OpenSSH_10.0p2 and
+  `sntrup761x25519-sha512` on OpenSSH_9.2p1 in all four cases (exit 0, see
+  "Hybrid order of fix"). The same script against the code before
+  `a412e07` (`38ed322`) exits 1 on `golang:1.27`: it wrote
+  `KexAlgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256`.
+- Round 2 (same images, OpenSSH_10.0p2 Debian-7+deb13u4 and
+  OpenSSH_9.2p1 Debian-2+deb12u10): after `--apply`, appending
+  `KexAlgorithms no-such-kex-pqcheck` makes `ssh -G x` exit 255 on both;
+  `fix --undo` still finds `/home/u/.ssh/config` without ssh reading it,
+  exits 1, prints "changed after pqcheck wrote it, so pqcheck leaves it
+  alone; the backup is /home/u/.ssh/pqcheck-backup/config.<time>.bak", and
+  the file is byte for byte as the user left it (`cmp`).
+
+### Hybrid order of fix (checked 2026-12-03)
+
+- `ssh -Q kex` lists names in the client's table order, not in a
+  preference order. Docker, `--network none`, 2026-12-03:
+  - `golang:1.27`, `OpenSSH_10.0p2 Debian-7+deb13u4`: `-Q kex` ends
+    `… curve25519-sha256 curve25519-sha256@libssh.org sntrup761x25519-sha512
+    sntrup761x25519-sha512@openssh.com mlkem768x25519-sha256`;
+    `ssh -F none -o CanonicalizeHostname=no -G pqcheck.invalid` (exit 0)
+    prints `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`.
+  - `buildpack-deps:bookworm-scm`, `OpenSSH_9.2p1 Debian-2+deb12u10`:
+    `-Q kex` lists `sntrup761x25519-sha512` and
+    `sntrup761x25519-sha512@openssh.com` and no ML-KEM name; the same
+    `-F none -G` (exit 0) prints `kexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`.
+  - On this Mac (OpenSSH_10.5p1, "SSH key exchange names" above) `-Q kex`
+    lists `mlkem768nistp256-sha256` before `mlkem768x25519-sha256`, while
+    `myproposal.h` at `V_10_5_P1` puts `mlkem768x25519-sha256` first and
+    does not contain `mlkem768nistp256-sha256` ("OpenSSH history").
+- Run 47155147454 (commit `0ea842d`, which ordered by `-Q kex` when the
+  config's own order named no hybrid) shows the effect: on the macOS
+  runner and with Git's ssh on Windows, `fix` wrote
+  `KexAlgorithms mlkem768nistp256-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,…`
+  (test `TestFixRealSSHRoundTrip`, both job logs).
+- So `fix` orders the hybrids by the built-in default of the first
+  unprotected client (`-F none -G`, no config file read, no connection),
+  then by the order of the Hybrid entries in `kexTable`:
+  `mlkem768x25519-sha256`, `sntrup761x25519-sha512`,
+  `sntrup761x25519-sha512@openssh.com` as in `myproposal.h` from
+  `V_10_0_P1` to `V_10_6_P2` ("OpenSSH history"), then
+  `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384`, which no
+  OpenSSH default lists. The order of these last two is pqcheck's choice
+  (OpenSSH implements the first since 10.5 and not the second), not a
+  source.
+
+### CI run 47155147454 (2026-12-03, commit 0ea842d)
+
+https://github.com/afsharid/pqcheck/actions/runs/47155147454; logs from
+`gh api repos/afsharid/pqcheck/actions/jobs/<job>/logs`.
+
+- Windows (job 144427009589), `TestClientHomeRealSSH`, with `HOME` set to
+  a `t.TempDir()` under `C:\Users\RUNNER~1\AppData\Local\Temp`:
+  `C:\Program Files\Git\usr\bin\ssh.exe: clientHome "C:\\Program Files\\Git\\tmp\\TestClientHomeRealSSH3946918938\\001", <nil>; account "C:\\Users\\runneradmin"`.
+  At `0ea842d` `localPath` joins Git's root only to a `/…` path that is
+  not `/<drive>/…`, so Git's ssh printed
+  `/tmp/TestClientHomeRealSSH3946918938/001/.ssh/known_hosts`: Git for
+  Windows shows `%TEMP%` as `/tmp`, and its `userknownhostsfile` follows
+  the `HOME` it was given. `C:\Program Files\Git\tmp\…` is a different
+  directory; `9a13958` maps no `/tmp` path and uses a reported home only
+  when it is a directory.
+- Windows, `TestFixFakeForeignHome` failed (`fix_test.go:507: exit 0`): on
+  Windows the home the client reports wins over the account database by
+  design (`homeFor`); the test now expects that there.
+- macOS (job 144427010371): `/usr/bin/ssh` is `OpenSSH_10.5p1, LibreSSL
+  3.3.6` (audit `version`); `audit --json` gives `ssh.kex` `unprotected`,
+  evidence `first preference: ecdh-sha2-nistp256; effective order:
+  ecdh-sha2-nistp256,mlkem768x25519-sha256,sntrup761x25519-sha512,…`.
+  The step "fix end to end (macOS runner home)" ended with exit 1 and no
+  output: `audit` exits 1 when something is unprotected, and
+  `v=$(audit | python3 …)` under `bash -e -o pipefail` stopped the step
+  first. `scripts/ssh-verdict.sh` (commit `38ed322`) reads the exit code
+  apart; run in Docker (`golang:1.27` plus python3, `--network none`,
+  classical default from `/etc/ssh/ssh_config.d`) the step's script went
+  `before: unprotected` → apply → `after apply: protected` → undo, exit 0.
+
+### CI run 47161915989 (2026-12-03, commit 6316483)
+
+https://github.com/afsharid/pqcheck/actions/runs/47161915989, all three
+jobs green; Go `go1.26.0` on every runner (`setup-go` from `go.mod`).
+
+- Windows (job 144451456603), step "Windows ssh clients":
+  - `C:\Windows\System32\OpenSSH\ssh.exe -F none -o CanonicalizeHostname=no -G pqcheck.invalid: exit 0`,
+    `kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,…`
+    (no hybrid), `userknownhostsfile C:\Users\runneradmin/.ssh/known_hosts C:\Users\runneradmin/.ssh/known_hosts2`.
+  - `C:\Program Files\Git\usr\bin\ssh.exe … : exit 0`,
+    `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`,
+    `userknownhostsfile /c/Users/runneradmin/.ssh/known_hosts /c/Users/runneradmin/.ssh/known_hosts2`.
+- Windows, `go test`: `TestFixFakeJunctionTarget` PASS (a real `mklink /J`
+  junction is refused); `TestPlainDir` PASS; `TestFixFakeSymlinkTarget`
+  and `TestCoverSymlink` PASS without a skip, so `os.Symlink` works for
+  the runner account (`symlinkOrSkip` did not skip).
+  `TestClientHomeRealSSH`: Git's ssh with `HOME` under `%TEMP%` gives
+  `clientHome "", ssh -F none -G: cannot map /tmp/TestClientHomeRealSSH989871535/001/.ssh/known_hosts`,
+  as `9a13958` intends.
+- Windows, step "fix end to end (Windows, Git ssh)", `HOME=D:/a/_temp/pqfix-home`
+  exported in Git's bash, `pqcheck-ci.exe` run from that bash:
+  `ssh user config: d:/a/_temp/pqfix-home/.ssh/config (path observed)`,
+  before `unprotected`, apply, `after apply: protected (first preference:
+  mlkem768x25519-sha256; …)`, undo, `cmp` equal: "Windows Git ssh round
+  trip ok". At `6316483` `localPath` gives `d:/…` (lower-case letter,
+  forward slashes) only for a logged `/d/…` path, so Git's ssh logged its
+  user config as `/d/a/_temp/pqfix-home/.ssh/config`: it follows `HOME`
+  when a Windows program (pqcheck) starts it. In the same step Git's ssh
+  started directly from bash logged only `/etc/ssh/ssh_config` and gave
+  `userknownhostsfile /c/Users/runneradmin/…`; why (a `D:/…` value in an
+  MSYS parent's environment, not converted) was not checked.
+- macOS (job 144451456362): "before: unprotected (first preference:
+  ecdh-sha2-nistp256; …)", "after apply: protected (first preference:
+  mlkem768x25519-sha256; …)", "macOS runner round trip ok"; target
+  `/Users/runner/.ssh/config (path ssh -F none -G userknownhostsfile)`.
+
+### CI run 47168635071, Windows job 144475595049 (2026-12-03, commit 01a04e9)
+
+https://github.com/afsharid/pqcheck/actions/runs/47168635071/job/144475595049,
+conclusion `success`; read from `gh api repos/afsharid/pqcheck/actions/jobs/144475595049/logs`.
+The job checked out `ae752be`, GitHub's merge of `01a04e9` into `main`
+(`ea7ce05`). Image `windows-2025-vs2026`, version `20261123.321.1`. Seen
+on this image only.
+
+- `TestFixFakeSystemRootHomeWindows` logged
+  `system roots: ["C:\\Windows" "C:\\Windows" "C:\\ProgramData" "C:\\ProgramData" "C:\\Program Files" "C:\\Program Files (x86)" "C:\\Program Files" "C:\\Windows" "C:\\Program Files" "C:\\Program Files (x86)" "C:\\Program Files" "C:\\ProgramData"]`:
+  twelve values, matching in order the seven environment variables and
+  the five registry values of `systemroots_windows.go` at `01a04e9`, so
+  all were present; ProfileList's `ProgramData` came back from
+  `winreg.Path` (which expands `REG_EXPAND_SZ`) as `C:\ProgramData`.
+- `TestFixFakeKeepsACLWindows` PASS. `icacls` on the config before
+  `--apply` (with inheritance removed) listed `NT AUTHORITY\SYSTEM:(F)`,
+  `BUILTIN\Administrators:(F)` and `runnervmop6rv\runneradmin:(M)`; the
+  test compares the same output after `--apply` and after `--undo`, so the
+  in-place write kept that ACL both ways. The temp path was
+  `C:\Users\RUNNER~1\AppData\Local\Temp\…`.
+- `TestFixFakeAppearsBeforeCreate` PASS: Go's `os.Link` failed because the
+  name existed, so `--apply` did not write over a file that appeared.
+
+### Go `filepath.EvalSymlinks` on Windows returns long names (checked 2026-12-03, go1.27.4 and go1.26.0 sources)
+
+- `$(go env GOROOT)/src/path/filepath/symlink_windows.go`: `evalSymlinks`
+  calls `walkSymlinks`, then `toNorm(newpath, normBase)`; `normBase` calls
+  `syscall.FindFirstFile` and returns `data.FileName`.
+  `src/syscall/types_windows.go` `Win32finddata` holds the long name in
+  `FileName` and the 8.3 name in `AlternateFileName`. So a client home
+  given as `C:\PROGRA~1` resolves to `C:\Program Files`, and `fix`'s home
+  rule tests both names (`systemHome(home, rhome)`). The file is byte for
+  byte the same in go1.26.0 (the `go.mod` version) and go1.27.4 (`diff`).
+  `TestFixFakeShortNameSystemHomeWindows` exercises it on CI only; seen
+  in job 144510817129 (below).
+
+### CI run 47178480701, Windows job 144510817129 (2026-12-03, commit f231472)
+
+https://github.com/afsharid/pqcheck/actions/runs/47178480701/job/144510817129,
+conclusion `failure`; read from
+`gh api --allow-escape-sequences repos/afsharid/pqcheck/actions/jobs/144510817129/logs`.
+The job checked out `615b925`, GitHub's merge of `f231472` into `main`
+(`ea7ce05`). Image `windows-2025-vs2026`, version `20261123.321.1`;
+runner image provisioner `20261111.635`. The macOS and Linux jobs of the
+run passed. Seen on this image only.
+
+First passes on Windows (each was added at or before `f231472`):
+
+- `TestFixFakeShortNameSystemHomeWindows` PASS, logging
+  `short name C:\PROGRA~1 for C:\Program Files` and
+  `refused: pqcheck does not write this file: the home C:\PROGRA~1 is in or under a Windows system directory and is not this account's profile`:
+  the 8.3 name exists on this image and the home rule catches it.
+- `TestFixFakeKeepsACLWindows` PASS; `icacls` before `--apply` listed
+  `NT AUTHORITY\SYSTEM:(F)`, `BUILTIN\Administrators:(F)` and
+  `runnervmop6rv\runneradmin:(M)`, the same three entries as job
+  144475595049. In this run `writeInPlace` compared, with `os.SameFile`, a
+  FileInfo from `os.Lstat` while its own read-write handle was open, and
+  the write succeeded: Go's lazy identity open (access 0, share 0, below)
+  did not fail with a sharing violation here.
+- `TestFixFakeSystemRootHomeWindows` PASS: `C:\Windows\.ssh\config` was
+  `not written: pqcheck does not write this file: the home C:\Windows is in or under a Windows system directory and is not this account's profile`.
+- `TestFixFakeInPlaceFailures` PASS with its four subtests (`write fails,
+  old bytes back`, `write fails, putting back fails`, `write fails, put
+  back reads back wrong`, `close fails after the write`): the put-back and
+  exit-code logic runs on Windows with failures injected through
+  `inPlaceOps`, not with a real disk.
+
+The three failures, all in `internal/sshcheck`:
+
+- `TestFixFakeUndoRecordTargetElsewhere/dotdot_through_a_symlink`:
+  `exit 0`, `restored from the backup of 20261203T120001.000000000Z`. A
+  record target `<home>\work\..\.ssh\config`, with `work` a symlink to
+  another directory, named the checked `<home>\.ssh\config` on Windows,
+  so `--undo` restored it. The test expected the POSIX result.
+- `TestSamePathDotDot`: `existing files: the same`. On Windows
+  `samePath(<home>\work\..\x, <home>\x)` is true for existing files.
+- `TestFixFakeSwapBeforeReplace/this_system/hard_link` and
+  `/in_place/hard_link`: `written through the hard link:
+  "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\n" (exit 0)`.
+  The config was replaced, right before the write, by a hard link to
+  another file with the same bytes; `--apply` wrote into that other file.
+  At `f231472` the kept identity came from `os.Lstat`, which on Windows
+  does not hold the file's identity (next section). The symlink variants
+  passed.
+
+### Windows removes `..` as text (read 2026-12-03)
+
+Microsoft, "File path formats on Windows systems",
+https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats
+(page dated 2025-10-22, updated 2026-08-04; accessed 2026-12-03):
+
+- "Almost all paths passed to Windows APIs are normalized." The steps,
+  in order: identify the path, apply the current directory, canonicalize
+  separators, "Evaluates relative directory components (`.` for the
+  current directory and `..` for the parent directory)", trim characters.
+- "For a double period, the current segment and the parent segment are
+  removed, since the double period refers to the parent directory."
+  "Parent directories are only removed if they aren't past the root of
+  the path."
+- "Unless the path starts exactly with `\\?\` (note the use of the
+  canonical backslash), it is normalized."
+- Trim characters: "If a segment ends in a single period, that period is
+  removed. (A segment of a single or double period is normalized in the
+  previous step. A segment of three or more periods isn't normalized and
+  is actually a valid file/directory name.)" and "If the path doesn't end
+  in a separator, all trailing periods and spaces (U+0020) are removed."
+- Its section "Example: Ways to refer to the same file" lists
+  `\\127.0.0.1\c$\temp\test-file.txt` and
+  `\\LOCALHOST\c$\temp\test-file.txt` among the paths; the page does not
+  otherwise describe local or administrative shares.
+
+So on Windows `<home>\work\..\.ssh\config` is `<home>\.ssh\config` even
+when `work` is a link, unlike POSIX. Job 144510817129 (above) shows it.
+
+### Go `os.Lstat` on Windows does not hold a file's identity (checked 2026-12-03, go1.26.0 and go1.27.4 sources)
+
+`src/os/stat_windows.go` and `src/os/types_windows.go` are byte for byte
+the same in go1.26.0 (the `go.mod` version) and go1.27.4 (`cmp`); line
+numbers are those of both.
+
+- `stat_windows.go:34-48`: for a path that is not a reparse point,
+  `os.Stat` and `os.Lstat` use `GetFileAttributesEx` and then
+  `fs.saveInfoFromPath(name)` (line 45), which keeps only the path
+  (`types_windows.go:340-351`).
+- `types_windows.go:287-336` `loadFileId`: when the identity is needed,
+  it opens the saved path then, with `syscall.CreateFile(pathp, 0, 0, nil,
+  syscall.OPEN_EXISTING, attrs, 0)` (line 321), attrs
+  `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` (line 319).
+- `types_windows.go:353-362` `sameFile` calls `loadFileId` on both sides
+  and compares `vol`, `idxhi` and `idxlo`. So `os.SameFile(old, new)`
+  with `old` from `os.Lstat` compares the file at the path now with
+  itself.
+- `File.Stat` goes to `statHandle` (`stat_windows.go:17-21`, 108), and
+  `newFileStatFromGetFileInformationByHandle` (`types_windows.go:46`)
+  sets `vol`, `idxhi` and `idxlo` from the open handle at once.
+- `src/syscall/syscall_windows.go:395`: Go opens files with share mode
+  `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`, so a
+  file Go holds open cannot be renamed over or removed.
+
+Job 144510817129 (above) shows the effect: the two `hard_link` subtests
+of `TestFixFakeSwapBeforeReplace` wrote through the swapped-in link.
+
+### CI run 47184436284, Windows job 144532355144 (2026-12-03, commit 6dba58d)
+
+https://github.com/afsharid/pqcheck/actions/runs/47184436284/job/144532355144,
+conclusion `success`; read from
+`gh api --allow-escape-sequences repos/afsharid/pqcheck/actions/jobs/144532355144/logs`.
+The job checked out `2245a03`, GitHub's merge of `6dba58d` into `main`
+(`ea7ce05`), and ran `go version go1.26.0 windows/amd64`. Image
+`windows-2025-vs2026`, version `20261129.326.1` (not the `20261123.321.1`
+of job 144510817129); runner image provisioner `20261111.635`. Seen on
+this Windows Server 2025 image only, not on Windows 11.
+
+All six packages `ok` (`internal/sshcheck` 19.062s); 251 `--- PASS`
+lines, 0 `--- FAIL`, 9 `--- SKIP`.
+
+- `TestFixFakeSwapBeforeReplace` and `TestFixFakeUndoSwapBeforeReplace`
+  PASS with all four subtests each (`this_system/symlink`,
+  `this_system/hard_link`, `in_place/symlink`, `in_place/hard_link`):
+  with the identity from `pinFile`, `--apply` and `--undo` refused a
+  config that was replaced by a hard link (or a symlink) to another file
+  with the same bytes, and left that file alone. The hard-link subtests
+  failed at `f231472` (job 144510817129). The swap is made by the test
+  hook `beforeReplace` right before the replacement, not by a concurrent
+  process.
+- `TestPinFile` PASS: a symlink put in place between `pinFile`'s
+  `os.Lstat` and its open (through the `pinOpen` hook) is refused.
+- `TestFixFakeUndoRecordTargetElsewhere/dotdot_through_a_symlink` and
+  `TestSamePathDotDot` PASS with their Windows expectations: `..` is
+  removed as text (see "Windows removes `..` as text").
+- `TestWriteRefusesModeZero`, `TestSystemTreeKnownLimits`,
+  `TestFixFakeUndoIgnoresUnprefixedRecord` and
+  `TestFixFakeFailedTempLeftNoted` PASS.
+- Skipped on Windows, so not shown there: `TestFakePATHProgramsNeverRun`,
+  `TestFindClientsDedupesAndKeepsOrder`, `TestFixFakeModes`,
+  `TestFixRealSSHRoundTrip/C:\Windows\System32\OpenSSH\ssh.exe`,
+  `TestFixRealSSHNamedHost/C:\Windows\System32\OpenSSH\ssh.exe`,
+  `TestFixFakeLooseBackupDir`, `TestFixFakeUndoChecksDirsFirst`,
+  `TestFixFakeUndoUnlistableBackupDir`, `TestPrescanUnreadableFile`.
+
 ## Unverified
 
 Check each before relying on it.
 
+- Win32-OpenSSH accepts `-F none` and gives its built-in default on the
+  Windows Server 2025 image (run 47161915989, above); other Windows builds
+  are not checked.
+- The first OpenSSH release that accepts a `^` prefix in `KexAlgorithms`
+  was not looked up. `fix` writes `^…` only when the line had no prefix
+  (new line) or already had `^`, and a client that refuses it fails the
+  check after the write, which rolls the change back.
+
+- Windows: the path form Win32-OpenSSH uses in `Reading configuration
+  data` for a user config (`C:\…` or `C:/…`) and for its system file
+  (`__PROGRAMDATA__` or resolved). Git's ssh logs `/d/…` (run
+  47161915989, inferred from pqcheck's mapping, above).
+- Git for Windows' ssh: why, started directly from Git's bash with
+  `HOME=D:/a/…`, it read no user config and expanded `~` to
+  `/c/Users/runneradmin` (run 47161915989), while started by pqcheck with
+  the same `HOME` it read `/d/a/…/.ssh/config`. pqcheck asks ssh, so its
+  answer follows what ssh does in either case.
+
+- Windows system directories (`fix`'s home rule,
+  `internal/sshcheck/systemroots_windows.go`): the environment variables
+  `SystemRoot`, `windir`, `ProgramData`, `ALLUSERSPROFILE`, `ProgramFiles`,
+  `ProgramFiles(x86)`, `ProgramW6432`, and the registry values
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `SystemRoot`,
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` `ProgramFilesDir`,
+  `ProgramFilesDir (x86)` and `ProgramW6432Dir`, and
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`
+  `ProgramData` (taken to be `REG_EXPAND_SZ`, such as
+  `%SystemDrive%\ProgramData`). Names from memory of Windows, no primary
+  source read; a missing value only shrinks the union. Seen on the
+  `windows-2025-vs2026` image only (job 144475595049, above); other
+  Windows versions and machines with relocated folders are not checked.
+- Windows: whether the in-place write keeps an ACL with inherited entries,
+  deny entries or an owner other than the user; job 144475595049 shows
+  one explicit ACL only.
+- `audit` looks at each ssh config path with `os.Stat` and opens only a
+  regular file (`openRegular`, round 5), so a FIFO, device or directory
+  gives `unknown` without being opened; a FIFO put at the path between
+  that `os.Stat` and the open is still opened, and that open blocks. The
+  window is not closed and not tested.
+- Windows, outside the test hooks: whether `pinFile` refuses a file
+  replaced by a real concurrent process (the swaps of job 144532355144,
+  above, are made by the test hooks `beforeReplace` and `pinOpen` at fixed
+  points), and the round 4 checks on Windows versions other than the
+  `windows-2025-vs2026` image (Windows 11 included).
+- Known limits of the Windows system-root rule (`inSystemTree`,
+  `winNorm`), recorded by `TestSystemTreeKnownLimits` and not changed:
+  a home given as a loopback administrative share (`\\localhost\C$\Windows`,
+  `\\127.0.0.1\C$\Windows`, `\\?\UNC\localhost\C$\Windows`) is not in
+  the root `C:\Windows`; Microsoft's own example uses such a share for a
+  local file (above), but what it resolves to on a given machine was not
+  observed. `winNorm` drops an element `.. ` or `...` (it trims trailing
+  periods and spaces to nothing), so `C:\Users\me\...\Windows` becomes
+  `c:/users/me/windows`; Microsoft says a segment of three or more periods
+  is a valid name, and whether Windows treats a middle `.. ` as `..` was
+  not checked. If it does, `C:\Users\.. \.. \Windows` would name
+  `C:\Windows` while pqcheck places it under `C:\Users`.
+- What a real partial in-place write does (a full disk, a lock, a
+  failing close). The code writes the old bytes back, reads them back, and
+  exits 3 unless they read back the same; a close failure after the write
+  is exit 3. `TestFixFakeInPlaceFailures` checks this on every system with
+  failures injected through a hook (`inPlaceOps`), not with a real disk.
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
   primary source found), no Windows 11 machine was available, and CI shows

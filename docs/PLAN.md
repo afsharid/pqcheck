@@ -52,10 +52,10 @@ in CI on all three systems, and a classical-only test server yields `unprotected
 
 ## Phase 3 — fix
 
-- [ ] `fix` prints a unified diff of each planned change.
-- [ ] `fix --apply` backs up, writes, then runs the matching audit again.
-- [ ] `fix --undo` restores the latest backup.
-- [ ] SSH fix handles: missing config file, existing `KexAlgorithms` line,
+- [x] `fix` prints a unified diff of each planned change.
+- [x] `fix --apply` backs up, writes, then runs the matching audit again.
+- [x] `fix --undo` restores the latest backup.
+- [x] SSH fix handles: missing config file, existing `KexAlgorithms` line,
       `Host *` block present or absent, Windows path and line endings.
 
 Done when: tests in a temporary home directory show `audit` unprotected →

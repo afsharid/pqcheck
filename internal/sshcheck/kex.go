@@ -66,10 +66,14 @@ func Classify(kex []string) finding.Finding {
 	}
 	// Only names this client already lists: a name it does not know would
 	// make ssh refuse the config.
-	f.Fix = "put the hybrid exchanges first in the user SSH config: KexAlgorithms ^" + strings.Join(hybrids, ",")
+	f.Fix = "put the hybrid exchanges first in the user SSH config: KexAlgorithms ^" + strings.Join(hybrids, ",") + sharedWarning
 	f.Detail = "a hybrid exchange (" + hybrids[0] + ") is available but a classical one is preferred; " + scope
 	return f
 }
+
+// sharedWarning ends every suggested KexAlgorithms line: OpenSSH refuses a
+// whole config that names an algorithm it does not know (docs/FACTS.md).
+const sharedWarning = "; every ssh client that reads that file must list these names, or it stops reading the config (`pqcheck fix` checks the clients it finds)"
 
 // Audit returns one finding per ssh client found. `ssh -V` and `ssh -G`
 // resolve configuration only; they open no connection and run no command
@@ -117,7 +121,7 @@ func unknownDetail(err error) string {
 	if errors.Is(err, errNoSSH) {
 		return errNoSSH.Error()
 	}
-	if errors.Is(err, errMatchExec) || errors.Is(err, errProbeMatch) || errors.Is(err, errMatchCriterion) || errors.Is(err, errInclude) {
+	if errors.Is(err, errMatchExec) || errors.Is(err, errProbeMatch) || errors.Is(err, errMatchCriterion) || errors.Is(err, errInclude) || errors.Is(err, errCoverage) {
 		return err.Error()
 	}
 	return "could not read the effective SSH configuration: " + err.Error()

@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,13 +113,17 @@ func validHost(host string) bool {
 // Resolve returns the client's effective configuration for host. extra
 // arguments go before -G. It runs no command from the configuration: a
 // prescan refuses "Match exec", and the guarded environment stops one the
-// prescan missed.
+// prescan missed. ssh runs with -v, and Resolve then checks that every
+// configuration file ssh reports reading was scanned too (coverage.go).
 func Resolve(ctx context.Context, path, host string, opts Options, extra ...string) (Client, error) {
 	if !validHost(host) {
 		return Client{}, fmt.Errorf("invalid host %q", host)
 	}
+	sc := &scanner{probes: opts.probes, sshPath: path}
+	user := ""
 	if !opts.skipPrescan {
-		if err := prescanProbes(path, opts.ConfigFile, opts.probes); err != nil {
+		var err error
+		if user, err = sc.roots(path, opts.ConfigFile); err != nil {
 			return Client{}, err
 		}
 	}
@@ -126,13 +132,39 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 		args = append(args, "-F", opts.ConfigFile)
 	}
 	args = append(args, extra...)
-	args = append(args, "-G", host)
-	o, _, err := runSSH(ctx, path, args...)
+	args = append(args, "-v", "-G", host)
+	runG := func() ([]byte, []byte, error) {
+		o, e, err := runSSH(ctx, path, args...)
+		if err != nil && !errors.Is(err, errMatchExec) {
+			err = fmt.Errorf("ssh -G: %w", err)
+		}
+		return o, e, err
+	}
+	o, e, err := runG()
 	if err != nil {
-		if errors.Is(err, errMatchExec) {
+		return Client{}, err
+	}
+	if !opts.skipPrescan {
+		added, err := sc.cover(parseReadReport(string(e)), user)
+		if err != nil {
 			return Client{}, err
 		}
-		return Client{}, fmt.Errorf("ssh -G: %w", err)
+		if added > 0 {
+			// The first run read a file the prescan had not scanned; it is
+			// scanned now, and the answer comes from a second run.
+			if o, e, err = runG(); err != nil {
+				return Client{}, err
+			}
+			if added, err = sc.cover(parseReadReport(string(e)), user); err != nil {
+				return Client{}, err
+			}
+			if added > 0 {
+				return Client{}, fmt.Errorf("%w: the second `ssh -v -G` run read a file the first did not", errCoverage)
+			}
+		}
+		if err := sc.unchanged(); err != nil {
+			return Client{}, err
+		}
 	}
 	c := ParseG(string(o))
 	if len(c.Kex) == 0 {
@@ -206,16 +238,26 @@ type configRoot struct {
 	baseDir string // where relative Include paths start
 }
 
-// configRoots lists the files the client may read. Scanning a file the
-// client does not read only makes pqcheck more cautious.
-func configRoots(sshPath, configFile string) []configRoot {
-	home, _ := os.UserHomeDir()
-	userDir := filepath.Join(home, ".ssh")
+// configRoots lists the files the client may read, and the file pqcheck
+// takes for the user configuration ("" if the account database gives no
+// home directory). OpenSSH reads <pw_dir>/.ssh/config, where pw_dir comes
+// from getpwuid(getuid()), not from $HOME (ssh.c, docs/FACTS.md). Scanning
+// a file the client does not read only makes pqcheck more cautious; a file
+// the client reads but this list misses is caught by cover.
+func configRoots(sshPath, configFile string) ([]configRoot, string) {
+	// Relative Include lines in the user file start at ~/.ssh, which glob
+	// expands with $HOME (readconf.c, openbsd-compat/glob.c globtilde).
+	userDir := filepath.Join(tildeHome(), ".ssh")
 	if configFile != "" {
 		// With -F, OpenSSH reads that file only.
-		return []configRoot{{configFile, userDir}}
+		return []configRoot{{configFile, userDir}}, configFile
 	}
-	roots := []configRoot{{filepath.Join(userDir, "config"), userDir}}
+	var roots []configRoot
+	user := ""
+	if home, err := lookupAccountHome(); err == nil {
+		user = filepath.Join(home, ".ssh", "config")
+		roots = append(roots, configRoot{user, userDir})
+	}
 	add := func(dir string) {
 		roots = append(roots, configRoot{filepath.Join(dir, "ssh_config"), dir})
 	}
@@ -226,14 +268,30 @@ func configRoots(sshPath, configFile string) []configRoot {
 	} else {
 		add("/etc/ssh")
 	}
-	// <prefix>/bin/ssh reads <prefix>/etc/ssh/ssh_config (Homebrew, Git's
-	// usr/bin/ssh.exe under an MSYS root one level higher).
+	// <prefix>/bin/ssh reads <prefix>/etc/ssh/ssh_config (Git's
+	// usr/bin/ssh.exe under an MSYS root one level higher). Homebrew links
+	// <prefix>/bin/ssh to its Cellar but configures --sysconfdir
+	// <prefix>/etc/ssh, so the unresolved path counts too.
+	dirs := []string{filepath.Dir(sshPath)}
 	if real, err := filepath.EvalSymlinks(sshPath); err == nil {
-		bin := filepath.Dir(real)
+		dirs = append(dirs, filepath.Dir(real))
+	}
+	for _, bin := range dirs {
 		add(filepath.Join(filepath.Dir(bin), "etc", "ssh"))
 		add(filepath.Join(filepath.Dir(filepath.Dir(bin)), "etc", "ssh"))
 	}
-	return roots
+	return roots, user
+}
+
+// tildeHome is the directory a leading "~/" in an Include means: $HOME
+// (%USERPROFILE% on Windows), then the account database, as glob(3)
+// GLOB_TILDE does (openbsd-compat/glob.c globtilde).
+func tildeHome() string {
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	h, _ := lookupAccountHome()
+	return h
 }
 
 // scanGOOS selects the Windows or POSIX path rules of the prescan. Tests
@@ -263,24 +321,43 @@ var stableCriteria = map[string]bool{
 func prescan(sshPath, configFile string) error { return prescanProbes(sshPath, configFile, nil) }
 
 func prescanProbes(sshPath, configFile string, probes []string) error {
-	sc := scanner{probes: probes}
-	for _, r := range configRoots(sshPath, configFile) {
-		if err := sc.file(r.path, r.baseDir, 0); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := (&scanner{probes: probes, sshPath: sshPath}).roots(sshPath, configFile)
+	return err
 }
 
 type scanner struct {
-	probes []string
+	probes  []string
+	sshPath string
+	// scanned holds every file opened, for cover and unchanged.
+	scanned []scannedFile
 }
 
-func (sc scanner) file(path, baseDir string, depth int) error {
+// scannedFile is one file as the prescan read it.
+type scannedFile struct {
+	path string
+	info os.FileInfo
+	sum  [sha256.Size]byte
+}
+
+// maxConfigSize bounds one config file pqcheck reads.
+const maxConfigSize = 4 << 20
+
+// roots scans every root and returns the user configuration path.
+func (sc *scanner) roots(sshPath, configFile string) (string, error) {
+	roots, user := configRoots(sshPath, configFile)
+	for _, r := range roots {
+		if err := sc.file(r.path, r.baseDir, 0); err != nil {
+			return user, err
+		}
+	}
+	return user, nil
+}
+
+func (sc *scanner) file(path, baseDir string, depth int) error {
 	if depth > 16 {
 		return fmt.Errorf("ssh config Include nesting deeper than 16 at %s", path)
 	}
-	f, err := os.Open(path)
+	f, fi, err := openRegular(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -288,12 +365,25 @@ func (sc scanner) file(path, baseDir string, depth int) error {
 		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
 	}
 	defer f.Close()
-	bs := bufio.NewScanner(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	if err != nil {
+		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
+	}
+	if len(data) > maxConfigSize {
+		return fmt.Errorf("ssh config %s is larger than %d bytes", path, maxConfigSize)
+	}
+	sc.scanned = append(sc.scanned, scannedFile{path: path, info: fi, sum: sha256.Sum256(data)})
+	bs := bufio.NewScanner(bytes.NewReader(data))
 	bs.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for n := 1; bs.Scan(); n++ {
 		pats, err := sc.line(bs.Text())
 		if err != nil {
 			return fmt.Errorf("%w (%s line %d)", err, path, n)
+		}
+		if depth < 0 {
+			// cover scans a file ssh reported; the files its Include lines
+			// opened are reported, and so checked, on their own.
+			continue
 		}
 		for _, pat := range pats {
 			if err := sc.include(pat, baseDir, depth); err != nil {
@@ -311,7 +401,7 @@ func (sc scanner) file(path, baseDir string, depth int) error {
 var errInclude = errors.New("cannot resolve an ssh config Include line without ssh's own parser")
 
 // scanLine checks one config line without probe names.
-func scanLine(raw string) ([]string, error) { return scanner{}.line(raw) }
+func scanLine(raw string) ([]string, error) { return (&scanner{}).line(raw) }
 
 // line checks one config line and returns the Include patterns on it.
 //
@@ -325,7 +415,7 @@ func scanLine(raw string) ([]string, error) { return scanner{}.line(raw) }
 // "exec" anywhere is refused, and an Include must be in one plain form or
 // the result is unknown. A false alarm costs an unknown; a miss runs a
 // command.
-func (sc scanner) line(raw string) ([]string, error) {
+func (sc *scanner) line(raw string) ([]string, error) {
 	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
 		return nil, nil
 	}
@@ -359,7 +449,7 @@ func (sc scanner) line(raw string) ([]string, error) {
 // "*" that matches a probe name the way OpenSSH's match_pattern does
 // (match.c: '*' any run, '?' one character; match_pattern_list lowercases
 // the pattern) refuses the line.
-func (sc scanner) probeCheck(rest string) error {
+func (sc *scanner) probeCheck(rest string) error {
 	if len(sc.probes) == 0 {
 		return nil
 	}
@@ -386,7 +476,7 @@ func (sc scanner) probeCheck(rest string) error {
 // stops at a comment; a stable criterion is passed, with its argument when
 // it takes one; anything else is errMatchCriterion. A part shifted by a
 // quoted space also lands here and gives unknown, which is accepted.
-func (sc scanner) criteriaCheck(rest string) error {
+func (sc *scanner) criteriaCheck(rest string) error {
 	if len(sc.probes) == 0 {
 		return nil
 	}
@@ -588,9 +678,12 @@ func foldCase(pat string) string {
 	return b.String()
 }
 
-func (sc scanner) include(pat, baseDir string, depth int) error {
+func (sc *scanner) include(pat, baseDir string, depth int) error {
 	if strings.HasPrefix(pat, "~") {
-		home, _ := os.UserHomeDir()
+		home := tildeHome()
+		if home == "" {
+			return fmt.Errorf("%w: no home directory for %q", errInclude, pat)
+		}
 		pat = filepath.Join(home, pat[2:])
 	} else if !filepath.IsAbs(pat) {
 		pat = filepath.Join(baseDir, pat)

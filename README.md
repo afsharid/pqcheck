@@ -3,8 +3,8 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH and browser audits, `verify ssh` and `verify tls`
-work; other items follow
+Status: early. The SSH and browser audits, `fix` for SSH, `verify ssh` and
+`verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
 ## Build
@@ -21,11 +21,15 @@ make check
 | `pqcheck audit [--json]` | Read-only. Reports each item as `protected`, `unprotected` or `unknown`. Writes no file, opens no connection. |
 | `pqcheck verify ssh [--json] [--ssh <path>] <host>` | Runs one real SSH key exchange with one host and reports what was negotiated. |
 | `pqcheck verify tls [--json] <host[:port]>` | Runs one real TLS handshake with one server (port 443 by default) and reports the negotiated key exchange group. |
-| `pqcheck fix` | Not implemented yet. |
+| `pqcheck fix [--apply \| --undo] [--ssh <path>]` | Prints the SSH config change as a unified diff and writes nothing. `--apply` backs up, writes, and audits again; `--undo` restores the latest backup's content and permission bits. See "`fix`". |
 
 Exit codes: 0 every item protected, 1 some item unprotected or unknown,
-2 usage error or output that could not be written. `--help` after any
-command prints the usage and exits 0.
+2 usage error or output that could not be written. `fix` has its own:
+0 done or nothing to change, 1 some config not changed, refused or rolled
+back (or no backup to undo), 2 usage error or output that could not be
+written, 3 a file operation failed part way (the message names the file).
+Output that could not be written turns `fix`'s 0 into 2; 1 and 3 stay, as
+they say more. `--help` after any command prints the usage and exits 0.
 
 ## `audit` for SSH
 
@@ -43,6 +47,14 @@ command prints the usage and exits 0.
   `unknown`. So do a pattern other than `*` in your config (or a file it
   includes) that matches a placeholder name, and two placeholder names that
   get different orders. For a host with its own settings use `verify ssh`.
+- Each `ssh -G` runs with `-v`, and ssh then logs every configuration file
+  it opened, after its release line (`debug1: OpenSSH_…` from 10.0, plain
+  `OpenSSH_…` before). pqcheck gives `protected` or `unprotected` only when it has
+  scanned each of those files (compared as files, so a symlink such as
+  macOS's `/etc/ssh/crypto.conf` counts as its target). A logged file it had
+  not scanned is scanned then; one it cannot open, a path ssh cut to 200
+  bytes, a log without ssh's `OpenSSH_…` release line, or a user config
+  pqcheck found but ssh did not read gives `unknown`, naming the file.
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;
   when it lists none, pqcheck suggests no `KexAlgorithms` line.
@@ -66,9 +78,11 @@ opens no connection.
   `CurrentVersion`; Firefox's `application.ini`; and the version-named
   folders Chrome, Edge and Brave install into.
 
-The audit runs programs only by fixed absolute path (`/usr/bin/plutil`,
-`/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found on PATH or named by
-an environment variable, and passes them no inherited environment.
+For browsers, the audit runs programs only by fixed absolute path
+(`/usr/bin/plutil`, `/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found
+on PATH or named by an environment variable, and passes them no inherited
+environment. The SSH audit is different on purpose: it runs every `ssh` it
+finds on PATH, because that client is what it audits.
 
 The verdict comes from a table with one sourced threshold per browser
 (see [docs/FACTS.md](docs/FACTS.md), "Browser defaults"): Chrome and Edge
@@ -133,10 +147,14 @@ connecting to github.com:22
 
 How it works:
 
-1. It runs `ssh -G <host>` with the first `ssh` on PATH, or the one given with
-   `--ssh`, to read the key exchange order, host name, port, host key
+1. It runs `ssh -v -G <host>` with the first `ssh` on PATH, or the one given
+   with `--ssh`, to read the key exchange order, host name, port, host key
    algorithms and known_hosts files. This opens no connection. Without an
-   `ssh` client the result is `unknown` and nothing is contacted.
+   `ssh` client the result is `unknown` and nothing is contacted. The same
+   scan as `audit` runs first (see below), and the same file check after:
+   when a file ssh read was not scanned and cannot be, the result is
+   `unknown` and nothing is contacted. The order itself is ssh's own answer
+   for this host.
 2. It prints `connecting to host:port` and makes one connection. It offers
    your order minus the algorithms it cannot run, in the same order. The
    server picks the first offered algorithm it also lists (RFC 4253 §7.1);
@@ -190,19 +208,192 @@ Limits:
   cannot run it, so `verify ssh` gives `unknown` with those clients. Check
   with `ssh -v <host> 2>&1 | grep 'kex: algorithm'`.
 
-## Your SSH configuration is not executed
+## `fix`
+
+`fix` changes one thing: the user SSH config of each ssh client it finds,
+so that the hybrid key exchanges come first for hosts without settings of
+their own. That is exactly what `audit` measures. Browsers and every other
+item have no automatic fix; `fix` says so.
+
+What it writes, and where:
+
+- The file is the user config the client reports reading with
+  `ssh -v -G` (`<home>/.ssh/config`). When there is none yet, the home is
+  the one the client reports in `ssh -F none -G` (its `userknownhostsfile`,
+  `~/.ssh/known_hosts` expanded by ssh itself), or the account database.
+  A target under a system config directory (`/etc/ssh`,
+  `%ProgramData%\ssh`, Git for Windows' `etc\ssh`) is refused; see the
+  checks below for what that covers and what it does not.
+- If pqcheck cannot tell the user config of any found client (for example
+  `ssh -G` fails for it), `fix` changes no file, with or without `--ssh`:
+  that client may read one of them. It names the client and, when every
+  client lists one, prints the line to add by hand.
+- The line names only hybrids from pqcheck's table that `ssh -Q kex` of
+  *every* found client reading that file lists. OpenSSH stops reading a
+  config that names an algorithm it does not know, even in a block that
+  does not apply, so one old client sharing the file (for example Windows'
+  own OpenSSH 9.5 next to Git's ssh) means no line at all; `fix` says
+  which client lacks one. An ssh program pqcheck did not find that reads
+  the same file must know these names too.
+- Their order: first those in the built-in default of the first client
+  that is not yet protected, in that order (`ssh -F none -o
+  CanonicalizeHostname=no -G pqcheck.invalid`, which reads no config file
+  and opens no connection), then the rest in the order of pqcheck's table
+  (`internal/sshcheck/algos.go`). The order `ssh -Q kex` lists names in is
+  not a preference and is not used. When `-F none -G` fails or prints no
+  `kexalgorithms` line, the table order alone is used and the plan says so.
+- The smallest edit: if a `KexAlgorithms` line already sets the default
+  (before any `Host` or `Match` line, or in a `Host *` block), its value
+  gets the hybrids in front of its own names, its `^` kept; otherwise one
+  line is added at the end (in a trailing `Host *` block, or a new one).
+  Named `Host` blocks and their lines stay where they are. A value written
+  with `+` or `-`, a quoted keyword, or a pattern in the list is not
+  edited; `fix` prints the line to add by hand. Every other byte is kept:
+  CRLF or LF line endings, a missing final newline, a byte order mark.
+- A new `.ssh` is created 0700 and a new config 0600. An existing file
+  keeps its permission bits; see below for what else it keeps.
+
+`fix --apply`:
+
+1. Refuses, printing the diff and the reason, when `.ssh` or `config` is a
+   symlink, a junction or another special file, is not owned by you
+   (POSIX only), is outside the home the account and the clients use, or
+   resolves under a system config directory of a found client. On Windows
+   it also refuses a home that is not your profile and is, or is under,
+   the Windows directory, `ProgramData`, `Program Files` or
+   `Program Files (x86)` (from the environment and the registry); any other
+   home that is not your profile is allowed, and the plan says where it
+   comes from. A home whose form pqcheck cannot place (a device or volume
+   path such as `\\?\Volume{…}\` or `\\?\GLOBALROOT\`, a drive-relative `C:x`
+   or a path without a drive) is refused when it is not your profile.
+   Windows names are compared without their `\\?\`, `\\.\` or `\??\` prefix
+   and without the trailing dots and spaces Windows drops, both as the
+   client reports the home and as Go's `filepath.EvalSymlinks` resolves it;
+   that resolution gives long names, so `C:\PROGRA~1` counts as
+   `C:\Program Files`. A symlinked dotfiles setup is therefore not edited.
+2. Copies the file to `.ssh/pqcheck-backup/config.<UTC time>.bak` with the
+   same permission bits, and writes an undo record beside it, with the
+   SHA-256 digest of the original and of what it writes. An existing
+   `pqcheck-backup` must be a plain directory and, on POSIX, yours and not
+   writable by group or others. If a file with this run's backup or record
+   name exists already, `fix` writes nothing and leaves that file alone.
+3. Reads the file again right before it replaces it: if it is no longer
+   the file pqcheck read (the same file, not a hard link or symlink to
+   another one with the same bytes) with the content pqcheck read, it
+   writes nothing, removes the backup and the record, and exits 1
+   ("changed after pqcheck read it"). pqcheck takes the file's identity
+   from an open handle when it reads the file: on Windows Go's `os.Lstat`
+   keeps only the path, and comparing it later would look at whatever is
+   there then. A new file is created with a hard link that fails when the
+   name exists ("appeared"). This narrows the window for a concurrent edit; it
+   does not close it: an edit between that last read and the write is lost.
+   - POSIX: the new content goes to a temporary file in `.ssh`, then a
+     rename, so an interrupted write leaves the old file whole. The result
+     is a new file: extended attributes, a POSIX ACL and other hard links
+     of the old file are not carried over.
+   - Windows: an existing file is rewritten in place (truncated and written
+     through one handle), so it keeps its ACL and owner, but the write is
+     not atomic. If it fails part way pqcheck writes the old bytes back
+     and reads them back; it exits 1 only when they read back the same.
+     If putting them back fails, or closing the file after a full write
+     fails, it exits 3 and names the backup and the record, which stay.
+   A temporary file pqcheck cannot remove is named in a `note` line.
+4. Asks every client that reads the file: it must report reading exactly
+   that file, its audit must be `protected`, and every named host in the
+   file whose order differed from the default must keep its order. If one
+   check fails, the old file is put back (or the new one and a `.ssh`
+   `fix` created are removed), the line to add by hand is printed, and the
+   exit code is 1. The client decides, not pqcheck's reading of the file.
+   If the file changed while the clients were asked, it is left as it is
+   with the backup and the record, `fix` prints a `CHECK` line naming the
+   backup (the line pqcheck wrote may still be in the file), and exits 3.
+
+`fix --undo` finds the user config without letting ssh read it (the
+account's home and each client's `ssh -F none -G` home), so a config ssh
+now refuses can still be undone. A client that reports no home gets a
+`note` line. With `--ssh <path>` it looks only in the home that client
+reports; if that client reports none, it restores nothing and exits 1 with
+the reason (run `fix --undo` without `--ssh`). Before it reads an undo
+record it checks that `.ssh` is a plain directory (yours on POSIX), that
+the home resolves and is not a Windows system directory, and that
+`pqcheck-backup` passes the rule of step 2; the system ssh directories of
+step 1 are not checked on undo. A backup directory it cannot list is an
+error (exit 1), not "no backup". It restores only the file it checked: the
+record's target must name that same file. A target with a `..` element is
+compared by the file the system opens for it: POSIX resolves `..` after
+any symlink before it, so `<home>/work/../.ssh/config` with `work` a link
+is another file and the record is refused; Windows removes `..` and the
+element before it as text, so there it is `<home>\.ssh\config`. It
+restores the latest backup's content byte for byte and its permission
+bits, and removes the backup. It does not restore an ACL, owner or
+extended attribute: on POSIX the file `--apply` wrote is a new file and
+had already lost them; on Windows the file is written in place both ways
+and keeps its ACL; a file `--apply` created is removed, with a `.ssh` it
+created when that is empty. A file that changed since `--apply` wrote it,
+or that was replaced by another file since `--undo` read it, is left
+alone; `fix --undo` names the backup instead and exits 1. The file's
+identity is taken when `--undo` (or the rollback of step 4) reads it, not
+when `--apply` wrote it: a file swapped in between with the bytes pqcheck
+wrote is not told apart.
+So does an undo record or backup pqcheck does not accept: another record
+version, a backup name other than the record's own `config.<time>.bak`, a
+backup that is a symlink, is not yours (POSIX) or does not have the
+recorded digest, or a mode with more than permission bits or, for a file
+that existed, without the owner's read bit (`--apply` refuses to write such
+a record). Without a backup it exits 1. Run it again to undo an earlier
+`--apply`.
+
+Windows limits: pqcheck reads no ACL, so ownership of `.ssh`, `config`,
+`pqcheck-backup` and the backup is not checked there; the write is not
+atomic; and a `Match exec` in a file Windows' own OpenSSH reads but the
+scan missed may run once (see "How pqcheck runs your ssh").
+
+`--ssh <path>` limits `fix` to the file that client reads; other found
+clients that read the same file still count.
+
+What it does not prove: the Windows partial-write paths (write back, read
+back, close) are tested with injected failures on every system, not with a
+failing disk. That a hard link swapped in before the replacement is seen on
+Windows is shown by the Windows CI job only; on POSIX `os.Lstat` already
+gives the inode. The result covers the clients pqcheck found and
+hosts without settings of their own; `verify ssh <host>` shows what a
+server negotiates. `fix` opens no network connection.
+
+## How pqcheck runs your ssh
 
 `ssh -G` would run the command of a `Match exec` line. pqcheck scans your ssh
 config files (with `Include`) for `Match ... exec` first and, if it finds one,
 reports `unknown` without running `ssh -G`. It also runs ssh with `SHELL`
 pointing at a file that does not exist, so OpenSSH refuses a `Match exec` the
 scan missed. Windows' own OpenSSH ignores `SHELL` (it uses `system()`); there
-the scan is the guard.
+the scan is the only guard.
 
 The scan reads only the forms it understands. A `Match` line containing
 `exec` anywhere, and any `Include` line outside a plain form, give `unknown`.
-It assumes `$HOME` (on Windows `%USERPROFILE%`) is the account's home
-directory, which is where ssh looks for `~/.ssh`.
+
+Which files it scans before ssh runs: the user config in the account's home
+directory as the account database records it (`getpwuid` on macOS and
+Linux, the registry's profile path on Windows). POSIX OpenSSH and
+Win32-OpenSSH read `~/.ssh/config` there, whatever `$HOME` says. Git for
+Windows' ssh takes its home from `$HOME` when it is set (its
+`nsswitch.conf` says `db_home: env …`), as seen on the CI runner only.
+Then `/etc/ssh/ssh_config` (`%ProgramData%\ssh\ssh_config` on Windows) and
+`<prefix>/etc/ssh/ssh_config` for a client at `<prefix>/bin/ssh`, with
+every `Include`. An `Include` that starts with `~/` is expanded with
+`$HOME`, as OpenSSH's glob does.
+
+A client may read a file this list misses, for example one built with
+another `--sysconfdir`. ssh's `-v` log names it; pqcheck scans it then and
+decides from a second `ssh -v -G` run. Until then only the `SHELL` guard
+stands between a `Match exec` in that file and its command, and on Windows'
+own OpenSSH that guard does not hold: such a command may already have run
+once when pqcheck reports `unknown`.
+
+pqcheck also keeps a SHA-256 digest of every file it scanned and reads them
+again after `ssh -v -G`: a file that changed or was replaced in between
+gives `unknown`. This narrows the window; it does not close it. A file
+changed and changed back during the run, or a file ssh read that it does
+not log, is not detected.
 
 ## What pqcheck is not
 

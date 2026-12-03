@@ -30,13 +30,19 @@ Usage:
   pqcheck verify tls [--json] <host[:port]>
       Runs one real TLS handshake with host (port 443 by default) and reports
       the key exchange group it negotiated.
-  pqcheck fix
-      Not implemented yet.
+  pqcheck fix [--apply | --undo] [--ssh <path>]
+      Prints, as a unified diff, the change to your user SSH config that
+      puts the hybrid key exchanges first. Writes nothing without --apply.
+      --apply backs the file up, writes it and audits again; --undo restores
+      the latest backup's content byte for byte and its permission bits.
 
 audit ssh: every ssh client found (each one on PATH, plus the usual install
 places) gets its own finding with its path. pqcheck reads each client's
 default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
-without their own settings. Use verify ssh for a host that has some.
+without their own settings. Use verify ssh for a host that has some. It runs
+each ssh it finds, PATH included: that client is what it audits. A result
+other than unknown needs pqcheck to have scanned every config file that ssh
+-v reports reading.
 
 audit browsers: reads the version of each installed browser from files, the
 Windows registry, /usr/bin/plutil, /usr/bin/dpkg-query or /usr/bin/rpm,
@@ -68,8 +74,41 @@ that server and the network path, not your browser: browsers use their own
 TLS code (see audit). It connects directly, without a proxy. The host is an IP
 address or an ASCII DNS name (use the xn-- form of an internationalized name).
 
-ssh -G never runs commands from your config here: a config that needs
-"Match exec" gives unknown.
+fix: changes only the user config each ssh client reports reading
+(<home>/.ssh/config) and names only hybrids every found client reading that
+file lists; without a common one it changes nothing, and if it cannot tell
+the user config of some found client it changes no file. Their order: as in
+the built-in default of the first unprotected client (` + "`ssh -F none -G`" + `,
+which reads no config), then pqcheck's table order; ssh -Q kex order is not
+used. --apply refuses a symlinked or junctioned .ssh or config, a file under
+a system ssh directory, on POSIX one you do not own, and on Windows a home in
+a system directory that is not your profile or whose form pqcheck cannot
+place (a device or volume path, C:x). It keeps a backup with the same
+permission bits in .ssh/pqcheck-backup and checks the file again right
+before it replaces it (still the file it read, with the same content), which narrows the window for a concurrent edit but
+does not close it. On POSIX it writes through a rename; on Windows it
+rewrites the file in place, which keeps its ACL but is not atomic: a write
+that fails part way is exit 3 unless the old bytes were written back and
+read back the same. It rolls back unless every such client then reads the file and reports protected.
+--undo restores the content byte for byte and the permission bits, not ACLs
+or extended attributes. It leaves untouched a file whose content changed
+since --apply, or that was replaced after --undo read it; a file swapped in
+between with the bytes --apply wrote is not told apart.
+It checks the directories before it reads the undo record and restores only
+the file it checked. With --ssh it looks only in the home that client
+reports; if it reports none, --undo restores nothing and exits 1 (run it
+without --ssh, which looks in your account's home and each client's).
+Only SSH is changed; other items have no automatic fix. fix opens no network
+connection.
+fix exit codes: 0 done or nothing to change, 1 some config not changed,
+refused or rolled back, or no backup to undo, 2 usage error or output that
+could not be written, 3 a file operation failed part way (the message names
+the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
+
+pqcheck scans your ssh config for "Match exec" before ssh -G runs and
+refuses it (unknown). Windows' own OpenSSH ignores the SHELL guard, so a
+"Match exec" in a file the scan had not listed may run once there before
+pqcheck reports unknown (README, "How pqcheck runs your ssh").
 
 Exit codes: 0 every item protected, 1 some item unprotected or unknown,
 2 usage error or output that could not be written.
@@ -87,7 +126,71 @@ var (
 	verifyTLS = func(ctx context.Context, target string, log io.Writer) finding.Finding {
 		return tlscheck.Verifier{Log: log}.Verify(ctx, target)
 	}
+	newFixer = func(sshPath string, out io.Writer) fixer {
+		return sshcheck.Fixer{SSH: sshPath, Out: out}
+	}
 )
+
+// fixer is what the fix command drives. Tests replace it.
+type fixer interface {
+	Show(context.Context) int
+	Apply(context.Context) int
+	Undo(context.Context) int
+}
+
+func fix(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("fix", stderr)
+	apply := fs.Bool("apply", false, "back up, write the change, then audit again")
+	undo := fs.Bool("undo", false, "restore the latest backup")
+	sshPath := fs.String("ssh", "", "change only the user config this ssh client reads")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(pos) != 0 {
+		fmt.Fprintf(stderr, "pqcheck fix: unexpected argument %q\n", pos[0])
+		return report.ExitUsage
+	}
+	if *apply && *undo {
+		fmt.Fprintln(stderr, "pqcheck fix: --apply and --undo exclude each other")
+		return report.ExitUsage
+	}
+	ow := &errWriter{w: stdout}
+	fx := newFixer(*sshPath, ow)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var code int
+	switch {
+	case *apply:
+		code = fx.Apply(ctx)
+	case *undo:
+		code = fx.Undo(ctx)
+	default:
+		code = fx.Show(ctx)
+	}
+	if ow.err != nil {
+		fmt.Fprintln(stderr, "pqcheck: writing output:", ow.err)
+		if code == 0 {
+			return report.ExitUsage
+		}
+	}
+	return code
+}
+
+// errWriter keeps the first write error.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	if e.err != nil {
+		return len(p), nil
+	}
+	n, err := e.w.Write(p)
+	e.err = err
+	return n, err
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -125,8 +228,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "verify":
 		return verify(args[1:], stdout, stderr)
 	case "fix":
-		fmt.Fprintln(stderr, "pqcheck fix: not implemented yet (see docs/PLAN.md)")
-		return report.ExitUsage
+		return fix(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

@@ -9,7 +9,7 @@ import (
 
 func TestFindClientsDedupesAndKeepsOrder(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need privileges on Windows")
+		t.Skip("uses POSIX execute bits and #! scripts, which Windows does not have")
 	}
 	a, b, c := t.TempDir(), t.TempDir(), t.TempDir()
 	real := filepath.Join(a, "ssh")
