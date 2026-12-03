@@ -19,7 +19,8 @@ two common tools read by default:
   `%AppData%` on Windows).
 - passage: `$PASSAGE_IDENTITIES_FILE`, else `~/.passage/identities`.
 
-It looks only at how each line starts and keeps no key text. Any
+It reads each file whole (up to 1 MiB) into memory, judges each line only
+by how it starts, and keeps no line text. Any
 `AGE-SECRET-KEY-1` line gives `unprotected`. `protected` needs at least one
 identity, every identity a hybrid one, and every file readable. A plugin
 identity (`AGE-PLUGIN-…`, for example a YubiKey), an encrypted identity

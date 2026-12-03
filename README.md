@@ -110,8 +110,8 @@ Each finding below without an automatic fix links its guide in
 - `files.age`: the age identities in the files SOPS and passage read by
   default (`SOPS_AGE_KEY_FILE`, `sops/age/keys.txt` in the user
   configuration directory, `~/.passage/identities` or
-  `PASSAGE_IDENTITIES_FILE`), counted by line prefix without keeping any
-  key text. Any X25519 identity (`AGE-SECRET-KEY-1`) is `unprotected`;
+  `PASSAGE_IDENTITIES_FILE`), each read whole (up to 1 MiB) into memory and
+  counted by line prefix without keeping any line text. Any X25519 identity (`AGE-SECRET-KEY-1`) is `unprotected`;
   `protected` needs every identity to be hybrid (`AGE-SECRET-KEY-PQ-1`)
   and every file readable; plugin identities and encrypted identity files
   are `unknown`. `age` itself runs only with `--version`.

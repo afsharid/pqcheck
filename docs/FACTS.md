@@ -1571,8 +1571,9 @@ wrote `# created: …`, `# public key: age1pq1…` and a line starting
 `files.age` (`internal/agecheck`) runs only `<age> --version` for up to
 four `age` executables on the absolute PATH entries; the version is shown
 and never judged. It reads, through `regfile` with a 1 MiB cap, the SOPS
-and passage files above (an environment value is used only when it is an
-absolute path) and counts lines by those prefixes after the same skips as
+and passage files above whole into memory (an environment value is used
+only when it is an absolute path; on Windows a drive path, see "Windows
+paths from PATH and the environment") and counts lines by those prefixes after the same skips as
 age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
 `protected` needs at least one `AGE-SECRET-KEY-PQ-1` line and no other
 kind, no plugin identity and no file it could not judge (unreadable,

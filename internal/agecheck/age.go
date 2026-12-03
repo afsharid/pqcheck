@@ -1,6 +1,7 @@
 // Package agecheck reports whether the age identities kept where SOPS and
-// passage read them by default are post-quantum hybrid ones. It reads only
-// the start of each line; no key material leaves this package.
+// passage read them by default are post-quantum hybrid ones. Each file is
+// read whole (up to 1 MiB) into memory, only how each line starts is used,
+// and no line text is kept; no key material leaves this package.
 package agecheck
 
 import (
@@ -137,7 +138,8 @@ func userConfigDir(s machine.System) (string, error) {
 }
 
 // limits is said in every finding's Detail.
-const limits = "pqcheck reads only the start of each line of the identity files SOPS and passage use by default; " +
+const limits = "pqcheck reads the identity files SOPS and passage use by default (each up to 1 MiB, into memory only), " +
+	"judges each line by how it starts and keeps no line text; " +
 	"identities kept elsewhere, inside a plugin or hardware token, or in SOPS_AGE_KEY are not seen, " +
 	"and files already encrypted to an X25519 recipient stay exposed until they are re-encrypted."
 
