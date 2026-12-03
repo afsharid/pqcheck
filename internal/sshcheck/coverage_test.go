@@ -112,9 +112,10 @@ func TestAuditAccountLookupFailsReportedFileScanned(t *testing.T) {
 	}
 }
 
-// (4) A client built with another sysconfdir reports reading a system file
+// (4) FAKE ssh, run with -F: a client built with another sysconfdir reports
+// reading a system file
 // pqcheck's roots do not list.
-func TestAuditUnscannedSystemFile(t *testing.T) {
+func TestAuditFakeSSHWithFReportsUnscannedSystemFile(t *testing.T) {
 	fakeAccountHome(t, t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	sys := t.TempDir()
