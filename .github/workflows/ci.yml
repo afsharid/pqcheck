@@ -32,15 +32,43 @@ jobs:
         shell: bash
         run: |
           command -v ssh && ssh -V || true
+          # The raw output the disk checks parse, for docs/FACTS.md.
+          case "$RUNNER_OS" in
+            macOS) /usr/bin/fdesetup status; echo "fdesetup exit: $?" ;;
+            Windows) manage-bde.exe -status "${SYSTEMDRIVE:-C:}"; echo "manage-bde exit: $?" ;;
+            Linux) awk '$5 == "/"' /proc/self/mountinfo ;;
+          esac || true
+          # Write observation: a listing of the runner home before and after
+          # audit (logged, not enforced: the runner itself writes there).
+          list_home() { find "$HOME" -maxdepth 4 \( -path "$GITHUB_WORKSPACE" -o -path "$HOME/work" -o -path "$HOME/runners" -o -path "$HOME/actions-runner" \) -prune -o -print 2>/dev/null | sort; }
+          list_home > "$RUNNER_TEMP/home-before.txt"
           set +e
           ./pqcheck-ci audit --json > audit.json
           code=$?
           set -e
+          list_home > "$RUNNER_TEMP/home-after.txt"
+          echo "home entries: $(wc -l < "$RUNNER_TEMP/home-before.txt") before, $(wc -l < "$RUNNER_TEMP/home-after.txt") after; changes:"
+          diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt" || true
           cat audit.json
           echo "exit code: $code"
           if [ "$code" -ge 2 ]; then exit 1; fi
           py=$(command -v python3 || command -v python)
           "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
+          # Phase 4: every status is one of three, protected carries evidence,
+          # and the OpenSSL, disk and messaging checks each report something.
+          PYTHONIOENCODING=utf-8 "$py" - <<'PY'
+          import json
+          d = json.load(open("audit.json"))
+          for f in d:
+              print(f"{f['status']:12} {f['id']:20} {f.get('evidence', '')[:150]}")
+          bad = [f["id"] for f in d if f["status"] not in ("protected", "unprotected", "unknown")]
+          assert not bad, f"bad status: {bad}"
+          empty = [f["id"] for f in d if f["status"] == "protected" and not f.get("evidence")]
+          assert not empty, f"protected without evidence: {empty}"
+          for p in ("openssl.", "disk.", "messaging."):
+              assert any(f["id"].startswith(p) for f in d), f"no {p}* finding"
+          assert not [f for f in d if f["id"].startswith("messaging.") and f["status"] == "protected"], "messaging finding is protected"
+          PY
           # The runner images ship browsers; at least one version must be read.
           "$py" -c 'import json; d=json.load(open("audit.json")); b=[f for f in d if f["id"].startswith("browser.") and f.get("version")]; print("browser findings with a version:", [(f["id"], f["version"], f["status"]) for f in b]); assert b, "no browser.* finding with a version"'
           # On Windows the registry reader must have produced one of them;
