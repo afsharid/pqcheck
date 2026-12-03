@@ -42,13 +42,25 @@ func Audit(ctx context.Context, s System) []finding.Finding {
 	return out
 }
 
+// sameVersion compares versions without a letter suffix, so dpkg's
+// "153.8.0esr" and application.ini's "153.8.0" are one install.
+func sameVersion(a, b string) bool {
+	trim := func(v string) string {
+		if m := versionRe.FindStringSubmatch(v); m != nil && m[3] != "" {
+			return strings.TrimSuffix(v, m[3])
+		}
+		return v
+	}
+	return trim(a) == trim(b)
+}
+
 // merge folds installs of one browser that report the same version.
 func merge(in []install) []install {
 	var out []install
 	for _, x := range in {
 		i := -1
 		for j := range out {
-			if out[j].key == x.key && out[j].version == x.version {
+			if out[j].key == x.key && sameVersion(out[j].version, x.version) {
 				i = j
 				break
 			}

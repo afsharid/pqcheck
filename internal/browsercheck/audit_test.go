@@ -144,7 +144,7 @@ func TestLinux(t *testing.T) {
 	for _, f := range got["browser.firefox"] {
 		ff = append(ff, f.Version+"="+string(f.Status))
 	}
-	wantFF := "1snap1=unknown 128.5.0=unprotected 128.5.0esr=unprotected 140.0=unknown"
+	wantFF := "1snap1=unknown 128.5.0=unprotected 140.0=unknown"
 	if strings.Join(ff, " ") != wantFF {
 		t.Errorf("firefox %v, want %s", ff, wantFF)
 	}
