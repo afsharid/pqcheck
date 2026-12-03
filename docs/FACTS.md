@@ -1198,6 +1198,32 @@ device only when `os.SameFile` shows it is `os.DevNull`, before and after
 the open; `/dev/zero` and FIFOs stay refused (`devnull_unix_test.go`,
 `fifo_unix_test.go`).
 
+### A home path with a space (observed 2026-12-03, Docker `--network none`)
+
+A user made with `useradd -m -d "/home/a b" ab`, in `golang:1.27`
+(`OpenSSH_10.0p2`) and `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`):
+`ssh -F none -o CanonicalizeHostname=no -G pqcheck.invalid` prints
+
+```
+userknownhostsfile /home/a b/.ssh/known_hosts /home/a b/.ssh/known_hosts2
+```
+
+unquoted, so splitting the value on white space cuts the home at the
+space. CI run 47161915989 (above) shows the Windows forms
+`C:\Users\runneradmin/.ssh/known_hosts C:\Users\runneradmin/.ssh/known_hosts2`
+(Win32-OpenSSH) and `/c/Users/…` (Git's ssh). `clientHome` takes the value
+as `A A2` when it has that form, as one path when it has no space or tab,
+and refuses anything else (`defaultKnownHosts`,
+`internal/sshcheck/userconfig.go`). With the Linux test binary run as that
+user, `TestClientHomeRealSSH` logged
+`/usr/bin/ssh: clientHome "/home/a b", <nil>; account "/home/a b"` and
+passed on both images. A Windows home with a space was not seen on a real
+runner; `TestDefaultKnownHosts` checks the string form only.
+
+Not changed: `verify` still splits `userknownhostsfile` on white space
+(`ParseG`), so with such a home it finds no known_hosts file and reports
+the host key as not checked, never as checked.
+
 ## Unverified
 
 Check each before relying on it.

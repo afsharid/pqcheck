@@ -2,6 +2,7 @@ package sshcheck
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -93,6 +94,52 @@ func TestClientHomeFake(t *testing.T) {
 	})
 	if _, err := clientHome(context.Background(), "/fake/ssh"); err == nil {
 		t.Fatal("missing home accepted")
+	}
+}
+
+// L3: a home with a space in it. ssh prints the default unquoted, two
+// paths joined by a space (docs/FACTS.md "A home path with a space").
+func TestDefaultKnownHosts(t *testing.T) {
+	for _, c := range []struct{ out, want string }{
+		{"userknownhostsfile /home/a b/.ssh/known_hosts /home/a b/.ssh/known_hosts2\n", "/home/a b/.ssh/known_hosts"},
+		{"userknownhostsfile /home/u/.ssh/known_hosts /home/u/.ssh/known_hosts2\n", "/home/u/.ssh/known_hosts"},
+		{"userknownhostsfile C:\\Users\\Ad Soyad/.ssh/known_hosts C:\\Users\\Ad Soyad/.ssh/known_hosts2\r\n", "C:\\Users\\Ad Soyad/.ssh/known_hosts"},
+		{"userknownhostsfile /c/Users/Ad Soyad/.ssh/known_hosts /c/Users/Ad Soyad/.ssh/known_hosts2\r\n", "/c/Users/Ad Soyad/.ssh/known_hosts"},
+		{"user u\nUserKnownHostsFile /x/.ssh/known_hosts\n", "/x/.ssh/known_hosts"},
+		{"userknownhostsfile  /a b/.ssh/known_hosts /a b/.ssh/known_hosts2  \n", "/a b/.ssh/known_hosts"},
+	} {
+		if got, err := defaultKnownHosts(c.out); err != nil || got != c.want {
+			t.Errorf("%q: got %q, %v; want %q", c.out, got, err, c.want)
+		}
+	}
+	for _, out := range []string{
+		"",
+		"user u\n",
+		"userknownhostsfile\n",
+		"userknownhostsfile /a/known_hosts /b/known_hosts2\n",
+		"userknownhostsfile /a b/.ssh/known_hosts\n",
+		"userknownhostsfile /a b/.ssh/known_hosts /a b/.ssh/known_hosts3\n",
+		"userknownhostsfile /a\tb/.ssh/known_hosts\n",
+	} {
+		if got, err := defaultKnownHosts(out); err == nil {
+			t.Errorf("%q: got %q, want an error", out, got)
+		}
+	}
+}
+
+// L3: clientHome takes a home with a space in it from a fake ssh.
+func TestClientHomeSpace(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "a b")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := filepath.ToSlash(home)
+	fakeSSHRaw(t, func(args ...string) (string, string, error) {
+		return "userknownhostsfile " + h + "/.ssh/known_hosts " + h + "/.ssh/known_hosts2\n", fakeRelease, nil
+	})
+	got, err := clientHome(context.Background(), "/fake/ssh")
+	if err != nil || !sameDir(got, home) {
+		t.Fatalf("got %q, %v; want %q", got, err, home)
 	}
 }
 
