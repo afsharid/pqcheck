@@ -31,11 +31,11 @@
 
 ## Phase 1 — Core and SSH
 
-- [ ] `audit --json` and text output share one renderer; exit codes follow `--help`.
-- [ ] SSH audit reports client version and effective order on macOS, Linux, Windows.
-- [ ] `verify ssh <host>` performs a real key exchange with `golang.org/x/crypto/ssh`,
+- [x] `audit --json` and text output share one renderer; exit codes follow `--help`.
+- [x] SSH audit reports client version and effective order on macOS, Linux, Windows.
+- [x] `verify ssh <host>` performs a real key exchange with `golang.org/x/crypto/ssh`,
       without authenticating, and reports the negotiated algorithm.
-- [ ] `docs/FACTS.md`: the Windows OpenSSH claim moves to "Verified" or stays
+- [x] `docs/FACTS.md`: the Windows OpenSSH claim moves to "Verified" or stays
       "Unverified" with the reason.
 
 Done when: CI passes on all three systems, and `verify ssh github.com` prints
