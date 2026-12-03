@@ -47,6 +47,41 @@ verified. Add a date to every new entry.
 - The four papers and their Lean formalization:
   https://github.com/anthropics/formal-math/tree/main/lattices
 
+### SSH key exchange names (read 2026-12-03)
+
+Source of `kexTable` in `internal/sshcheck/algos.go`.
+
+- IANA "Key Exchange Method Names" registry:
+  https://www.iana.org/assignments/ssh-parameters/ssh-parameters.xhtml
+  - Classical: `diffie-hellman-group1-sha1`, `diffie-hellman-group14-sha1`
+    (RFC 4253 §8), `diffie-hellman-group14-sha256`,
+    `diffie-hellman-group16-sha512`, `diffie-hellman-group18-sha512`
+    (RFC 8268), `diffie-hellman-group-exchange-sha1`,
+    `diffie-hellman-group-exchange-sha256` (RFC 4419, RFC 8270),
+    `ecdh-sha2-*` (RFC 5656), `curve25519-sha256` (RFC 8731).
+  - Hybrid: `sntrup761x25519-sha512` (RFC 9941, "a hybrid construction using
+    both sntrup761 and X25519", https://www.rfc-editor.org/info/rfc9941);
+    `mlkem768nistp256-sha256` and `mlkem768x25519-sha256` (RFC 10042, "PQ/T
+    Hybrid Key Exchange", https://www.rfc-editor.org/info/rfc10042).
+  - The registry also lists pure ML-KEM names (`mlkem512-sha256`,
+    `mlkem768-sha256`, `mlkem1024-sha384`, draft-harrison-mlkem-ssh-01).
+    They are not hybrids and are absent from `kexTable`, so pqcheck reports
+    them as `unknown`.
+- `curve25519-sha256@libssh.org` and `sntrup761x25519-sha512@openssh.com` are
+  vendor names outside the registry. In `golang.org/x/crypto@v0.59.0`
+  `ssh/kex.go` line 456 maps the libssh name to the same `curve25519sha256`
+  implementation as `curve25519-sha256`. The `@openssh.com` name is listed
+  by `ssh -Q kex` next to `sntrup761x25519-sha512` on OpenSSH 10.5p1.
+- `ssh -Q kex`, OpenSSH_10.5p1 on this Mac, 2026-12-03, prints:
+  `diffie-hellman-group1-sha1`, `diffie-hellman-group14-sha1`,
+  `diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`,
+  `diffie-hellman-group18-sha512`, `diffie-hellman-group-exchange-sha1`,
+  `diffie-hellman-group-exchange-sha256`, `ecdh-sha2-nistp256`,
+  `ecdh-sha2-nistp384`, `ecdh-sha2-nistp521`, `mlkem768nistp256-sha256`,
+  `curve25519-sha256`, `curve25519-sha256@libssh.org`,
+  `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`,
+  `mlkem768x25519-sha256`. It does not print `mlkem1024nistp384-sha384`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -54,6 +89,8 @@ Check each before relying on it.
 - Windows: which OpenSSH version ships with current Windows 11, and whether
   it offers `mlkem768x25519-sha256`. Windows TLS (Schannel) hybrid support.
 - Linux: default OpenSSH and OpenSSL versions per major distribution.
+- `mlkem1024nistp384-sha384`: kept in `kexTable` as a hybrid since Phase 0.
+  Its primary source is being collected; until then no claim rests on it.
 - Whether `golang.org/x/crypto/ssh` implements `mlkem768x25519-sha256`, and
   from which version.
 - Whether Go's `crypto/tls` exposes the negotiated group in

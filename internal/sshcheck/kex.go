@@ -1,10 +1,10 @@
-// Package sshcheck audits the OpenSSH client's key exchange preference.
+// Package sshcheck audits the OpenSSH client's key exchange preference and
+// verifies what a server negotiates.
 package sshcheck
 
 import (
 	"context"
-	"os/exec"
-	"strings"
+	"errors"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -12,28 +12,13 @@ import (
 const (
 	id    = "ssh.kex"
 	title = "SSH key exchange preference"
+
+	// auditHost is a reserved name (RFC 2606) that matches only Host * blocks.
+	auditHost = "pqcheck.invalid"
 )
 
-// hybridKex lists the OpenSSH key exchange names that combine a classical
-// exchange with a post-quantum KEM. Source: docs/FACTS.md.
-var hybridKex = map[string]bool{
-	"mlkem768x25519-sha256":              true,
-	"mlkem768nistp256-sha256":            true,
-	"mlkem1024nistp384-sha384":           true,
-	"sntrup761x25519-sha512":             true,
-	"sntrup761x25519-sha512@openssh.com": true,
-}
-
 // ParseKex returns the ordered key exchange list from `ssh -G` output.
-func ParseKex(sshG string) []string {
-	for _, line := range strings.Split(sshG, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if ok && strings.EqualFold(key, "kexalgorithms") {
-			return strings.Split(strings.TrimSpace(value), ",")
-		}
-	}
-	return nil
-}
+func ParseKex(sshG string) []string { return ParseG(sshG).Kex }
 
 // Classify judges an ordered key exchange list. The client's first entry
 // decides: SSH picks the first client algorithm the server also supports,
@@ -46,15 +31,20 @@ func Classify(kex []string) finding.Finding {
 		return f
 	}
 	f.Evidence = "first preference: " + kex[0]
-	if hybridKex[kex[0]] {
+	switch KindOf(kex[0]) {
+	case Hybrid:
 		f.Status = finding.Protected
-		f.Detail = "the client prefers a hybrid post-quantum exchange; run `pqcheck verify` to see what a server negotiates"
+		f.Detail = "the client prefers a hybrid post-quantum exchange; run `pqcheck verify ssh <host>` to see what a server negotiates"
+		return f
+	case Unlisted:
+		f.Status = finding.Unknown
+		f.Detail = "the first preference is not in pqcheck's key exchange table"
 		return f
 	}
 	f.Status = finding.Unprotected
 	f.Fix = "put a hybrid exchange first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512"
 	for _, k := range kex[1:] {
-		if hybridKex[k] {
+		if KindOf(k) == Hybrid {
 			f.Detail = "a hybrid exchange (" + k + ") is available but a classical one is preferred"
 			return f
 		}
@@ -63,15 +53,25 @@ func Classify(kex []string) finding.Finding {
 	return f
 }
 
-// Audit asks the local ssh client for its effective configuration.
-// `ssh -G` resolves configuration only; it opens no connection.
+// Audit asks the local ssh client for its version and effective key
+// exchange order. `ssh -V` and `ssh -G` resolve configuration only; they
+// open no connection. The version is reported but never decides Status.
 func Audit(ctx context.Context) finding.Finding {
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "pqcheck.invalid").Output()
+	version, _ := Version(ctx)
+	c, err := Resolve(ctx, auditHost)
+	var f finding.Finding
 	if err != nil {
-		return finding.Finding{
-			ID: id, Title: title, Status: finding.Unknown,
-			Detail: "could not run `ssh -G`: " + err.Error(),
-		}
+		f = finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+	} else {
+		f = Classify(c.Kex)
 	}
-	return Classify(ParseKex(string(out)))
+	f.Version = version
+	return f
+}
+
+func unknownDetail(err error) string {
+	if errors.Is(err, errNoSSH) {
+		return "no ssh client found on PATH"
+	}
+	return "could not read the effective SSH configuration: " + err.Error()
 }
