@@ -570,6 +570,42 @@ builds; the same on macOS, Windows and Linux unless noted.
   the Chromium version it builds on, but pqcheck has no primary source that
   these builds keep Chromium's default; they are `unknown`.
 
+### plutil writes (observed 2026-12-03)
+
+`machine.PlistString` hands a binary property list to `/usr/bin/plutil
+-extract <key> raw -o - <file>`. Each package passes its own allow-listed
+runner, and `machine.PlutilExtract` accepts only that form: six arguments,
+a key not starting with `-`, `-o -` (standard output) and an absolute file.
+browsercheck and msgcheck both use it; no package calls plutil another way.
+
+Observed on this Mac (macOS 27.2.1, build 26B131, `/usr/bin/plutil`
+root:wheel, 1023744 bytes) under `/usr/bin/sandbox-exec` with the profile
+
+```
+(version 1)
+(allow default)
+(deny file-write* (with send-signal SIGKILL))
+(allow file-write-data (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/dtracehelper"))
+```
+
+run as `env -i LC_ALL=C HOME=<temp>/h /usr/bin/sandbox-exec -f p.sb
+/usr/bin/plutil -extract CFBundleShortVersionString raw -o - <file>`,
+where the files were read-only copies of Safari's Info.plist, one XML and
+one converted to `binary1` (first bytes `bplist00`):
+
+- XML: printed `27.2`, exit 0; binary: printed `27.2`, exit 0;
+- binary, key `NoSuchKey`: "Could not extract value, error: No value at
+  that key path or invalid key path: NoSuchKey", exit 1;
+- `/usr/bin/touch <temp>/h/x` under the same profile: killed, exit 137, so
+  the profile does kill a writer;
+- `ls -laT` of the temp HOME and the work directory before and after:
+  unchanged except the two listing files themselves.
+
+A process that tried any file write other than to those device files would
+have been killed; plutil was not. `sandbox-exec` is deprecated and its
+profile language is not documented by Apple, so this is an observation on
+one macOS release, not a guarantee.
+
 ### Reading browser versions (checked 2026-12-03)
 
 - macOS: `CFBundleShortVersionString` in `<App>.app/Contents/Info.plist`.
@@ -579,8 +615,8 @@ builds; the same on macOS, Windows and Linux unless noted.
   `27.2`, `158.1.100.59` (exit 0) and pqcheck's XML reader read the same.
   `plutil -extract ProductVersion raw -o -
   /System/Library/CoreServices/SystemVersion.plist` printed `27.2.1`, as
-  does `sw_vers`. Binary plists go through plutil; that path is tested
-  with a fake only.
+  does `sw_vers`. Binary plists go through plutil, run only as in
+  "plutil writes" below.
 - Linux, `golang:1.27` image after `apt-get install firefox-esr chromium`:
   `dpkg-query -W -f='${db:Status-Abbrev} ${Version}' firefox-esr` printed
   `ii  153.8.0esr-1~deb13u1`, `chromium` `ii  156.0.8078.114-1~deb13u1`,
@@ -1451,9 +1487,11 @@ are never `protected`: neither protocol can be observed from outside the
 app. iMessage is `unprotected` when ProductVersion is below 14.4, else
 `unknown`. The Signal Desktop threshold table is empty, so every Signal
 finding is `unknown`, with the version and where it was read in Evidence.
-The package reads XML property lists only; a binary one is not passed to
-plutil and the version is left unread. It runs only
-`/usr/bin/dpkg-query` with the fixed arguments above.
+Both read property lists with `machine.PlistString`, the reader the
+browser audit uses: XML is parsed in-process, a binary plist goes to
+`/usr/bin/plutil -extract <key> raw -o - <file>` ("plutil writes"). The
+package runs only that plutil form and `/usr/bin/dpkg-query` with the
+fixed arguments above; its allow-list refuses everything else.
 
 ### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
 

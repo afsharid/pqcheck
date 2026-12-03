@@ -34,7 +34,7 @@ const (
 func readOnlyCommand(name string, args []string) bool {
 	switch {
 	case name == plutil:
-		return len(args) == 6 && args[0] == "-extract" && args[2] == "raw" && args[3] == "-o" && args[4] == "-"
+		return machine.PlutilExtract(name, args)
 	case name == dpkgQuery:
 		return len(args) == 3 && args[0] == "-W" && strings.HasPrefix(args[1], "-f=")
 	case name == rpmBin:
@@ -91,9 +91,9 @@ var (
 )
 
 // plistString reads one top-level string key from an Info.plist
-// (machine.System.PlistString).
+// (machine.PlistString), running plutil only through s.run.
 func (s System) plistString(ctx context.Context, file, key string) (string, error) {
-	return machine.System(s).PlistString(ctx, file, key)
+	return machine.PlistString(ctx, s.run, file, key)
 }
 
 // iniValue reads key from [section] of an INI file such as Firefox's

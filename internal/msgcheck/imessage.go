@@ -1,6 +1,7 @@
 package msgcheck
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -15,7 +16,7 @@ const (
 
 const iMessageLimits = "Apple turns PQ3 on per conversation when every device in it supports PQ3. pqcheck cannot see whether iMessage is signed in, which protocol a conversation uses, or the other side's devices."
 
-func iMessage(s machine.System) finding.Finding {
+func iMessage(ctx context.Context, s machine.System) finding.Finding {
 	app := s.Path(messagesApp)
 	f := finding.Finding{ID: IDiMessage, Title: "iMessage post-quantum protocol (PQ3)", Status: finding.Unknown, Client: app}
 	if !machine.Exists(app) {
@@ -24,7 +25,7 @@ func iMessage(s machine.System) finding.Finding {
 		return f
 	}
 	plist := s.Path(systemVersion)
-	mv, err := xmlPlistString(plist, "ProductVersion")
+	mv, err := plistString(ctx, s, plist, "ProductVersion")
 	if err != nil {
 		f.Detail = fmt.Sprintf("pqcheck could not read the macOS version: %v. %s", err, iMessageLimits)
 		return f

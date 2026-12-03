@@ -92,23 +92,25 @@ func TestIMessage(t *testing.T) {
 		sysPlist string
 		want     finding.Status
 		evidence string
+		r        *reply // plutil's reply for a binary plist
 	}{
-		{"14.3.1 is below PQ3", true, plist("ProductVersion", "14.3.1"), finding.Unprotected, `macOS "14.3.1"`},
-		{"13.6", true, plist("ProductVersion", "13.6"), finding.Unprotected, `macOS "13.6"`},
-		{"10.15.7", true, plist("ProductVersion", "10.15.7"), finding.Unprotected, ""},
-		{"14.4 is unknown", true, plist("ProductVersion", "14.4"), finding.Unknown, `macOS "14.4"`},
-		{"27.2.1 is unknown", true, plist("ProductVersion", "27.2.1"), finding.Unknown, "ProductVersion in"},
-		{"14 alone is below", true, plist("ProductVersion", "14.0"), finding.Unprotected, ""},
-		{"unparsed", true, plist("ProductVersion", "fourteen"), finding.Unknown, `"fourteen"`},
-		{"no key", true, plist("BuildVersion", "26B131"), finding.Unknown, ""},
-		{"binary plist", true, "bplist00\x00\x01", finding.Unknown, ""},
-		{"no plist", true, "", finding.Unknown, ""},
-		{"no Messages", false, plist("ProductVersion", "13.0"), finding.Unknown, ""},
+		{"14.3.1 is below PQ3", true, plist("ProductVersion", "14.3.1"), finding.Unprotected, `macOS "14.3.1"`, nil},
+		{"13.6", true, plist("ProductVersion", "13.6"), finding.Unprotected, `macOS "13.6"`, nil},
+		{"10.15.7", true, plist("ProductVersion", "10.15.7"), finding.Unprotected, "", nil},
+		{"14.4 is unknown", true, plist("ProductVersion", "14.4"), finding.Unknown, `macOS "14.4"`, nil},
+		{"27.2.1 is unknown", true, plist("ProductVersion", "27.2.1"), finding.Unknown, "ProductVersion in", nil},
+		{"14 alone is below", true, plist("ProductVersion", "14.0"), finding.Unprotected, "", nil},
+		{"unparsed", true, plist("ProductVersion", "fourteen"), finding.Unknown, `"fourteen"`, nil},
+		{"no key", true, plist("BuildVersion", "26B131"), finding.Unknown, "", nil},
+		{"binary plist", true, "bplist00\x00\x01", finding.Unprotected, `macOS "14.3.1"`, &reply{out: "14.3.1\n"}},
+		{"binary plist, plutil fails", true, "bplist00\x00\x01", finding.Unknown, "", &reply{err: errors.New("exit status 1")}},
+		{"no plist", true, "", finding.Unknown, "", nil},
+		{"no Messages", false, plist("ProductVersion", "13.0"), finding.Unknown, "", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var calls []string
-			s := newSys(t, "darwin", nil, nil, &calls)
+			s := newSys(t, "darwin", nil, c.r, &calls)
 			if c.app {
 				os.MkdirAll(s.Path(messagesApp, "Contents"), 0o755)
 			}
@@ -127,8 +129,12 @@ func TestIMessage(t *testing.T) {
 			if c.want == finding.Unprotected && !strings.Contains(im[0].Detail, "macOS 14.4") {
 				t.Fatalf("detail %q", im[0].Detail)
 			}
-			if len(calls) != 0 {
-				t.Fatalf("ran %v", calls)
+			want := 0
+			if strings.HasPrefix(c.sysPlist, "bplist") && c.app {
+				want = 1
+			}
+			if len(calls) != want || want == 1 && calls[0] != machine.Plutil+" -extract ProductVersion raw -o - "+s.Path(systemVersion) {
+				t.Fatalf("ran %q", calls)
 			}
 		})
 	}
@@ -150,7 +156,7 @@ func TestNoIMessageElsewhere(t *testing.T) {
 
 func TestSignalDarwin(t *testing.T) {
 	var calls []string
-	s := newSys(t, "darwin", nil, nil, &calls)
+	s := newSys(t, "darwin", nil, &reply{out: "7.41.0\n"}, &calls)
 	fs := byID(Audit(context.Background(), s), IDSignal)
 	if len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") {
 		t.Fatalf("absent: %+v", fs)
@@ -166,11 +172,12 @@ func TestSignalDarwin(t *testing.T) {
 	if fs[0].Status != finding.Unknown || fs[0].Version != "7.40.1" || !strings.Contains(fs[0].Evidence, `Signal Desktop "7.40.1" (CFBundleShortVersionString in `) {
 		t.Fatalf("%+v", fs[0])
 	}
-	if fs[1].Status != finding.Unknown || fs[1].Version != "" || !strings.Contains(fs[1].Evidence, "binary property list") {
+	bin := s.Path("/home/u/Applications/Signal.app/Contents/Info.plist")
+	if fs[1].Status != finding.Unknown || fs[1].Version != "7.41.0" || !strings.Contains(fs[1].Evidence, "CFBundleShortVersionString in "+bin) {
 		t.Fatalf("%+v", fs[1])
 	}
-	if len(calls) != 0 {
-		t.Fatalf("ran %v", calls)
+	if len(calls) != 1 || calls[0] != machine.Plutil+" -extract CFBundleShortVersionString raw -o - "+bin {
+		t.Fatalf("ran %q", calls)
 	}
 }
 
@@ -292,8 +299,20 @@ func TestRunRefuses(t *testing.T) {
 			t.Fatal(args)
 		}
 	}
+	for _, args := range [][]string{
+		{"-extract", "k", "raw", "-o", "out.txt", "/f"}, {"-replace", "k", "-string", "v", "/f"},
+		{"-extract", "-o", "raw", "-o", "-", "/f"}, {"-extract", "k", "raw", "-o", "-", "f"},
+		{"-convert", "xml1", "/f"}, {"-extract", "k", "raw", "-o", "-", "/f", "/g"},
+	} {
+		if _, err := run(context.Background(), s, machine.Plutil, args...); !errors.Is(err, errRefused) {
+			t.Fatal(args)
+		}
+	}
 	if _, err := run(context.Background(), s, "/usr/bin/apt", dpkgArgs...); !errors.Is(err, errRefused) || len(calls) != 0 {
 		t.Fatal(calls)
+	}
+	if _, err := run(context.Background(), s, machine.Plutil, "-extract", "k", "raw", "-o", "-", "/f"); err != nil || len(calls) != 1 {
+		t.Fatal(err, calls)
 	}
 }
 

@@ -67,7 +67,8 @@ opens no connection.
 
 - macOS: `CFBundleShortVersionString` in the `Info.plist` of each known
   `.app` under `/Applications` and `~/Applications` (XML is parsed directly,
-  binary plists go through `plutil -extract … raw -o -`). Safari is judged
+  binary plists go through `plutil -extract … raw -o -`, which wrote no
+  file in a sandbox that kills writers; see docs/FACTS.md, "plutil writes"). Safari is judged
   by the macOS version (`SystemVersion.plist`), because it uses the system
   TLS stack.
 - Linux: `/usr/bin/dpkg-query -W` and `/usr/bin/rpm -q` for the browser
@@ -108,11 +109,13 @@ Each finding below without an automatic fix links its guide in
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
   administrator, else `unknown`) or `/proc/self/mountinfo` and
-  `/sys/class/block` (Linux, no program runs). Other volumes, the cipher,
+  `/sys/class/block` (Linux, no program runs; a btrfs root counts only if
+  every member device listed in `/sys/fs/btrfs/<uuid>/devices` is LUKS). Other volumes, the cipher,
   key storage and recovery escrow are not inspected. [Guide](docs/guides/disk.md).
 - `messaging.imessage` (macOS) and `messaging.signal`: the macOS version
-  and Signal Desktop's version, read from files or `dpkg-query` without
-  starting either app. Never `protected`. iMessage below macOS 14.4, where
+  and Signal Desktop's version, read from files (binary property lists
+  through `plutil -extract … raw -o -`) or `dpkg-query` without starting
+  either app. Never `protected`. iMessage below macOS 14.4, where
   PQ3 starts, is `unprotected`; everything else, Signal included, is
   `unknown`. [Guide](docs/guides/messaging.md).
 

@@ -86,3 +86,43 @@ func TestXMLPlistString(t *testing.T) {
 		t.Fatalf("garbage: %v", err)
 	}
 }
+
+func TestPlistString(t *testing.T) {
+	dir := t.TempDir()
+	xmlFile, binFile := filepath.Join(dir, "x.plist"), filepath.Join(dir, "b.plist")
+	os.WriteFile(xmlFile, []byte(`<plist><dict><key>K</key><string>1.2</string></dict></plist>`), 0o600)
+	os.WriteFile(binFile, []byte("bplist00\x00"), 0o600)
+	var calls [][]string
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		if !PlutilExtract(name, args) {
+			t.Fatalf("PlistString ran %q", calls[len(calls)-1])
+		}
+		return []byte("3.4\n"), nil
+	}
+	if v, err := PlistString(context.Background(), run, xmlFile, "K"); err != nil || v != "1.2" || len(calls) != 0 {
+		t.Fatalf("xml: %q %v %q", v, err, calls)
+	}
+	if v, err := PlistString(context.Background(), run, binFile, "K"); err != nil || v != "3.4" || len(calls) != 1 {
+		t.Fatalf("binary: %q %v %q", v, err, calls)
+	}
+}
+
+func TestPlutilExtract(t *testing.T) {
+	if !PlutilExtract(Plutil, []string{"-extract", "K", "raw", "-o", "-", "/a/Info.plist"}) {
+		t.Fatal("the one allowed form refused")
+	}
+	for _, c := range [][]string{
+		{"-extract", "K", "raw", "-o", "/tmp/x", "/a"}, {"-extract", "K", "raw", "-o", "-", "a"},
+		{"-extract", "-o", "raw", "-o", "-", "/a"}, {"-extract", "", "raw", "-o", "-", "/a"},
+		{"-insert", "K", "raw", "-o", "-", "/a"}, {"-extract", "K", "xml1", "-o", "-", "/a"},
+		{"-extract", "K", "raw", "-o", "-", "/a", "/b"}, {"-convert", "binary1", "/a"},
+	} {
+		if PlutilExtract(Plutil, c) {
+			t.Errorf("%q allowed", c)
+		}
+	}
+	if PlutilExtract("/tmp/plutil", []string{"-extract", "K", "raw", "-o", "-", "/a"}) {
+		t.Error("another plutil allowed")
+	}
+}

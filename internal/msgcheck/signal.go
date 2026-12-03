@@ -25,7 +25,7 @@ func signal(ctx context.Context, s machine.System) []finding.Finding {
 	var looked []string
 	switch s.GOOS {
 	case "darwin":
-		found, looked = signalDarwin(s)
+		found, looked = signalDarwin(ctx, s)
 	case "linux":
 		found, looked = signalLinux(ctx, s)
 	case "windows":
@@ -70,7 +70,7 @@ func judgeSignal(in install) finding.Finding {
 	return f
 }
 
-func signalDarwin(s machine.System) ([]install, []string) {
+func signalDarwin(ctx context.Context, s machine.System) ([]install, []string) {
 	var out []install
 	var looked []string
 	for _, base := range []string{"/Applications", filepath.Join(s.Home, "Applications")} {
@@ -80,7 +80,7 @@ func signalDarwin(s machine.System) ([]install, []string) {
 		if !machine.Exists(plist) {
 			continue
 		}
-		v, err := xmlPlistString(plist, "CFBundleShortVersionString")
+		v, err := plistString(ctx, s, plist, "CFBundleShortVersionString")
 		in := install{client: app, version: v, from: "CFBundleShortVersionString in " + plist}
 		if err != nil {
 			in.version, in.from = "", "version not read: "+err.Error()

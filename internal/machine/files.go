@@ -11,8 +11,24 @@ import (
 )
 
 // Plutil is macOS's property list tool. PlistString runs it only as
-// `plutil -extract <key> raw -o - <file>`, which prints one value.
+// `plutil -extract <key> raw -o - <file>`, which prints one value and, in a
+// sandbox that kills any file write, wrote nothing (docs/FACTS.md,
+// "plutil writes").
 const Plutil = "/usr/bin/plutil"
+
+// Runner starts one program. Each package passes its own allow-listed
+// runner, so a command the package did not list is refused before it
+// starts.
+type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// PlutilExtract reports whether name and args are exactly
+// `/usr/bin/plutil -extract <key> raw -o - <absolute file>`, the only plutil
+// call PlistString makes. A key or file starting with "-" is refused.
+func PlutilExtract(name string, args []string) bool {
+	return name == Plutil && len(args) == 6 && args[0] == "-extract" &&
+		args[1] != "" && !strings.HasPrefix(args[1], "-") &&
+		args[2] == "raw" && args[3] == "-o" && args[4] == "-" && strings.HasPrefix(args[5], "/")
+}
 
 // MaxVersionFile bounds the files read for a version: an Info.plist, a
 // snap.yaml. Files are opened only if they are regular files, so a FIFO
@@ -20,14 +36,15 @@ const Plutil = "/usr/bin/plutil"
 const MaxVersionFile = 4 << 20
 
 // PlistString reads one top-level string key from a property list. XML
-// plists are parsed here; binary ones go through plutil, which only prints.
-func (s System) PlistString(ctx context.Context, file, key string) (string, error) {
+// plists are parsed here; binary ones go to plutil through run, which must
+// allow PlutilExtract.
+func PlistString(ctx context.Context, run Runner, file, key string) (string, error) {
 	data, err := regfile.ReadFile(file, MaxVersionFile)
 	if err != nil {
 		return "", err
 	}
 	if bytes.HasPrefix(data, []byte("bplist")) {
-		out, err := s.Run(ctx, Plutil, "-extract", key, "raw", "-o", "-", file)
+		out, err := run(ctx, Plutil, "-extract", key, "raw", "-o", "-", file)
 		return strings.TrimSpace(string(out)), err
 	}
 	return XMLPlistString(data, key)

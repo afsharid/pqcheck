@@ -5,7 +5,6 @@
 package msgcheck
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"github.com/afsharid/pqcheck/internal/finding"
 	"github.com/afsharid/pqcheck/internal/guide"
 	"github.com/afsharid/pqcheck/internal/machine"
-	"github.com/afsharid/pqcheck/internal/regfile"
 )
 
 const (
@@ -41,7 +39,8 @@ var iMessagePQ3 = []threshold{
 // Signal Desktop version (docs/FACTS.md "Messaging").
 var signalPQXDH []threshold
 
-// dpkgQuery is the only program this package runs, with fixed arguments.
+// dpkgQuery with dpkgArgs, and plutil as machine.PlistString runs it,
+// are the only programs this package runs.
 const dpkgQuery = "/usr/bin/dpkg-query"
 
 var dpkgArgs = []string{"-W", "-f=${db:Status-Abbrev} ${Version}", "signal-desktop"}
@@ -49,7 +48,8 @@ var dpkgArgs = []string{"-W", "-f=${db:Status-Abbrev} ${Version}", "signal-deskt
 var errRefused = errors.New("msgcheck: command not on the read-only list")
 
 func run(ctx context.Context, s machine.System, name string, args ...string) ([]byte, error) {
-	if name != dpkgQuery || strings.Join(args, "\x00") != strings.Join(dpkgArgs, "\x00") {
+	dpkg := name == dpkgQuery && strings.Join(args, "\x00") == strings.Join(dpkgArgs, "\x00")
+	if !dpkg && !machine.PlutilExtract(name, args) {
 		return nil, errRefused
 	}
 	return s.Run(ctx, name, args...)
@@ -59,7 +59,7 @@ func run(ctx context.Context, s machine.System, name string, args ...string) ([]
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	var out []finding.Finding
 	if s.GOOS == "darwin" {
-		out = append(out, iMessage(s))
+		out = append(out, iMessage(ctx, s))
 	}
 	out = append(out, signal(ctx, s)...)
 	for i := range out {
@@ -109,18 +109,13 @@ func belowAny(v []int, ts []threshold) (threshold, bool) {
 	return threshold{}, false
 }
 
-// xmlPlistString reads key from an XML property list. A binary plist is
-// not read: that needs plutil, whose writes pqcheck has not observed
-// (docs/FACTS.md "Messaging").
-func xmlPlistString(file, key string) (string, error) {
-	data, err := regfile.ReadFile(file, machine.MaxVersionFile)
-	if err != nil {
-		return "", err
-	}
-	if bytes.HasPrefix(data, []byte("bplist")) {
-		return "", errors.New(file + " is a binary property list, which pqcheck does not read")
-	}
-	return machine.XMLPlistString(data, key)
+// plistString reads key from a property list: an XML one here, a binary
+// one through plutil as machine.PlistString runs it (docs/FACTS.md,
+// "plutil writes").
+func plistString(ctx context.Context, s machine.System, file, key string) (string, error) {
+	return machine.PlistString(ctx, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return run(ctx, s, name, args...)
+	}, file, key)
 }
 
 // ver quotes a version as read, cut to 64 bytes.
