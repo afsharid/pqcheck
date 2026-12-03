@@ -1583,7 +1583,8 @@ Sources:
   the config file"; `rotate` (flag `in-place, i`) "generate a new data
   encryption key and reencrypt all values with the new key".
 - The age guide's step 2 ends the last line of the identity file before
-  appending with `[ -z "$(tail -c 1 "$f")" ] || echo >> "$f"`. POSIX.1-2024
+  appending with `{ [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"; }`, one
+  link of a single `&&` chain. POSIX.1-2024
   (read 2026-12-04), 2.6.3 Command Substitution,
   https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_06_03
   (page SHA-256
@@ -1604,7 +1605,37 @@ Sources:
   last two with `--network none`: a file with no final newline, one with
   it, and an empty one each became the old bytes, a newline only where
   one was missing, then the new file; no blank line in any of them, and
-  the `cp -p` copy kept the old bytes.
+  the `cp -p` copy kept the old bytes. That was the earlier block, one
+  command per line with `#` comments.
+- The block has no `#` comment because interactive zsh, the macOS login
+  shell, treats `#` as a command name unless `INTERACTIVE_COMMENTS` is
+  set. Observed 2026-12-04 on macOS with zsh 5.9: `[[ -o
+  interactivecomments ]] && echo IC=on || echo IC=off` piped into
+  `env -i HOME=<tmp> PATH=/usr/bin:/bin /bin/zsh -f -i` printed `IC=off`,
+  and the earlier block run the same way printed
+  `zsh: command not found: #` and `cp: : No such file or directory`, left
+  the identity file unchanged, and ran `age-keygen`, whose output its
+  last line then deleted.
+- The current block (`f=…`, then `[ -f "$f" ] && cp -p … && age-keygen
+  -pq -o new-keys.txt && { … } && cat new-keys.txt >> "$f" && rm
+  new-keys.txt`), taken from `docs/guides/age.md` as written, observed
+  2026-12-04. `age-keygen` was a made-up shell script that writes three
+  obviously fake lines and, like v1.4.0, refuses an existing output; the
+  identity files held made-up lines. Each run was
+  `env -i HOME=<tmp>/home PATH=<tmp>/bin:/usr/bin:/bin <shell> < block`
+  in an empty working directory, under macOS `/bin/zsh -f -i` (zsh 5.9,
+  `INTERACTIVE_COMMENTS` off) and `/bin/sh`, and with `--network none`
+  under `dash` and `bash` (`buildpack-deps:bookworm-scm`) and busybox
+  `sh` (`alpine:edge`). The same in all five:
+  - last line without a newline: exit 0; the file became the old bytes,
+    `\n`, then the three new lines; `keys.txt.backup` held the old bytes
+    and `new-keys.txt` was gone;
+  - last line with a newline: exit 0; the old bytes then the new lines,
+    no blank line; same backup, `new-keys.txt` gone;
+  - no identity file: exit 1; no file was made, `age-keygen` did not
+    run;
+  - the `f=` line left out, so `f` is unset: exit 1; no file was made,
+    `age-keygen` did not run.
 - FiloSottile/passage main, 4e4c5ae14be91833791d45608f50868175c1490f,
   `src/password-store.sh`:
   `IDENTITIES_FILE="${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}"`;
