@@ -267,6 +267,20 @@ func TestSignalWindows(t *testing.T) {
 	if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || !strings.Contains(fs[0].Detail, "LOCALAPPDATA is not set") {
 		t.Fatalf("%+v", fs)
 	}
+	// A network or relative LOCALAPPDATA is not looked in, even where a
+	// Signal.exe would be found under the test root.
+	for v, want := range map[string]string{
+		"//server/share/Local": "is a network path, which audit does not open",
+		`\\server\share\Local`: "is a network path, which audit does not open",
+		"Local":                "is not an absolute path",
+	} {
+		s = newSys(t, "windows", map[string]string{"LOCALAPPDATA": v}, nil, &calls)
+		write(t, s.Path("server/share/Local/Programs/signal-desktop/Signal.exe"), "")
+		write(t, s.Path("Local/Programs/signal-desktop/Signal.exe"), "")
+		if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Client != "" || !strings.Contains(fs[0].Detail, want) {
+			t.Fatalf("%q: %+v", v, fs)
+		}
+	}
 	if len(calls) != 0 {
 		t.Fatalf("ran %v", calls)
 	}

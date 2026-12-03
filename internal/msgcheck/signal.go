@@ -124,8 +124,13 @@ func signalLinux(ctx context.Context, s machine.System) ([]install, []string) {
 
 func signalWindows(s machine.System) ([]install, []string) {
 	base := s.Getenv("LOCALAPPDATA")
-	if base == "" {
+	switch {
+	case base == "":
 		return nil, []string{`%LOCALAPPDATA%\Programs\signal-desktop (LOCALAPPDATA is not set)`}
+	case machine.IsNetwork(s, base):
+		return nil, []string{`%LOCALAPPDATA%\Programs\signal-desktop (LOCALAPPDATA ` + base + ` is a network path, which audit does not open)`}
+	case !machine.IsAbs(s, base):
+		return nil, []string{`%LOCALAPPDATA%\Programs\signal-desktop (LOCALAPPDATA is not an absolute path)`}
 	}
 	exe := s.Path(base, "Programs", "signal-desktop", "Signal.exe")
 	if !machine.Exists(exe) {
