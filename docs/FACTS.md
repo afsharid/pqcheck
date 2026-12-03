@@ -1542,6 +1542,14 @@ Sources:
   `~/Library/Application Support` on macOS, `%AppData%` on Windows). It
   also reads `SOPS_AGE_KEY` and the output of `SOPS_AGE_KEY_CMD`, which
   pqcheck does not. `parseRecipient` accepts `age1pq1` recipients.
+  `parseIdentities` (re-read 2026-12-04, file SHA-256
+  `20beeea3afebc72f1f4867573ebf7041d17c1f20bdd2f4fb67ac5c2ad0bff381`):
+  "attempts to parse one or more age identities from the provided
+  reader. One identity per line."; the `keys.txt` reader is opened with
+  `allowMultipleKeysPerLine: false`. A hybrid identity added on its own
+  line next to an X25519 one is therefore read too, which the age guide's
+  step 2 relies on; passage passes its identities file to `age`, whose
+  `parseIdentities` reads every line (above).
   `cmd/sops/main.go`: `updatekeys` "update the keys of SOPS files using
   the config file"; `rotate` (flag `in-place, i`) "generate a new data
   encryption key and reencrypt all values with the new key".
@@ -1707,6 +1715,19 @@ Sources, wireguard-tools master ba8556ce45c230906041a1a04450b7b638057917:
   usage and exit 1) prints every name from `ipc_list_devices`,
   space-separated with one final newline, and nothing when there is none;
   it reads no interface.
+- `src/man/wg.8` and `src/man/wg-quick.8` (re-read 2026-12-04, SHA-256
+  `9e434e23208befc87b5c3efe1b8d0890d2fd297f33ab18d5d9cbe811a809c0c0` and
+  `08ccc5bfd62cfa53983e858c2420d33034282e554663b45726610e80da383ff4`):
+  wg(8) `set` "Sets configuration values for the specified
+  <interface>"; wg-quick(8): "Running up adds a WireGuard interface",
+  with "configuration found at `/etc/wireguard/INTERFACE.conf'", and
+  "Running down optionally saves the current configuration, removes the
+  WireGuard interface"; "SaveConfig — if set to `true', the configuration
+  is saved from the current state of the interface upon shutdown." So a
+  PSK given only with `wg set` lives on the running interface; after
+  `wg-quick down` and `up` the interface is built from the file again and
+  has it only if the file has it (or `SaveConfig = true` wrote it back).
+  The WireGuard guide's step 3 rests on this.
 - `src/ipc.c`: on Linux `ipc_list_devices` lists kernel interfaces
   (netlink) and userspace ones (sockets). `src/ipc-uapi-unix.h`: userspace
   sockets are `RUNSTATEDIR "/wireguard/" NAME ".sock"`; both

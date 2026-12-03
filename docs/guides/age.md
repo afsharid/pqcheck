@@ -45,11 +45,19 @@ age --version
 
 1. Install age 1.3 or later (1.4 or later creates hybrid keys by
    default).
-2. Make a new hybrid identity, and keep it where the old one was:
+2. Make a new hybrid identity and add it next to the old one, on its own
+   line in the same identity file. Do not overwrite or delete the old
+   identity: files still encrypted to the old recipient need it until
+   step 4. SOPS and passage read every identity in the file.
 
    ```sh
    age-keygen -pq -o new-keys.txt
+   cat new-keys.txt >> ~/.config/sops/age/keys.txt   # or your identity file
+   rm new-keys.txt
    ```
+
+   Until step 4 the file holds both kinds, so pqcheck reports it
+   `unprotected`.
 
 3. Re-encrypt every file to the new `age1pq1…` recipient. Old copies, such
    as backups or copies in version control, stay readable with the old key.

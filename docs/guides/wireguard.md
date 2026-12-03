@@ -59,10 +59,13 @@ configuration, since it holds your keys.
 
 2. Give the same PSK to the other side over a channel you trust (not the
    tunnel you are protecting, and not plain e-mail).
-3. Add it on both sides: in the configuration file, `PresharedKey = <the
-   key>` under that `[Peer]`; or on a running interface, `sudo wg set wg0
-   peer <public key> preshared-key peer.psk`. The handshake fails until
-   both sides have the same PSK.
+3. Add it on both sides in the configuration file, as `PresharedKey =
+   <the key>` under that `[Peer]`; the file is what lasts. To apply it to
+   a running interface without restarting it, also run `sudo wg set wg0
+   peer <public key> preshared-key peer.psk`. `wg set` changes only the
+   running interface: `wg-quick down` removes the interface and `up`
+   builds it again from the file, so a PSK that is not in the file is
+   gone. The handshake fails until both sides have the same PSK.
 4. Delete `peer.psk` when both sides have it, and check again.
 
 If your VPN provider manages the tunnel, ask it whether the tunnel uses a
