@@ -888,6 +888,13 @@ https://github.com/afsharid/pqcheck/actions/runs/47147812867.
   "Hybrid order of fix"). The same script against the code before
   `a412e07` (`38ed322`) exits 1 on `golang:1.27`: it wrote
   `KexAlgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256`.
+- Round 2 (same images, OpenSSH_10.0p2 Debian-7+deb13u4 and
+  OpenSSH_9.2p1 Debian-2+deb12u10): after `--apply`, appending
+  `KexAlgorithms no-such-kex-pqcheck` makes `ssh -G x` exit 255 on both;
+  `fix --undo` still finds `/home/u/.ssh/config` without ssh reading it,
+  exits 1, prints "changed after pqcheck wrote it, so pqcheck leaves it
+  alone; the backup is /home/u/.ssh/pqcheck-backup/config.<time>.bak", and
+  the file is byte for byte as the user left it (`cmp`).
 
 ### Hybrid order of fix (checked 2026-12-03)
 
@@ -1010,6 +1017,27 @@ Check each before relying on it.
   the same `HOME` it read `/d/a/…/.ssh/config`. pqcheck asks ssh, so its
   answer follows what ssh does in either case.
 
+- Windows system directories (`fix`'s home rule,
+  `internal/sshcheck/systemroots_windows.go`): the environment variables
+  `SystemRoot`, `windir`, `ProgramData`, `ALLUSERSPROFILE`, `ProgramFiles`,
+  `ProgramFiles(x86)`, `ProgramW6432`, and the registry values
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `SystemRoot`,
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` `ProgramFilesDir`,
+  `ProgramFilesDir (x86)` and `ProgramW6432Dir`, and
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`
+  `ProgramData` (taken to be `REG_EXPAND_SZ`, such as
+  `%SystemDrive%\ProgramData`). Names from memory of Windows, no primary
+  source read; a missing value only shrinks the union.
+  `TestFixFakeSystemRootHomeWindows` logs the roots it finds on CI.
+- Windows: that rewriting a file in place through `os.OpenFile`,
+  `Truncate` and `WriteAt` keeps an explicit ACL (`icacls` the same before
+  `--apply`, after it and after `--undo`), and that Go's `os.Link`
+  (`CreateHardLink`) fails with an "exists" error when the name exists.
+  Tested by `TestFixFakeKeepsACLWindows` and
+  `TestFixFakeAppearsBeforeCreate` on CI only; not yet seen.
+- Windows: what happens when an in-place write fails part way (a full
+  disk, a lock). The code writes the old bytes back and exits 3 when that
+  fails too; no test makes the write fail.
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
   primary source found), no Windows 11 machine was available, and CI shows
