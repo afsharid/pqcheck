@@ -22,18 +22,26 @@ import (
 // spellings are the ways of writing "Match exec" that OpenSSH_10.5p1 runs
 // (docs/FACTS.md, "ssh -G side effects"). %s is the command.
 var spellings = map[string]string{
-	"plain":          "Match exec \"%s\"",
-	"exec equals":    "Match exec=\"%s\"",
-	"single quotes":  "Match 'exec' '%s'",
-	"quoted keyword": "\"Match\" exec \"%s\"",
-	"match equals":   "Match=exec \"%s\"",
-	"negated":        "Match !exec \"%s\"",
+	"plain":               "Match exec \"%s\"",
+	"exec equals":         "Match exec=\"%s\"",
+	"single quotes":       "Match 'exec' '%s'",
+	"quoted keyword":      "\"Match\" exec \"%s\"",
+	"match equals":        "Match=exec \"%s\"",
+	"negated":             "Match !exec \"%s\"",
+	"CR after Match":      "Match\rexec \"%s\"",
+	"leading =":           "=Match exec \"%s\"",
+	"leading empty quote": "\"\" Match exec \"%s\"",
 }
 
-// includeSpellings put the Match exec line in a second file.
+// includeSpellings put the Match exec line in another file: {inc} is that
+// file, {dir} a directory whose only file "a" holds the same line.
 var includeSpellings = map[string]string{
-	"include dquote": "Include \"%s\"",
-	"include squote": "Include '%s'",
+	"include dquote":      "Include \"{inc}\"",
+	"include squote":      "Include '{inc}'",
+	"CR after Include":    "Include\r{inc}",
+	"leading = Include":   "=Include {inc}",
+	"empty quote Include": "\"\" Include {inc}",
+	"bracket glob":        "Include {dir}/[!x]*",
 }
 
 // matchExecConfigs writes one config per spelling; each would create its
@@ -55,11 +63,19 @@ func matchExecConfigs(t *testing.T) map[string][2]string {
 		dir := t.TempDir()
 		marker := filepath.ToSlash(filepath.Join(dir, "marker"))
 		inc := filepath.ToSlash(filepath.Join(dir, "inc"))
+		sub := filepath.ToSlash(filepath.Join(dir, "d"))
 		cfg := filepath.ToSlash(filepath.Join(dir, "config"))
-		if err := os.WriteFile(inc, []byte("Match exec \"echo x > "+marker+"\"\n"), 0o600); err != nil {
+		line := []byte("Match exec \"echo x > " + marker + "\"\n")
+		if err := os.Mkdir(sub, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(cfg, []byte(fmt.Sprintf(tmpl, inc)+"\n"), 0o600); err != nil {
+		for _, p := range []string{inc, sub + "/a"} {
+			if err := os.WriteFile(p, line, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		body := strings.NewReplacer("{inc}", inc, "{dir}", sub).Replace(tmpl) + "\n"
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		out[name] = [2]string{cfg, marker}
@@ -89,10 +105,18 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 				// Positive control: ssh itself, run plainly, does create the
 				// marker. Without it a passing test would prove nothing.
 				out, err := exec.CommandContext(ctx, c, "-F", cfg, "-o", "CanonicalizeHostname=no", "-G", placeholderA).CombinedOutput()
-				if msg := fmt.Sprintf("control %s: marker created=%v (err %v, output %.200q)", name, exists(marker), err, out); !exists(marker) && !lax {
+				ran := exists(marker)
+				if msg := fmt.Sprintf("control %s: marker created=%v (err %v, output %.200q)", name, ran, err, out); !ran && !lax {
 					t.Error(msg)
 				} else {
 					t.Log(msg)
+				}
+				// Strict on every system: a spelling this client runs must be
+				// refused by the prescan itself, so no other guard is needed.
+				if ran {
+					if perr := prescan(c, cfg); perr == nil {
+						t.Errorf("%s: %s runs this spelling, but prescan returned nil", name, c)
+					}
 				}
 			}
 
@@ -100,7 +124,8 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 			for name, pair := range matchExecConfigs(t) {
 				cfg, marker := pair[0], pair[1]
 				fs := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})
-				if len(fs) != 1 || fs[0].Status != finding.Unknown || !strings.Contains(fs[0].Detail, "Match exec") {
+				if len(fs) != 1 || fs[0].Status != finding.Unknown ||
+					!(strings.Contains(fs[0].Detail, "Match exec") || strings.Contains(fs[0].Detail, "Include")) {
 					t.Errorf("%s: audit: got %+v", name, fs)
 				}
 				v := Verifier{Log: &strings.Builder{}, SSH: c, Options: Options{ConfigFile: cfg},

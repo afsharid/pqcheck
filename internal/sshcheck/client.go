@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 // Options are internal settings; the command line sets none of them.
@@ -245,27 +246,13 @@ func scanFile(path, baseDir string, depth int) error {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for n := 1; sc.Scan(); n++ {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+		pats, err := scanLine(sc.Text())
+		if err != nil {
+			return fmt.Errorf("%w (%s line %d)", err, path, n)
 		}
-		switch keyword, rest := splitKeyword(line); keyword {
-		case "match":
-			// Deliberately cruder than OpenSSH's parser: any "exec" left
-			// after removing quotes and backslashes counts. A false alarm
-			// costs an unknown; a miss runs a command.
-			if strings.Contains(rest, "exec") {
-				return fmt.Errorf("%w (%s line %d)", errMatchExec, path, n)
-			}
-		case "include":
-			pats, err := includePatterns(line)
-			if err != nil {
-				return fmt.Errorf("%s line %d: %w", path, n, err)
-			}
-			for _, pat := range pats {
-				if err := scanInclude(pat, baseDir, depth); err != nil {
-					return err
-				}
+		for _, pat := range pats {
+			if err := scanInclude(pat, baseDir, depth); err != nil {
+				return err
 			}
 		}
 	}
@@ -275,95 +262,141 @@ func scanFile(path, baseDir string, depth int) error {
 	return nil
 }
 
-// splitKeyword drops every quote and backslash, lowercases the line and
-// splits it at the first space, tab or "=".
-func splitKeyword(line string) (keyword, rest string) {
-	l := strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(line))
-	i := strings.IndexAny(l, " \t=")
-	if i < 0 {
-		return l, ""
-	}
-	return l[:i], l[i+1:]
-}
+// errInclude reports an Include line outside the plain form pqcheck reads.
+var errInclude = errors.New("cannot resolve an ssh config Include line without ssh's own parser")
 
-// includePatterns returns the paths of one Include line. Both quote kinds
-// group. Anything pqcheck cannot resolve the way ssh would is an error, so
-// the result becomes unknown.
-func includePatterns(line string) ([]string, error) {
-	var words []string
-	var cur strings.Builder
-	var quote rune
-	have := false
-	flush := func() {
-		if have {
-			words = append(words, cur.String())
-		}
-		cur.Reset()
-		have = false
-	}
-	rs := []rune(line)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case r == '\\':
-			if i+1 < len(rs) && (rs[i+1] == '"' || rs[i+1] == '\'') {
-				return nil, fmt.Errorf("cannot resolve Include: backslash before a quote")
-			}
-			if runtime.GOOS != "windows" {
-				return nil, fmt.Errorf("cannot resolve Include: backslash in %q", line)
-			}
-			cur.WriteRune(r)
-			have = true
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '"' || r == '\'':
-			quote, have = r, true
-		case r == ' ' || r == '\t':
-			flush()
-		case r == '=' && len(words) == 0:
-			flush()
-		case r == '#' && !have:
-			flush()
-			return words[min(1, len(words)):], nil
-		default:
-			cur.WriteRune(r)
-			have = true
-		}
-	}
-	if quote != 0 {
-		return nil, fmt.Errorf("cannot resolve Include: unclosed quote in %q", line)
-	}
-	flush()
-	if len(words) == 0 {
+// scanLine checks one config line and returns the Include patterns on it.
+//
+// It does not imitate OpenSSH's parser; it accepts a superset of what that
+// parser would run. In OpenSSH (V_10_5_P1) process_config_line_depth takes
+// the keyword with strdelim_internal (misc.c), which splits on space, tab,
+// CR, LF, '=' and '"' and skips one leading empty token, and match_cfg_line
+// splits the rest with argv_split, which handles both quote kinds and
+// backslash escapes. So: after deleting every quote and backslash and the
+// leading space, tab, CR and '=', a line starting with "match" that contains
+// "exec" anywhere is refused, and an Include must be in one plain form or
+// the result is unknown. A false alarm costs an unknown; a miss runs a
+// command.
+func scanLine(raw string) ([]string, error) {
+	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
 		return nil, nil
 	}
-	return words[1:], nil
+	norm := strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
+	norm = strings.TrimLeft(norm, " \t\r=")
+	switch {
+	case strings.HasPrefix(norm, "match"):
+		if strings.Contains(norm[len("match"):], "exec") {
+			return nil, errMatchExec
+		}
+		return nil, nil
+	case strings.HasPrefix(norm, "include"):
+		return plainInclude(raw)
+	}
+	return nil, nil
+}
+
+// plainInclude accepts only: leading space or tab, an unquoted Include
+// keyword in any case, space/tab or one '=' (with optional space around it),
+// then one or more arguments separated by space or tab. Each argument is
+// unquoted, or wholly inside one pair of "..." or '...' with no quote inside
+// and not empty. An unquoted argument starting with '#' ends the list, as in
+// argv_split. Anything else is errInclude.
+//
+// After these exclusions a pattern holds no '[' and, outside Windows, no
+// backslash, so its only wildcards are '*' and '?'. For those
+// filepath.Glob matches a superset of glob(3): it also matches names that
+// start with a dot.
+func plainInclude(raw string) ([]string, error) {
+	fail := func(why string) ([]string, error) {
+		return nil, fmt.Errorf("%w (%s): %q", errInclude, why, raw)
+	}
+	if !utf8.ValidString(raw) {
+		return fail("invalid UTF-8")
+	}
+	for _, r := range raw {
+		if (r < 0x20 && r != '\t') || r == 0x7f {
+			return fail("control character")
+		}
+	}
+	switch {
+	case strings.ContainsAny(raw, "[%"), strings.Contains(raw, "${"):
+		return fail("pattern, token or variable pqcheck does not expand")
+	case runtime.GOOS != "windows" && strings.Contains(raw, `\`):
+		return fail("backslash")
+	case runtime.GOOS == "windows" && (strings.Contains(raw, `\\`) || strings.Contains(raw, `\"`) ||
+		strings.Contains(raw, `\'`) || strings.Contains(raw, `\ `)):
+		return fail("backslash escape")
+	}
+
+	rest := strings.TrimLeft(raw, " \t")
+	if len(rest) < len("include") || !strings.EqualFold(rest[:len("include")], "include") {
+		return fail("keyword")
+	}
+	rest = rest[len("include"):]
+	afterSpace := strings.TrimLeft(rest, " \t")
+	switch {
+	case strings.HasPrefix(afterSpace, "="):
+		rest = strings.TrimLeft(afterSpace[1:], " \t")
+	case len(afterSpace) < len(rest):
+		rest = afterSpace
+	default:
+		return fail("keyword")
+	}
+
+	var args []string
+	for rest != "" {
+		var arg string
+		if q := rest[0]; q == '"' || q == '\'' {
+			end := strings.IndexByte(rest[1:], q)
+			if end < 0 {
+				return fail("unclosed quote")
+			}
+			arg, rest = rest[1:1+end], rest[2+end:]
+			if arg == "" || strings.ContainsAny(arg, `"'`) {
+				return fail("quoted argument")
+			}
+			if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+				return fail("text after a quote")
+			}
+		} else {
+			end := strings.IndexAny(rest, " \t")
+			if end < 0 {
+				end = len(rest)
+			}
+			arg, rest = rest[:end], rest[end:]
+			if strings.HasPrefix(arg, "#") {
+				break
+			}
+			if strings.ContainsAny(arg, `"'=`) {
+				return fail("quote or '=' inside an argument")
+			}
+		}
+		if strings.Contains(arg, "~") && !strings.HasPrefix(arg, "~/") &&
+			!(runtime.GOOS == "windows" && strings.HasPrefix(arg, `~\`)) {
+			return fail("~ form")
+		}
+		if strings.HasPrefix(arg, "~") && strings.Contains(arg[1:], "~") {
+			return fail("~ form")
+		}
+		args = append(args, arg)
+		rest = strings.TrimLeft(rest, " \t")
+	}
+	if len(args) == 0 {
+		return fail("no argument")
+	}
+	return args, nil
 }
 
 func scanInclude(pat, baseDir string, depth int) error {
-	if strings.Contains(pat, "%") || strings.Contains(pat, "${") {
-		return fmt.Errorf("cannot resolve ssh config Include %q without running ssh's token expansion", pat)
-	}
 	if strings.HasPrefix(pat, "~") {
 		home, _ := os.UserHomeDir()
-		switch {
-		case pat == "~":
-			pat = home
-		case strings.HasPrefix(pat, "~/"), runtime.GOOS == "windows" && strings.HasPrefix(pat, `~\`):
-			pat = filepath.Join(home, pat[2:])
-		default:
-			return fmt.Errorf("cannot resolve ssh config Include %q (~user form)", pat)
-		}
+		pat = filepath.Join(home, pat[2:])
 	} else if !filepath.IsAbs(pat) {
 		pat = filepath.Join(baseDir, pat)
 	}
 	matches, err := filepath.Glob(pat)
 	if err != nil {
-		return fmt.Errorf("bad ssh config Include %q: %w", pat, err)
+		return fmt.Errorf("%w: bad pattern %q: %v", errInclude, pat, err)
 	}
 	for _, m := range matches {
 		if err := scanFile(m, baseDir, depth+1); err != nil {
