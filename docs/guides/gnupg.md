@@ -11,11 +11,15 @@ that combine ML-KEM (Kyber) with an elliptic curve, shown as
 
 pqcheck runs the first `gpg` on PATH with `--version`, and for GnuPG 2.2,
 2.4 and 2.5 lists the public keys of `$GNUPGHOME` (when absolute) or
-`~/.gnupg` with options that write no file and start no agent. A key is
-yours when `private-keys-v1.d` holds a file named after each of its
-keygrips; pqcheck checks that the file exists (following a symlink) and
-does not open it. It
-skips revoked, expired and disabled keys and never reads user IDs.
+`~/.gnupg` with options that write no file and start no agent. A
+certificate (a primary key and its subkeys) is yours when
+`private-keys-v1.d` holds a file named after a keygrip of any of its
+keys; pqcheck checks that the file exists (following a symlink) and does
+not open it. Every usable encryption key of your certificate is judged,
+also one whose secret part is not on this computer: it is still in your
+public key, and people can encrypt to it. Certificates with no such file
+are other people's and are not judged. pqcheck skips revoked, expired
+and disabled keys and never reads user IDs.
 
 - `unprotected`: one of your usable encryption keys is RSA, ElGamal,
   ECDH or X25519.
@@ -69,6 +73,12 @@ subkey; check what your contacts use first.
 - pqcheck does not see which subkey a sender's software picks, and
   messages already encrypted to a classical subkey stay readable by anyone
   who stored them, once quantum computers can break that subkey.
+- An encryption subkey counts even when its secret part was deleted or
+  is kept on another computer, as long as it is valid in your public key.
+  Let it expire or revoke it to stop it counting.
+- A certificate whose secret parts are all elsewhere (an offline primary
+  key and no subkey secrets on this computer) looks like someone else's
+  and is not judged.
 - Keys kept by keyboxd, on GnuPG for Windows (Gpg4win), or in another
   keyring are not judged.
 - Signing keys are not judged; "harvest now, decrypt later" concerns

@@ -75,9 +75,11 @@ for the defaults under ~, an absolute home directory. age
 itself is run only with --version. GnuPG: the first gpg on PATH lists the
 public keys of $GNUPGHOME or ~/.gnupg (gpg --no-autostart --lock-never
 --trust-model always ... --with-colons --with-keygrip --list-keys; GnuPG
-2.2, 2.4 and 2.5 only, and on Windows only --version). A key is your own
-when private-keys-v1.d has a file named after each keygrip; no secret key
-is read. Any own usable RSA, ElGamal, ECDH or X25519 encryption key is
+2.2, 2.4 and 2.5 only, and on Windows only --version). A certificate is
+your own when private-keys-v1.d has a file named after any keygrip of any
+of its keys; every usable encryption key in it then counts, with or
+without its own secret key file. No secret key is read. Any own usable
+RSA, ElGamal, ECDH or X25519 encryption key is
 unprotected; protected needs every one to be ML-KEM hybrid. Possible
 keyboxd use, an unexpected version line and a relative home are unknown.
 

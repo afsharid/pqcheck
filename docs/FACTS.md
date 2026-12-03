@@ -1668,11 +1668,22 @@ absolute, else `~/.gnupg` under an absolute home directory; an empty or
 relative home is `unknown`) exists, keyboxd is ruled out as below, and it
 has a regular `pubring.kbx`, the first listing above. From it, a `pub` or
 `sub` with `e` in field 12 counts when field 2 is not `r`, `e`, `d`, `i`
-or `n`, its primary has no `D`, and a file exists for every keygrip of
-its `grp` record (40 hex digits). The file name is followed through
-symlinks and nothing is opened: a missing file makes the key someone
-else's; a name that is not a regular file, or that cannot be checked, is
-`unknown`.
+or `n`, its primary has no `D`, and it is in an own certificate. A
+certificate is a `pub` record and the `sub` records up to the next `pub`
+(a `sub` before any `pub` is `unknown`). It is own when a file
+`private-keys-v1.d/<keygrip>.key` exists for any keygrip (40 hex digits,
+from the `grp` records) of any of its keys, whatever their capability or
+validity; a certificate with no such file is someone else's and is not
+counted. Every keygrip of every key is checked: the name is followed
+through symlinks and nothing is opened, and a name that is not a regular
+file, or that cannot be checked, makes the finding `unknown`. Counting a
+key with no secret key file of its own is pqcheck's precaution rule, not
+a claim about GnuPG: an encryption subkey whose secret part is not on
+this machine (deleted, kept elsewhere, a broken link) is still in the
+published certificate, and senders can encrypt to it wherever its secret
+part is. What the own/others split rests on is the observation above:
+every own key's keygrip had a file and the imported key's had none. A
+certificate with files for only some of its keys was not observed.
 
 keyboxd: observed above is only that a 2.5.22 home made with keyboxd
 held `common.conf` with `use-keyboxd` and `public-keys.d/pubring.db`.
