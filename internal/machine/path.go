@@ -63,7 +63,8 @@ func IsAbs(s System, dir string) bool {
 
 // IsNetwork reports whether p starts with two slashes on Windows, the form
 // of UNC and device paths. audit refuses such a path before it touches the
-// file system. A drive letter mapped to a share is not seen here.
+// file system. A drive letter mapped to a share is not seen here
+// (docs/FACTS.md, "Windows paths from PATH and the environment").
 func IsNetwork(s System, p string) bool {
 	if s.GOOS != "windows" || len(p) < 2 {
 		return false

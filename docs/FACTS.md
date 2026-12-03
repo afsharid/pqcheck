@@ -1771,6 +1771,30 @@ These runs confirm the `unprotected` values on each system. No run showed
 own output ("Disk encryption: macOS FileVault"); the BitLocker one rests on
 Microsoft's field names only and has not been observed.
 
+### Windows paths from PATH and the environment (read 2026-12-04)
+
+- Microsoft Learn, "File path formats on Windows systems" (updated
+  2026-08-04), https://learn.microsoft.com/dotnet/standard/io/file-path-formats:
+  paths "are device paths; that is, they begin with two separators and a
+  question mark or period (`\\?` or `\\.`)", "are UNC paths; that is, they
+  begin with two separators without a question mark or period", "are fully
+  qualified DOS paths; that is, they begin with a drive letter, a volume
+  separator, and a component separator (`C:\`)"; a path that begins "with a
+  drive letter, a volume separator, and no component separator (`C:`)" is
+  relative to that drive's current directory; UNC paths "are used to access
+  network resources"; "All forward slashes (`/`) are converted into the
+  standard Windows separator".
+
+Rule (`machine.IsAbs`, `machine.IsNetwork`): on Windows, `audit` uses a
+directory from PATH or the environment only when it is a fully qualified
+DOS path (letter, colon, `\` or `/`). A value that starts with two
+slashes or backslashes, in any mix, is a UNC or device path and is
+refused before any file system call. Where it came from a named variable
+(`SOPS_AGE_KEY_FILE`, `PASSAGE_IDENTITIES_FILE`, `APPDATA`,
+`XDG_CONFIG_HOME`, `LOCALAPPDATA`, `ProgramFiles…`, `SystemRoot`, the home
+directory), the finding names it as "a network path, which audit does not
+open" and leans `unknown`; a PATH entry is skipped silently.
+
 ## Unverified
 
 Check each before relying on it.
@@ -1902,6 +1926,12 @@ Check each before relying on it.
 - `disk.luks` finds the root device under `/sys/class/block` rather than
   `/sys/dev/block/<major>:<minor>`; both are documented sysfs ABI, the
   first was observed in the container above.
+- Network storage that looks local. A drive letter mapped to a share
+  (`Z:\`), a folder redirected to a server, and Unix network mounts (NFS,
+  SMB, sshfs) pass the path rule above. pqcheck opens no socket itself,
+  but reading such a path makes the operating system contact the server;
+  the same holds when the home directory itself is on the network.
+  pqcheck does not read the mount table or the drive type to tell.
 - WireGuard: `vpn.wireguard` was observed only with Linux kernel
   interfaces and wireguard-tools v1.0.20210914. `wg show` with
   wireguard-go (macOS, BSD), WireGuard for Windows' `wg.exe`, and a run
