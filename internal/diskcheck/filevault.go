@@ -39,6 +39,7 @@ func fileVault(ctx context.Context, s machine.System) finding.Finding {
 		f.Status = finding.Unprotected
 		f.Evidence = "fdesetup status: " + text + " (" + exitText(err) + ")"
 		f.Fix = guide.Fix("turn on FileVault in System Settings, Privacy & Security", "disk")
+		f.Detail = "On a Mac with Apple silicon or a T2 chip the data is encrypted even with FileVault off, but it is not tied to your login password (Apple, \"Protect data on your Mac with FileVault\")."
 	default:
 		f.Detail = fmt.Sprintf("`fdesetup status` printed %q (%s), which is neither %q nor %q.", clip(out), exitText(err), fileVaultOn, fileVaultOff)
 	}

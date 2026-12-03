@@ -1329,6 +1329,15 @@ cipher, the key slots, the TPM binding or any other volume.
   non-root session, printed `FileVault is On.` and exited 0; the temp HOME
   was empty before and after.
 
+- Apple, "Protect data on your Mac with FileVault",
+  https://support.apple.com/guide/mac-help/mh11785/mac (read 2026-12-03):
+  "If you have a Mac with Apple silicon or an Apple T2 Security Chip, your
+  data is encrypted automatically. Turning on FileVault provides an extra
+  layer of security by keeping someone from decrypting or getting access
+  to your data without entering your login password."; "To set up
+  FileVault, you must be an administrator"; "choose Apple menu > System
+  Settings, click Privacy & Security in the sidebar, then click FileVault."
+
 `disk.filevault` runs `/usr/bin/fdesetup status` and reports `protected`
 only for exactly `FileVault is On.` with exit 0, `unprotected` only for
 exactly `FileVault is Off.` with exit 0 or 1, `unknown` otherwise
@@ -1341,6 +1350,13 @@ exactly `FileVault is Off.` with exit 0 or 1, `unknown` otherwise
   syntax `manage-bde -status [<drive>] [-protectionaserrorlevel] …`; it
   lists the reported items "Conversion status", "Protection status" and
   "Lock status", without the exact strings.
+
+- Microsoft Support, "Device Encryption in Windows",
+  https://support.microsoft.com/windows/device-encryption-in-windows-cf7e2b6f-3e70-4882-9532-18633605b7df
+  (read 2026-12-03): "Device Encryption is a Windows feature that enables
+  BitLocker encryption automatically for the Operating System drive and
+  fixed drives."; "If you're using a local account, Device Encryption isn't
+  turned on automatically."
 
 `disk.bitlocker` runs `%SystemRoot%\System32\manage-bde.exe -status
 <%SystemDrive%>` (SystemDrive must be one letter and a colon) and reads
@@ -1503,8 +1519,7 @@ Check each before relying on it.
   Flatpak or the per-user NSIS installer (AppImage, a `/D=` directory, a
   non-default UserProgramFiles), its Windows uninstall registry key, and
   whether the installed release used the electron-builder rules read on
-  the main branch. The Snap and Flatpak packages are not published by
-  Signal.
+  the main branch, and who publishes the Snap and Flatpak packages.
 - The exact `manage-bde -status` strings on a real Windows system
   (`Protection On`, `Protection Off`, `Fully Encrypted`, `Fully Decrypted`,
   `Conversion Status`, `Protection Status`), its encoding, and that it

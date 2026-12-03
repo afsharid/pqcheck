@@ -97,6 +97,9 @@ func TestFileVault(t *testing.T) {
 			if len(calls) != 1 || calls[0].name != fdesetup || strings.Join(calls[0].args, " ") != "status" {
 				t.Fatalf("calls %+v", calls)
 			}
+			if f.Status == finding.Unprotected && !strings.Contains(f.Detail, "Apple silicon") {
+				t.Fatalf("detail %q", f.Detail)
+			}
 			if f.Status != finding.Unknown && !strings.Contains(f.Evidence, strings.TrimSpace(c.out)) {
 				t.Fatalf("evidence %q", f.Evidence)
 			}
