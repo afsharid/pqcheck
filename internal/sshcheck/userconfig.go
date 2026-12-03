@@ -112,7 +112,11 @@ func clientHome(ctx context.Context, sshPath string) (string, error) {
 	if !strings.HasSuffix(norm, suffix) || len(local) == len(suffix) {
 		return "", fmt.Errorf("ssh -F none -G: userknownhostsfile %s is not ~/.ssh/known_hosts", kh[0])
 	}
-	return filepath.Clean(local[:len(local)-len(suffix)]), nil
+	home := filepath.Clean(local[:len(local)-len(suffix)])
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("ssh -F none -G: home %s from %s is not a directory", home, kh[0])
+	}
+	return home, nil
 }
 
 func userConfigFrom(sc *scanner, rep readReport, homeOf func() (string, HowFound, error)) (UserConfigPath, error) {

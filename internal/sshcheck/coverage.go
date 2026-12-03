@@ -164,6 +164,11 @@ func (sc *scanner) localPath(p string) (string, bool) {
 		return p, true
 	case len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/'):
 		return p[1:2] + ":/" + strings.TrimPrefix(p[2:], "/"), true
+	case p == "/tmp" || strings.HasPrefix(p, "/tmp/"):
+		// Git for Windows mounts the user's %TEMP% at /tmp, not <root>\tmp
+		// (CI run 47155147454 logged /tmp/... for a home under %TEMP%).
+		// pqcheck does not read the mount table, so it maps no such path.
+		return "", false
 	case strings.HasPrefix(p, "/"):
 		root := msysRoot(sc.sshPath)
 		if root == "" {

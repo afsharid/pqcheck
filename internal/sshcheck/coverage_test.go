@@ -265,6 +265,8 @@ func TestLocalPathWindowsRules(t *testing.T) {
 		{git, `/c/Users/runneradmin/.ssh/config`, `c:/Users/runneradmin/.ssh/config`, true},
 		{git, `/etc/ssh/ssh_config`, filepath.Join("C:/Program Files/Git", filepath.FromSlash("/etc/ssh/ssh_config")), true},
 		{builtin, `/etc/ssh/ssh_config`, "", false},
+		{git, `/tmp/home/.ssh/config`, "", false},
+		{git, `/tmp`, "", false},
 		{builtin, `ssh_config`, "", false},
 	} {
 		got, ok := c.sc.localPath(c.in)

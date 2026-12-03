@@ -86,6 +86,14 @@ func TestClientHomeFake(t *testing.T) {
 	if _, err := clientHome(context.Background(), "/fake/ssh"); err == nil {
 		t.Fatal("odd userknownhostsfile accepted")
 	}
+	// A home that does not exist (a path pqcheck mapped wrongly) is not used.
+	gone := filepath.ToSlash(filepath.Join(t.TempDir(), "gone"))
+	fakeSSHRaw(t, func(args ...string) (string, string, error) {
+		return "userknownhostsfile " + gone + "/.ssh/known_hosts\n", fakeRelease, nil
+	})
+	if _, err := clientHome(context.Background(), "/fake/ssh"); err == nil {
+		t.Fatal("missing home accepted")
+	}
 }
 
 // Real ssh: the home it reports is the account's, whatever $HOME says
