@@ -458,7 +458,7 @@ Source of `tlsGroupTable` in `internal/tlscheck/groups.go`.
   `common.go` line 270: "If a legacy RSA key exchange is used, this value is
   zero." pqcheck needs Go 1.26 (`go.mod`) for the SecP hybrid constants.
 - The order of `Config.CurvePreferences` is ignored (go1.27.4 `common.go`
-  lines 811-814: "The order of the list is ignored, and key exchange
+  lines 809-811: "The order of the list is ignored, and key exchange
   mechanisms are chosen from this list using an internal preference order").
 - GODEBUG with an explicit `CurvePreferences` differs between versions:
   - Go 1.26 (`release-branch.go1.26`, `common.go` lines 1270-1286,
@@ -496,6 +496,25 @@ Source of `tlsGroupTable` in `internal/tlscheck/groups.go`.
 | badssl.com:443 | `tls.Dial`: connection reset by peer; `verify tls` minutes later: TLS 1.2, `secp256r1`, unprotected |
 | test.openquantumsafe.org:6006 | certificate not trusted (`oqstest_intermediate_ecdsap256`), unknown, exit 1 |
 | example.com:9 | `dial tcp …:9: i/o timeout`, unknown, exit 1 |
+
+CI run 47132938816 (2026-12-03, head 291674d,
+https://github.com/afsharid/pqcheck/actions/runs/47132938816): step
+"verify tls against a post-quantum server" printed `[protected]`,
+`negotiated X25519MLKEM768 (0x11EC), TLS 1.3; certificate verified for
+pq.cloudflareresearch.com`, `try 1 exit code: 0` on ubuntu-latest and
+macos-latest; `verify tls github.com` printed `[unprotected]`, exit code 1,
+on both. The Windows job did not reach these steps.
+
+A dropped handshake on Windows: in the same run, windows-latest (Go 1.26.0)
+reported `wsarecv: An established connection was aborted by the software in
+your host machine.` when the test server closed during the handshake. Go's
+`syscall/types_windows.go` (go1.27.4, lines 33-34) defines
+`WSAECONNABORTED Errno = 10053` and `WSAECONNRESET Errno = 10054`, while
+`zerrors_windows.go` defines `ECONNRESET` and `ECONNABORTED` as
+`APPLICATION_ERROR + iota` (`APPLICATION_ERROR = 1 << 29`, line 13), and
+`Errno.Is` (`syscall_windows.go` line 189) maps neither. So
+`errors.Is(err, syscall.ECONNRESET)` does not match a Winsock reset;
+pqcheck compares the error numbers 10053 and 10054 on Windows.
 
 In the `golang:1.27` image (linux/arm64), `verify tls
 pq.cloudflareresearch.com` gave the same protected result, exit 0.
@@ -569,6 +588,37 @@ builds; the same on macOS, Windows and Linux unless noted.
   `/usr/lib/firefox-esr/application.ini` `[App]` holds `Version=153.8.0`.
   pqcheck's audit there reported Firefox 153.8.0 and Chromium
   156.0.8078.114.
+- CI run 47132938816 (2026-12-03, PR 2, head 291674d), step "audit --json
+  on this runner", https://github.com/afsharid/pqcheck/actions/runs/47132938816;
+  observed on those runner images only:
+  - ubuntu-latest (image `ubuntu-26.04`, version 20261129.15.1):
+    `dpkg-query package google-chrome-stable (158.0.8127.88-1)`,
+    `dpkg-query package microsoft-edge-stable (158.0.4370.45-1)`,
+    `dpkg-query package firefox (161.0+build1-0ubuntu0.26.04.1~mt1)` and
+    `[App] Version in /usr/lib/firefox/application.ini` `161.0`. That build
+    of pqcheck cut the dpkg string at its first hyphen, could not parse
+    `161.0+build1` and reported Firefox twice; commit e44e9d3 reads it as
+    161.0, which the same runner's application.ini confirms.
+  - macos-latest (image `macos-26-arm64`, version 20261130.0538.1):
+    `CFBundleShortVersionString` in `Info.plist`: Google Chrome
+    `158.0.8127.89`, Microsoft Edge `158.0.4370.45`, Firefox `161.0`,
+    Safari `27.2`; `ProductVersion` in `SystemVersion.plist` `26.7.2`.
+  - windows-latest failed in `go test` before the audit step, so no Windows
+    browser location was observed.
+- Debian version syntax, Debian Policy §5.6.12
+  (https://www.debian.org/doc/debian-policy/ch-controlfields.html#version,
+  read 2026-12-03): "The format is: [epoch:]upstream_version[-debian_revision]";
+  the epoch "is a single (generally small) unsigned integer"; the
+  upstream_version "must contain only alphanumerics and the characters . + -
+  ~ (full stop, plus, hyphen, tilde)"; "The package management system will
+  break the version number apart at the last hyphen in the string (if there
+  is one) to determine the upstream_version and debian_revision." §5.6.12.1
+  describes the "+really" convention: "if you uploaded 2.3-3 and now you need
+  to go backwards to upstream 2.2, call your reverting upload something like
+  2.3+really2.2-1". Policy does not define what follows a "+" or "~" inside
+  upstream_version; pqcheck drops it (the runner above shows
+  `161.0+build1` is Firefox 161.0) and leaves a "+really" version
+  unparsed, so it is `unknown`.
 - Snap: Snapcraft docs (https://snapcraft.io/docs/reference/development/yaml-schemas/the-snap-format/):
   "Every snap package contains a meta/snap.yaml file that holds the basic
   metadata for the snap." Not run on a machine with snaps.
@@ -630,8 +680,8 @@ Check each before relying on it.
   `Edge\Application`, the Brave, Chromium, Opera and Vivaldi Windows paths,
   the Flatpak path `files/lib/firefox/application.ini` (Flatpak's own
   `metadata` file has no version key), `/opt/firefox` and
-  `/usr/lib64/firefox`, and snap paths. The CI `audit --json` log will show
-  which ones the runners have.
+  `/usr/lib64/firefox`, and snap paths. CI run 47132938816 showed none of
+  them: its Windows job stopped in `go test` before the audit step.
 - Whether Brave, Chromium, Opera and Vivaldi keep Chromium's default
   `X25519MLKEM768`. No primary source read; pqcheck reports them `unknown`.
 - Whether enterprise policies, `about:config` or `chrome://flags` turn the
