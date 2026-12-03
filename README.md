@@ -3,8 +3,8 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH and browser audits, `fix` for SSH, `verify ssh` and
-`verify tls` work; other items follow
+Status: early. The SSH, browser, OpenSSL, disk and messaging audits, `fix`
+for SSH, `verify ssh` and `verify tls` work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
 ## Build
@@ -92,6 +92,33 @@ version number is not an observation, and a policy, preference or flag may
 turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
 and Vivaldi are listed with their version and `unknown`. To see what a
 browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
+
+## `audit` for OpenSSL, disk and messaging
+
+Each finding below without an automatic fix links its guide in
+[docs/guides](docs/guides).
+
+- `openssl.mlkem`: each `openssl` on PATH, run with `version`,
+  `list -kem-algorithms` and `list -signature-algorithms`. `protected` when
+  the list has an ML-KEM entry, `unprotected` when it was read without one,
+  `unknown` when it could not be read (LibreSSL, macOS's `/usr/bin/openssl`,
+  has no such list). It shows what the binary can do, not what a connection
+  uses. [Guide](docs/guides/openssl.md).
+- `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
+  volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
+  `manage-bde -status` for the system drive (Windows; needs an
+  administrator, else `unknown`) or `/proc/self/mountinfo` and
+  `/sys/class/block` (Linux, no program runs). Other volumes, the cipher,
+  key storage and recovery escrow are not inspected. [Guide](docs/guides/disk.md).
+- `messaging.imessage` (macOS) and `messaging.signal`: the macOS version
+  and Signal Desktop's version, read from files or `dpkg-query` without
+  starting either app. Never `protected`. iMessage below macOS 14.4, where
+  PQ3 starts, is `unprotected`; everything else, Signal included, is
+  `unknown`. [Guide](docs/guides/messaging.md).
+
+Each program runs by absolute path (`openssl`: each one found on PATH; the
+others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
+output cap. Browser findings link [docs/guides/browsers.md](docs/guides/browsers.md).
 
 ## `verify tls`
 

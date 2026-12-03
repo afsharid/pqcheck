@@ -13,7 +13,11 @@ import (
 	"time"
 
 	"github.com/afsharid/pqcheck/internal/browsercheck"
+	"github.com/afsharid/pqcheck/internal/diskcheck"
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/machine"
+	"github.com/afsharid/pqcheck/internal/msgcheck"
+	"github.com/afsharid/pqcheck/internal/opensslcheck"
 	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
 	"github.com/afsharid/pqcheck/internal/tlscheck"
@@ -51,6 +55,22 @@ first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
 Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
 because a version is not an observation. Open
 https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
+
+audit openssl: runs each openssl on PATH with version, list -kem-algorithms
+and list -signature-algorithms. protected when it lists ML-KEM; that shows
+what the binary can do, not what a connection uses.
+
+audit disk: whether the system volume is encrypted, and nothing about other
+volumes, the cipher or the key: macOS /usr/bin/fdesetup status, Windows
+manage-bde -status (needs an administrator, else unknown), Linux
+/proc/self/mountinfo and /sys/class/block for a LUKS layer (no program runs).
+
+audit messaging: iMessage (macOS) and Signal Desktop, from version files
+and dpkg-query, without starting them. Never protected: a chat's protocol
+cannot be seen from outside the app. iMessage below macOS 14.4 is
+unprotected; everything else is unknown.
+
+Each finding without an automatic fix links a guide under docs/guides.
 
 verify ssh: reads the order, host name, port and known_hosts files of the
 first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
@@ -118,7 +138,11 @@ Exit codes: 0 every item protected, 1 some item unprotected or unknown,
 var (
 	auditChecks = func(ctx context.Context) []finding.Finding {
 		fs := sshcheck.Audit(ctx, sshcheck.Options{})
-		return append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
+		fs = append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
+		m := machine.Real()
+		fs = append(fs, opensslcheck.Audit(ctx, m)...)
+		fs = append(fs, diskcheck.Audit(ctx, m)...)
+		return append(fs, msgcheck.Audit(ctx, m)...)
 	}
 	verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
 		return sshcheck.Verifier{Log: log, SSH: sshPath}.Verify(ctx, host)
