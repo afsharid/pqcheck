@@ -1,0 +1,126 @@
+# Installs pqcheck from its GitHub release on Windows (Windows PowerShell
+# 5.1 and PowerShell 7).
+#
+# Environment:
+#   PQCHECK_VERSION      a release tag such as v0.1.0 (default: latest)
+#   PQCHECK_INSTALL_DIR  where pqcheck.exe goes
+#                        (default: %LOCALAPPDATA%\Programs\pqcheck)
+#   PQCHECK_BASE_URL     the releases root (default:
+#                        https://github.com/afsharid/pqcheck/releases);
+#                        https, or http only for 127.0.0.1 and localhost
+#
+# It prints every URL before it fetches it and installs nothing unless
+# the binary's SHA-256 matches its line in SHA256SUMS. It needs no
+# administrator rights and changes no PATH. It does not check the
+# release signature (see README, "Install"). Errors are thrown rather
+# than exiting, so a window that ran it through iex stays open.
+
+function Install-Pqcheck {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    Set-StrictMode -Version 2
+
+    $version = $env:PQCHECK_VERSION
+    if (-not $version) { $version = 'latest' }
+    $base = $env:PQCHECK_BASE_URL
+    if (-not $base) { $base = 'https://github.com/afsharid/pqcheck/releases' }
+    $base = $base.TrimEnd('/')
+
+    if ($version -ne 'latest' -and $version -cnotmatch '^v[0-9][0-9A-Za-z.+-]*$') {
+        throw "pqcheck install: PQCHECK_VERSION must be latest or a tag such as v0.1.0: $version"
+    }
+    # https anywhere; plain http only to this machine, for testing.
+    if ($base -cmatch '^https://([0-9A-Za-z.:-]+)(/.*)?$') {
+        $local = $false
+    } elseif ($base -cmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?$') {
+        $local = $true
+    } else {
+        throw "pqcheck install: PQCHECK_BASE_URL must be https, or http to 127.0.0.1 or localhost: $base"
+    }
+
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        throw 'pqcheck install: this script is for Windows; on Linux and macOS use install.sh'
+    }
+    $osArch = $null
+    try {
+        $osArch = [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    } catch {
+        $osArch = $env:PROCESSOR_ARCHITEW6432
+        if (-not $osArch) { $osArch = $env:PROCESSOR_ARCHITECTURE }
+    }
+    switch -regex ($osArch) {
+        '^(X64|AMD64)$' { $arch = 'amd64'; break }
+        '^(Arm64|ARM64)$' { $arch = 'arm64'; break }
+        default { throw "pqcheck install: no pqcheck build for this processor: $osArch" }
+    }
+    $name = "pqcheck_windows_$arch.exe"
+
+    $dir = $env:PQCHECK_INSTALL_DIR
+    if (-not $dir) {
+        if (-not $env:LOCALAPPDATA) { throw 'pqcheck install: LOCALAPPDATA is not set; set PQCHECK_INSTALL_DIR' }
+        $dir = Join-Path $env:LOCALAPPDATA 'Programs\pqcheck'
+    }
+    $target = Join-Path $dir 'pqcheck.exe'
+    if (Test-Path -LiteralPath $target -PathType Container) {
+        throw "pqcheck install: $target is a directory"
+    }
+    if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
+        throw 'pqcheck install: Get-FileHash is missing, so the download cannot be checked; nothing installed'
+    }
+
+    if (-not $local) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+    if ($version -eq 'latest') { $url = "$base/latest/download" } else { $url = "$base/download/$version" }
+
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pqcheck-' + [Guid]::NewGuid().ToString('N'))
+    $part = $null
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        foreach ($f in @('SHA256SUMS', $name)) {
+            Write-Output "fetching $url/$f"
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri "$url/$f" -OutFile (Join-Path $tmp $f)
+            } catch {
+                throw "pqcheck install: could not fetch $url/$f; nothing installed ($($_.Exception.Message))"
+            }
+        }
+
+        $text = [IO.File]::ReadAllText((Join-Path $tmp 'SHA256SUMS'))
+        $want = @()
+        foreach ($line in $text.Split("`n")) {
+            if ($line -cmatch '^([0-9a-f]{64})  (\S+)$' -and $Matches[2] -ceq $name) { $want += $Matches[1] }
+        }
+        if ($want.Count -ne 1) {
+            throw "pqcheck install: SHA256SUMS has no single line for $name; nothing installed"
+        }
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $name)).Hash.ToLowerInvariant()
+        if ($got -cne $want[0]) {
+            throw "pqcheck install: SHA-256 of $name is $got, SHA256SUMS says $($want[0]); nothing installed"
+        }
+        Write-Output "SHA-256 matches SHA256SUMS: $got  $name"
+
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $part = Join-Path $dir ".pqcheck.part.$PID.exe"
+        Copy-Item -LiteralPath (Join-Path $tmp $name) -Destination $part
+        Move-Item -LiteralPath $part -Destination $target -Force
+        $part = $null
+        Write-Output "installed $target"
+    } finally {
+        if ($part) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $onPath = $false
+    foreach ($p in @("$userPath;$env:Path".Split(';'))) {
+        if ($p -and $p.TrimEnd('\') -ieq $dir.TrimEnd('\')) { $onPath = $true }
+    }
+    if (-not $onPath) {
+        Write-Output "$dir is not on your PATH. To add it for your account, run:"
+        Write-Output "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$dir', 'User')"
+    }
+    Write-Output 'next: pqcheck version, then pqcheck audit'
+}
+
+Install-Pqcheck
