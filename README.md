@@ -90,9 +90,11 @@ Limits:
 - It connects directly to the host name and port from `ssh -G`, even when your
   config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
   server only.
-- A server that presents a host certificate (`@cert-authority` in
-  known_hosts) cannot be matched by pqcheck's known_hosts check, so a hybrid
-  result stays `unknown`.
+- A server that presents a host certificate counts as known only when your
+  known_hosts has an `@cert-authority` line for this host naming the CA that
+  signed it (golang.org/x/crypto checks the signature, principal and validity
+  period). Without such a line the identity is not checked and a hybrid result
+  stays `unknown`.
 - A known_hosts line that Go's `knownhosts` parser cannot read makes the
   whole file unreadable for pqcheck; the identity is then not checked and a
   hybrid result is `unknown`.

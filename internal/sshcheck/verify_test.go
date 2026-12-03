@@ -424,3 +424,77 @@ func TestNegotiated(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// startCertServer offers a host certificate for principal 127.0.0.1 signed by ca.
+func startCertServer(t *testing.T, ca ssh.Signer) *testServer {
+	t.Helper()
+	host := newEd25519(t)
+	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.HostCert, Serial: 1,
+		ValidPrincipals: []string{"127.0.0.1"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewCertSigner(cert, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &testServer{hostKey: cert}
+	cfg := &ssh.ServerConfig{Config: ssh.Config{KeyExchanges: []string{hybrid}}, NoClientAuth: true,
+		AuthLogCallback: func(ssh.ConnMetadata, string, error) { s.auths.Add(1) }}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.addr = ln.Addr().String()
+	var wg sync.WaitGroup
+	t.Cleanup(func() { ln.Close(); wg.Wait() })
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				if sc, _, _, err := ssh.NewServerConn(c, cfg); err == nil {
+					sc.Close()
+				}
+			}()
+		}
+	}()
+	return s
+}
+
+// A host certificate counts as a known_hosts match only when an
+// @cert-authority line for this host names the signing CA; x/crypto's
+// CertChecker then also checks the principal and validity.
+func TestVerifyHostCertificate(t *testing.T) {
+	ca, other := newEd25519(t), newEd25519(t)
+	s := startCertServer(t, ca)
+	host, port, _ := net.SplitHostPort(s.addr)
+	certAlgos := []string{ssh.CertAlgoED25519v01, ssh.KeyAlgoED25519}
+	caLine := func(k ssh.PublicKey) string {
+		return "@cert-authority " + knownhosts.Normalize(s.addr) + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
+	}
+	for name, c := range map[string]struct {
+		lines []string
+		want  finding.Status
+	}{
+		"CA listed":  {[]string{caLine(ca.PublicKey())}, finding.Protected},
+		"other CA":   {[]string{caLine(other.PublicKey())}, finding.Unknown},
+		"no CA line": {[]string{"# empty"}, finding.Unknown},
+	} {
+		cl := Client{Hostname: host, Port: port, Kex: []string{hybrid}, HostKeys: certAlgos,
+			UserKnownHosts: []string{knownHostsFile(t, c.lines...)}}
+		r := verifyWith(t, s, cl, nil)
+		if r.f.Status != c.want || !strings.Contains(r.f.Evidence, ssh.CertAlgoED25519v01) {
+			t.Errorf("%s: got %+v", name, r.f)
+		}
+	}
+}
