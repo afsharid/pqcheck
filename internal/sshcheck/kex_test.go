@@ -280,3 +280,48 @@ func TestTableCoversKnownClientNames(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyEvidenceAndFix(t *testing.T) {
+	cases := []struct {
+		kex           []string
+		evidence, fix string
+		status        finding.Status
+	}{
+		{
+			// This Mac's default (docs/FACTS.md).
+			[]string{"ecdh-sha2-nistp256", "mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"},
+			"first preference: ecdh-sha2-nistp256; effective order: ecdh-sha2-nistp256,mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com",
+			finding.Unprotected,
+		},
+		{
+			// An older client that lists only sntrup.
+			[]string{"curve25519-sha256", "sntrup761x25519-sha512@openssh.com"},
+			"first preference: curve25519-sha256; effective order: curve25519-sha256,sntrup761x25519-sha512@openssh.com",
+			"put the hybrid exchanges first in the user SSH config: KexAlgorithms ^sntrup761x25519-sha512@openssh.com",
+			finding.Unprotected,
+		},
+		{
+			// Win32-OpenSSH before v10.0.0.0: no hybrid, so no KexAlgorithms line.
+			[]string{"curve25519-sha256", "ecdh-sha2-nistp256"},
+			"first preference: curve25519-sha256; effective order: curve25519-sha256,ecdh-sha2-nistp256",
+			"",
+			finding.Unprotected,
+		},
+		{
+			[]string{"mlkem768x25519-sha256", "curve25519-sha256"},
+			"first preference: mlkem768x25519-sha256; effective order: mlkem768x25519-sha256,curve25519-sha256",
+			"",
+			finding.Protected,
+		},
+	}
+	for _, c := range cases {
+		f := Classify(c.kex)
+		if f.Status != c.status || f.Evidence != c.evidence || f.Fix != c.fix {
+			t.Errorf("Classify(%q)\n got %q / %q / %q\nwant %q / %q / %q", c.kex, f.Status, f.Evidence, f.Fix, c.status, c.evidence, c.fix)
+		}
+		if c.fix == "" && c.status == finding.Unprotected && !strings.Contains(f.Detail, "effective list has no hybrid") {
+			t.Errorf("no-hybrid detail = %q", f.Detail)
+		}
+	}
+}

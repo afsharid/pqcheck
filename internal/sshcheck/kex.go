@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -41,7 +42,7 @@ func Classify(kex []string) finding.Finding {
 		f.Detail = "no kexalgorithms line in `ssh -G` output"
 		return f
 	}
-	f.Evidence = "first preference: " + kex[0]
+	f.Evidence = "first preference: " + kex[0] + "; effective order: " + strings.Join(kex, ",")
 	switch KindOf(kex[0]) {
 	case Hybrid:
 		f.Status = finding.Protected
@@ -53,14 +54,20 @@ func Classify(kex []string) finding.Finding {
 		return f
 	}
 	f.Status = finding.Unprotected
-	f.Fix = "put a hybrid exchange first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512"
-	for _, k := range kex[1:] {
+	var hybrids []string
+	for _, k := range kex {
 		if KindOf(k) == Hybrid {
-			f.Detail = "a hybrid exchange (" + k + ") is available but a classical one is preferred; " + scope
-			return f
+			hybrids = append(hybrids, k)
 		}
 	}
-	f.Detail = "this OpenSSH client offers no hybrid exchange; upgrade OpenSSH"
+	if len(hybrids) == 0 {
+		f.Detail = "this client's effective list has no hybrid exchange; check `ssh -Q kex` for one this client supports, and upgrade OpenSSH if there is none"
+		return f
+	}
+	// Only names this client already lists: a name it does not know would
+	// make ssh refuse the config.
+	f.Fix = "put the hybrid exchanges first in the user SSH config: KexAlgorithms ^" + strings.Join(hybrids, ",")
+	f.Detail = "a hybrid exchange (" + hybrids[0] + ") is available but a classical one is preferred; " + scope
 	return f
 }
 
