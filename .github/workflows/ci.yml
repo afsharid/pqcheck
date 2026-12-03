@@ -55,7 +55,9 @@ jobs:
           py=$(command -v python3 || command -v python)
           "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
           # Phase 4: every status is one of three, protected carries evidence,
-          # and the OpenSSL, disk and messaging checks each report something.
+          # every audit area reports something, and no key-shaped text (age,
+          # PEM or OpenPGP private key, 32-byte base64 key such as WireGuard's)
+          # is in the output.
           PYTHONIOENCODING=utf-8 "$py" - <<'PY'
           import json
           d = json.load(open("audit.json"))
@@ -65,8 +67,14 @@ jobs:
           assert not bad, f"bad status: {bad}"
           empty = [f["id"] for f in d if f["status"] == "protected" and not f.get("evidence")]
           assert not empty, f"protected without evidence: {empty}"
-          for p in ("openssl.", "disk.", "messaging."):
+          for p in ("ssh.", "browser.", "openssl.", "files.age", "files.gnupg", "vpn.", "messaging.", "disk."):
               assert any(f["id"].startswith(p) for f in d), f"no {p}* finding"
+          import re
+          key = re.compile(r"AGE-SECRET-KEY-[A-Z0-9-]{20,}|AGE-PLUGIN-[A-Z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=", re.I)
+          for sample in ("AGE-SECRET-KEY-1" + "Q" * 58, "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "x " + "A" * 43 + "="):
+              assert key.search(sample), f"pattern misses {sample[:20]}"
+          text = open("audit.json", encoding="utf-8").read()
+          assert not key.search(text), "key-shaped text in audit.json at offset %d" % key.search(text).start()
           assert not [f for f in d if f["id"].startswith("messaging.") and f["status"] == "protected"], "messaging finding is protected"
           PY
           # The runner images ship browsers; at least one version must be read.
