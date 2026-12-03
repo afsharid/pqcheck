@@ -82,23 +82,45 @@ var locations = []location{
 	// passage, src/password-store.sh:
 	// IDENTITIES_FILE="${PASSAGE_IDENTITIES_FILE:-$HOME/.passage/identities}".
 	{"passage", func(s machine.System) (string, error) {
-		return envFile(s, "PASSAGE_IDENTITIES_FILE", filepath.Join(s.Home, ".passage", "identities"))
+		def, err := inHome(s, ".passage", "identities")
+		if err != nil && s.Getenv("PASSAGE_IDENTITIES_FILE") == "" {
+			return "", err
+		}
+		return envFile(s, "PASSAGE_IDENTITIES_FILE", def)
 	}},
 }
 
+// errNotSet says a location has no file: its variable is unset and it has
+// no default. Every other error from a location is a file pqcheck did not
+// read, so the finding cannot be protected.
+var errNotSet = errors.New("not set")
+
 // envFile returns the absolute file named by env, else def. A relative
-// value is refused, since pqcheck does not know the tool's directory.
+// value is refused, since pqcheck does not know the tool's directory, and
+// so is a network path on Windows (machine.IsNetwork), which audit does not
+// open.
 func envFile(s machine.System, env, def string) (string, error) {
 	v := s.Getenv(env)
 	switch {
 	case v == "" && def == "":
-		return "", fmt.Errorf("%s is not set", env)
+		return "", fmt.Errorf("%s is %w", env, errNotSet)
 	case v == "":
 		return def, nil
+	case machine.IsNetwork(s, v):
+		return "", fmt.Errorf("%s (%s) is a network path, which audit does not open", env, v)
 	case !machine.IsAbs(s, v):
 		return "", fmt.Errorf("%s is not an absolute path", env)
 	}
 	return v, nil
+}
+
+// inHome joins elem to the home directory, unless the home is a network
+// path on Windows.
+func inHome(s machine.System, elem ...string) (string, error) {
+	if machine.IsNetwork(s, s.Home) {
+		return "", fmt.Errorf("the home directory %s is a network path, which audit does not open", s.Home)
+	}
+	return filepath.Join(append([]string{s.Home}, elem...)...), nil
 }
 
 // userConfigDir follows SOPS's getUserConfigDir: XDG_CONFIG_HOME on macOS
@@ -214,8 +236,12 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	done := map[string]bool{}
 	for _, l := range locations {
 		p, err := l.path(s)
-		if err != nil {
+		switch {
+		case errors.Is(err, errNotSet):
 			notes = append(notes, l.tool+": "+err.Error())
+			continue
+		case err != nil:
+			blocks = append(blocks, l.tool+": "+err.Error())
 			continue
 		}
 		if done[p] {

@@ -139,7 +139,7 @@ func TestLocations(t *testing.T) {
 			t.Errorf("%s %v: %+v", c.goos, c.env, f)
 		}
 	}
-	// A relative variable is not followed; the key it names is the only one.
+	// A relative variable is not followed, and the result stays unknown.
 	var calls []string
 	s := newSys(t, "linux", map[string]string{"SOPS_AGE_KEY_FILE": "keys.txt", "XDG_CONFIG_HOME": "rel"}, &calls)
 	write(t, s.Path("keys.txt"), xLine+"\n")
@@ -151,6 +151,33 @@ func TestLocations(t *testing.T) {
 	write(t, s.Path(sopsLinux), pqLine+"\n")
 	if f := one(t, s); strings.Count(f.Evidence, sopsLinux) != 1 {
 		t.Fatalf("%+v", f)
+	}
+}
+
+// On Windows a variable or a home that is a network path is not opened;
+// the file it names is not judged, so the result is unknown even when the
+// files that were read are all hybrid.
+func TestNetworkPathWindows(t *testing.T) {
+	for _, c := range []struct {
+		env        map[string]string
+		home, file string
+		want       string
+	}{
+		{map[string]string{"APPDATA": "//server/share/ad"}, "/home/u", "//server/share/ad/sops/age/keys.txt", "APPDATA (//server/share/ad) is a network path"},
+		{map[string]string{"APPDATA": "/ad", "SOPS_AGE_KEY_FILE": `\\server\share\k.txt`}, "/home/u", "/server/share/k.txt", `SOPS_AGE_KEY_FILE (\\server\share\k.txt) is a network path`},
+		{map[string]string{"APPDATA": "/ad", "PASSAGE_IDENTITIES_FILE": "//server/p"}, "/home/u", "//server/p", "PASSAGE_IDENTITIES_FILE (//server/p) is a network path"},
+		{map[string]string{"APPDATA": "/ad"}, "//server/home", "//server/home/.passage/identities", "the home directory //server/home is a network path"},
+	} {
+		var calls []string
+		s := newSys(t, "windows", c.env, &calls)
+		s.Home = c.home
+		write(t, s.Path("/ad/sops/age/keys.txt"), pqLine+"\n")
+		write(t, s.Path("/home/u/.passage/identities"), pqLine+"\n")
+		write(t, s.Path(c.file), pqLine+"\n")
+		f := one(t, s)
+		if f.Status != finding.Unknown || !strings.Contains(f.Detail, c.want+", which audit does not open") || strings.Contains(f.Detail, "server/share/ad/sops") {
+			t.Errorf("%v: %+v", c.env, f)
+		}
 	}
 }
 
