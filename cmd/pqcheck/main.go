@@ -92,7 +92,8 @@ and dpkg-query, without starting them. Never protected: a chat's protocol
 cannot be seen from outside the app. iMessage below macOS 14.4 is
 unprotected; everything else is unknown.
 
-Each finding without an automatic fix links a guide under docs/guides.
+Each audit finding without an automatic fix links a guide under docs/guides.
+verify findings carry no fix and link no guide.
 
 verify ssh: reads the order, host name, port and known_hosts files of the
 first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
