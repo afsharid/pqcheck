@@ -1655,16 +1655,14 @@ Check each before relying on it.
   non-default UserProgramFiles), its Windows uninstall registry key, and
   whether the installed release used the electron-builder rules read on
   the main branch, and who publishes the Snap and Flatpak packages.
-- The exact `manage-bde -status` strings on a real Windows system
-  (`Protection On`, `Protection Off`, `Fully Encrypted`, `Fully Decrypted`,
-  `Conversion Status`, `Protection Status`), its encoding, and that it
-  fails without an administrator token. The unit test fixtures are written
-  from the Microsoft Learn item names, not from output. CI logs the
-  runner's output.
+- `manage-bde -status` on an encrypted volume: the strings `Protection On`
+  and `Fully Encrypted` have not been observed (only `Protection Off` and
+  `Fully Decrypted`, run 47197062702), nor the byte encoding pqcheck
+  receives, nor its failure without an administrator token.
 - Whether `fdesetup status` writes any file outside the HOME it is given,
-  and its output and exit status when FileVault is off or converting.
-  Only the On case was observed, on one Mac, and only the temp HOME was
-  compared; macOS cannot be run in Docker.
+  and its output while FileVault is converting. On and Off were observed
+  (this Mac; run 47197062702), and only a HOME listing was compared; macOS
+  cannot be run in Docker.
 - `disk.luks` finds the root device under `/sys/class/block` rather than
   `/sys/dev/block/<major>:<minor>`; both are documented sysfs ABI, the
   first was observed in the container above.
