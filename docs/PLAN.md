@@ -43,9 +43,9 @@ the negotiated algorithm on the owner's Mac.
 
 ## Phase 2 — TLS and browsers
 
-- [ ] `verify tls <host>` reports the negotiated group using `crypto/tls`.
-- [ ] Audit detects installed browsers and their versions per OS.
-- [ ] A table maps browser versions to default hybrid support, each row sourced.
+- [x] `verify tls <host>` reports the negotiated group using `crypto/tls`.
+- [x] Audit detects installed browsers and their versions per OS.
+- [x] A table maps browser versions to default hybrid support, each row sourced.
 
 Done when: a hybrid handshake test against a known post-quantum server passes
 in CI on all three systems, and a classical-only test server yields `unprotected`.

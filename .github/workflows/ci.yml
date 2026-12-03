@@ -38,6 +38,40 @@ jobs:
           if [ "$code" -ge 2 ]; then exit 1; fi
           py=$(command -v python3 || command -v python)
           "$py" -c 'import json,sys; d=json.load(open("audit.json")); assert isinstance(d, list) and d, d'
+          # The runner images ship browsers; at least one version must be read.
+          "$py" -c 'import json; d=json.load(open("audit.json")); b=[f for f in d if f["id"].startswith("browser.") and f.get("version")]; print("browser findings with a version:", [(f["id"], f["version"], f["status"]) for f in b]); assert b, "no browser.* finding with a version"'
+          # On Windows the registry reader must have produced one of them;
+          # the directory method alone would leave it untested.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            "$py" -c 'import json; d=json.load(open("audit.json")); r=[f["evidence"] for f in d if f["id"].startswith("browser.") and "registry " in f.get("evidence", "")]; print("registry evidence:", r); assert r, "no browser version read from the registry"'
+          fi
+      # PLAN Phase 2 "Done when": a hybrid handshake with a known post-quantum
+      # server. Up to three tries for network noise; three failures fail the job.
+      - name: verify tls against a post-quantum server
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            set +e
+            out=$(./pqcheck-ci verify tls pq.cloudflareresearch.com 2>&1)
+            code=$?
+            set -e
+            echo "$out"
+            echo "try $i exit code: $code"
+            if [ "$code" -eq 0 ] && grep -qF '[protected]' <<<"$out" && grep -qF 'X25519MLKEM768' <<<"$out"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      # Information only: the server may change. Exit 0 or 1 passes.
+      - name: verify tls github.com (information)
+        shell: bash
+        run: |
+          set +e
+          ./pqcheck-ci verify tls github.com
+          code=$?
+          echo "exit code: $code"
+          if [ "$code" -ge 2 ]; then exit 1; fi
       # The bash step above finds Git for Windows' ssh first. This one shows
       # every ssh on PATH and the Windows OpenSSH client itself.
       - name: Windows ssh clients

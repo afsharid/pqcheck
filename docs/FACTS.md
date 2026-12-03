@@ -427,6 +427,276 @@ Observed on that runner image only. From `gh run view 47125149826 --log`,
   `windows upper glob` did not (err nil). Git for Windows' ssh: none of the
   Include spellings created it, the three Windows ones included.
 
+### TLS supported groups (read 2026-12-03)
+
+Source of `tlsGroupTable` in `internal/tlscheck/groups.go`.
+
+- IANA "TLS Supported Groups",
+  https://www.iana.org/assignments/tls-parameters/tls-parameters-8.csv
+  (fetched with `curl`, exit 0). Rows, verbatim:
+  - `4587,SecP256r1MLKEM768,Y,N,[RFC 10024],Combining secp256r1 ECDH with ML-KEM-768`
+  - `4588,X25519MLKEM768,Y,Y,[RFC 10024],Combining X25519 ECDH with ML-KEM-768`
+  - `4589,SecP384r1MLKEM1024,Y,N,[RFC 10024],Combining secp384r1 ECDH with ML-KEM-1024`
+  - `25497,X25519Kyber768Draft00 (OBSOLETE),Y,D,[draft-tls-westerbaan-xyber768d00-02]; [RFC 10024],Pre-standards version of Kyber768. Obsoleted by [RFC 10024].`
+  - Classical: `23,secp256r1,Y,Y,[RFC 8422],`, `24,secp384r1,Y,Y,[RFC 8422],`,
+    `25,secp521r1,Y,N,[RFC 8422],`, `29,x25519,Y,Y,[RFC 9846]; [RFC 8422],`.
+  - Pure ML-KEM: `512,MLKEM512,…`, `513,MLKEM768,…`, `514,MLKEM1024,…`
+    (`[RFC-ietf-tls-mlkem-10]`, Recommended `N`). Not hybrids; not offered.
+- RFC 10024, https://www.rfc-editor.org/rfc/rfc10024.txt: header
+  `Request for Comments: 10024`, `Category: Standards Track`, `August 2026`,
+  title "Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for
+  TLS 1.3". The groups are TLS 1.3 only.
+
+### Go crypto/tls (checked 2026-12-03)
+
+- `ConnectionState.CurveID` exists from Go 1.25. Go 1.25 release notes,
+  https://go.dev/doc/go1.25: "The new ConnectionState.CurveID field exposes
+  the key exchange mechanism used to establish the connection."
+  `src/crypto/tls/common.go` on `release-branch.go1.24` has no exported
+  `CurveID CurveID` field in `ConnectionState`; `release-branch.go1.25`
+  (line 254) and `release-branch.go1.26` (line 266) have it. go1.27.4
+  `common.go` line 270: "If a legacy RSA key exchange is used, this value is
+  zero." pqcheck needs Go 1.26 (`go.mod`) for the SecP hybrid constants.
+- The order of `Config.CurvePreferences` is ignored (go1.27.4 `common.go`
+  lines 809-811: "The order of the list is ignored, and key exchange
+  mechanisms are chosen from this list using an internal preference order").
+- GODEBUG with an explicit `CurvePreferences` differs between versions:
+  - Go 1.26 (`release-branch.go1.26`, `common.go` lines 1270-1286,
+    `defaults.go` lines 21-35): `curvePreferences` starts from
+    `defaultCurvePreferences()`, which drops all hybrids under
+    `tlsmlkem=0` and the SecP ones under `tlssecpmlkem=0`, then keeps
+    only entries in `Config.CurvePreferences`. Explicit hybrids are dropped.
+  - Go 1.27 release notes, https://go.dev/doc/go1.27: "Post-quantum hybrid
+    key exchanges can now be explicitly enabled in Config.CurvePreferences
+    even if the tlsmlkem=0 or tlssecpmlkem=0 GODEBUG options are used."
+    go1.27.4 `common.go` `supportsCurve` (line 1287) applies
+    `defaultCurveEnabled` only when `CurvePreferences` is empty.
+  - Measured 2026-12-03 on this Mac with pqcheck's group list against
+    pq.cloudflareresearch.com:443: go1.27.4 with `GODEBUG=tlsmlkem=0` and
+    with `tlssecpmlkem=0` negotiated `X25519MLKEM768 (0x11EC)`; go1.26.0
+    (`GOTOOLCHAIN=go1.26.0`) negotiated `X25519 (0x001D)` with
+    `tlsmlkem=0` and `X25519MLKEM768` with `tlssecpmlkem=0`.
+    `TestGODEBUGNeverYieldsUnprotected` gives `unknown` under go1.26.0
+    `tlsmlkem=0` and `protected` under go1.27.4.
+  - pqcheck therefore reads the `supported_groups` extension of the
+    ClientHello it wrote and treats a classical result as `unknown` when a
+    hybrid in its table was not offered.
+
+### TLS handshakes (observed 2026-12-03, this Mac, go1.27.4)
+
+`pqcheck verify tls <target>` (built from commit 3d69230) and a plain
+`tls.Dial` with the same group list gave:
+
+| Target | Result |
+|---|---|
+| pq.cloudflareresearch.com:443 | TLS 1.3, `X25519MLKEM768 (0x11EC)`, protected, exit 0 |
+| cloudflare.com:443, google.com:443, example.com:443 | TLS 1.3, `X25519MLKEM768 (0x11EC)` (`tls.Dial`) |
+| github.com:443 | TLS 1.3, `x25519 (0x001D)`, unprotected, exit 1 |
+| tls-v1-2.badssl.com:1012 | TLS 1.2, `secp256r1 (0x0017)`, unprotected, exit 1 |
+| badssl.com:443 | `tls.Dial`: connection reset by peer; `verify tls` minutes later: TLS 1.2, `secp256r1`, unprotected |
+| test.openquantumsafe.org:6006 | certificate not trusted (`oqstest_intermediate_ecdsap256`), unknown, exit 1 |
+| example.com:9 | `dial tcp …:9: i/o timeout`, unknown, exit 1 |
+
+CI run 47132938816 (2026-12-03, head 291674d,
+https://github.com/afsharid/pqcheck/actions/runs/47132938816): step
+"verify tls against a post-quantum server" printed `[protected]`,
+`negotiated X25519MLKEM768 (0x11EC), TLS 1.3; certificate verified for
+pq.cloudflareresearch.com`, `try 1 exit code: 0` on ubuntu-latest and
+macos-latest; `verify tls github.com` printed `[unprotected]`, exit code 1,
+on both. The Windows job did not reach these steps.
+
+A dropped handshake on Windows: in the same run, windows-latest (Go 1.26.0)
+reported `wsarecv: An established connection was aborted by the software in
+your host machine.` when the test server closed during the handshake. Go's
+`syscall/types_windows.go` (go1.27.4, lines 33-34) defines
+`WSAECONNABORTED Errno = 10053` and `WSAECONNRESET Errno = 10054`, while
+`zerrors_windows.go` defines `ECONNRESET` and `ECONNABORTED` as
+`APPLICATION_ERROR + iota` (`APPLICATION_ERROR = 1 << 29`, line 13), and
+`Errno.Is` (`syscall_windows.go` line 189) maps neither. So
+`errors.Is(err, syscall.ECONNRESET)` does not match a Winsock reset;
+pqcheck compares the error numbers 10053 and 10054 on Windows.
+
+In the `golang:1.27` image (linux/arm64), `verify tls
+pq.cloudflareresearch.com` gave the same protected result, exit 0.
+
+Public test servers: https://pq.cloudflareresearch.com/ lists
+`4588: [true, "X25519MLKEM768"]` in its page source (fetched 2026-12-03).
+No operator documents a permanent TLS 1.3 classical-only server; pqcheck's
+classical test server is in-process.
+
+### Browser defaults (read 2026-12-03)
+
+Source of `browserTable` in `internal/browsercheck/table.go`. Desktop
+builds; the same on macOS, Windows and Linux unless noted.
+
+- Chrome, threshold 131. Chromium
+  `components/policy/resources/templates/policy_definitions/Miscellaneous/PostQuantumKeyAgreementEnabled.yaml`
+  (https://raw.githubusercontent.com/chromium/chromium/main/…): "Prior to
+  … 131, the algorithm was Kyber, an earlier draft iteration of the
+  standard."; `deprecated: true`; `supported_on: - chrome.*:116-146`.
+  Chrome Platform Status 5257822742249472
+  (https://chromestatus.com/api/v0/features/5257822742249472): "Chrome 124
+  enabled by default on all desktop platforms a new post-quantum secure TLS
+  key encapsulation mechanism X25519Kyber768". Google Security Blog,
+  2024-09 (vendor blog): in Chrome 131 "Chrome will offer a key share
+  prediction for hybrid ML-KEM (codepoint 0x11EC)" and "will no longer
+  support hybrid Kyber (codepoint 0x6399)". So 124-130 offered only
+  `X25519Kyber768Draft00`, which IANA marks obsolete.
+- Edge, threshold 131. Microsoft Edge stable release notes archive
+  (https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnote-archive-stable-channel),
+  "Version 131.0.2903.48: November 14, 2024": "Edge switches from supporting
+  Kyber to ML-KEM.", "Edge offers a key share prediction for hybrid ML-KEM
+  (codepoint 0x11EC).", "Edge will no longer support hybrid Kyber (codepoint
+  0x6399)." When Edge first enabled Kyber is not stated there.
+- Firefox, threshold 132, HTTP/3 from 135. Release notes 132.0
+  (https://www.firefox.com/en-US/firefox/132.0/releasenotes/): "Added
+  support for a post-quantum key exchange mechanism for TLS 1.3
+  (mlkem768x25519) which secures communications against advanced /
+  long-term threats." 135.0: "Added support for a post-quantum key exchange
+  mechanism (mlkem768x25519) for HTTP/3." `StaticPrefList.yaml` at
+  `FIREFOX_132_0_RELEASE` line 15661: `security.tls.enable_kyber`, `value:
+  @IS_NOT_ANDROID@`; at `FIREFOX_131_0_RELEASE` line 15560 the desktop
+  value is `@IS_NIGHTLY_BUILD@` (off in release builds).
+- Safari, by macOS version, threshold macOS 26. Apple support article
+  122756 (https://support.apple.com/en-us/122756): "In iOS 26, iPadOS 26,
+  macOS Tahoe 26, and visionOS 26, TLS-protected connections will
+  automatically advertise support for hybrid, quantum-secure key exchange in
+  TLS 1.3." and "The ClientHello message from … macOS Tahoe 26 … will
+  include X25519MLKEM768 in the supported_groups extension". The same
+  article: "may fail to connect to some legacy servers due to an incorrect
+  TLS implementation that fails to read large ClientHello messages"
+  (source of `verify tls`'s hint on a dropped handshake).
+- Brave, Chromium, Opera, Vivaldi: no row with a threshold. Brave reports
+  the Chromium version it builds on, but pqcheck has no primary source that
+  these builds keep Chromium's default; they are `unknown`.
+
+### Reading browser versions (checked 2026-12-03)
+
+- macOS: `CFBundleShortVersionString` in `<App>.app/Contents/Info.plist`.
+  On this Mac (macOS 27.2.1) the Info.plist of Google Chrome, Safari and
+  Brave Browser is XML (`<?xml` first bytes); `plutil -extract
+  CFBundleShortVersionString raw -o - <plist>` printed `158.0.8127.89`,
+  `27.2`, `158.1.100.59` (exit 0) and pqcheck's XML reader read the same.
+  `plutil -extract ProductVersion raw -o -
+  /System/Library/CoreServices/SystemVersion.plist` printed `27.2.1`, as
+  does `sw_vers`. Binary plists go through plutil; that path is tested
+  with a fake only.
+- Linux, `golang:1.27` image after `apt-get install firefox-esr chromium`:
+  `dpkg-query -W -f='${db:Status-Abbrev} ${Version}' firefox-esr` printed
+  `ii  153.8.0esr-1~deb13u1`, `chromium` `ii  156.0.8078.114-1~deb13u1`,
+  `google-chrome-stable` exit 1 "no packages found".
+  `/usr/lib/firefox-esr/application.ini` `[App]` holds `Version=153.8.0`.
+  pqcheck's audit there reported Firefox 153.8.0 and Chromium
+  156.0.8078.114.
+- CI run 47132938816 (2026-12-03, PR 2, head 291674d), step "audit --json
+  on this runner", https://github.com/afsharid/pqcheck/actions/runs/47132938816;
+  observed on those runner images only:
+  - ubuntu-latest (image `ubuntu-26.04`, version 20261129.15.1):
+    `dpkg-query package google-chrome-stable (158.0.8127.88-1)`,
+    `dpkg-query package microsoft-edge-stable (158.0.4370.45-1)`,
+    `dpkg-query package firefox (161.0+build1-0ubuntu0.26.04.1~mt1)` and
+    `[App] Version in /usr/lib/firefox/application.ini` `161.0`. That build
+    of pqcheck cut the dpkg string at its first hyphen, could not parse
+    `161.0+build1` and reported Firefox twice; commit e44e9d3 reads it as
+    161.0, which the same runner's application.ini confirms.
+  - macos-latest (image `macos-26-arm64`, version 20261130.0538.1):
+    `CFBundleShortVersionString` in `Info.plist`: Google Chrome
+    `158.0.8127.89`, Microsoft Edge `158.0.4370.45`, Firefox `161.0`,
+    Safari `27.2`; `ProductVersion` in `SystemVersion.plist` `26.7.2`.
+  - windows-latest failed in `go test` before the audit step, so no Windows
+    browser location was observed.
+- CI run 47134905773 (2026-12-03, head 7bdd537), windows-latest, image
+  `windows-2025-vs2026` version 20261123.321.1, "Microsoft Windows Server
+  2025" 10.0.26100; https://github.com/afsharid/pqcheck/actions/runs/47134905773.
+  Observed on that image only, with that build's `reg.exe` reader. Steps
+  "audit --json on this runner" (bash) and "Windows ssh clients" (pwsh) both
+  printed:
+  - `Google Chrome 158.0.8127.89, read from
+    HKLM\SOFTWARE\WOW6432Node\Google\Update\Clients\{8A69D345-D564-463C-AFF1-A69D9E530F96}
+    value pv; version-named directory in C:\Program Files\Google\Chrome\Application`
+  - `Microsoft Edge 158.0.4370.33, read from
+    HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}
+    value pv; version-named directory in C:\Program Files (x86)\Microsoft\Edge\Application`
+  - `Mozilla Firefox 160.0.1, read from HKLM\SOFTWARE\Mozilla\Mozilla Firefox
+    value CurrentVersion; [App] Version in C:\Program Files\Mozilla Firefox\application.ini`
+  - No `BLBeacon` value and no Brave, Chromium, Opera or Vivaldi install.
+  Step "verify tls against a post-quantum server": `[protected]`,
+  `negotiated X25519MLKEM768 (0x11EC), TLS 1.3; certificate verified for
+  pq.cloudflareresearch.com`, `try 1 exit code: 0`. Step "verify tls
+  github.com": `[unprotected]`, `negotiated x25519 (0x001D), TLS 1.3`,
+  `exit code: 1`. In `go test -v` (Go 1.26.0),
+  `TestConnectionFailuresAreUnknown/server_closes_during_handshake` and
+  `TestDroppedClassifiesByNumber` passed, and
+  `TestGODEBUGNeverYieldsUnprotected` logged `tlsmlkem=0: unknown,
+  negotiated x25519` and `tlssecpmlkem=0: protected, negotiated
+  X25519MLKEM768`.
+- Debian version syntax, Debian Policy §5.6.12
+  (https://www.debian.org/doc/debian-policy/ch-controlfields.html#version,
+  read 2026-12-03): "The format is: [epoch:]upstream_version[-debian_revision]";
+  the epoch "is a single (generally small) unsigned integer"; the
+  upstream_version "must contain only alphanumerics and the characters . + -
+  ~ (full stop, plus, hyphen, tilde)"; "The package management system will
+  break the version number apart at the last hyphen in the string (if there
+  is one) to determine the upstream_version and debian_revision." §5.6.12.1
+  describes the "+really" convention: "if you uploaded 2.3-3 and now you need
+  to go backwards to upstream 2.2, call your reverting upload something like
+  2.3+really2.2-1". Policy does not define what follows a "+" or "~" inside
+  upstream_version; pqcheck drops it (the runner above shows
+  `161.0+build1` is Firefox 161.0) and leaves a "+really" version
+  unparsed, so it is `unknown`.
+- Snap: Snapcraft docs (https://snapcraft.io/docs/reference/development/yaml-schemas/the-snap-format/):
+  "Every snap package contains a meta/snap.yaml file that holds the basic
+  metadata for the snap." Not run on a machine with snaps.
+- Windows registry, Chromium source (main, fetched 2026-12-03):
+  `chrome/installer/util/google_update_constants.cc` line 9
+  `kChromeUpgradeCode[] = L"{8A69D345-D564-463C-AFF1-A69D9E530F96}"`,
+  line 16 `kRegPathClients[] = L"Software\\Google\\Update\\Clients"`,
+  line 66 `kRegVersionField[] = L"pv"`;
+  `chrome/installer/setup/install_worker.cc` line 175 writes it with
+  `KEY_WOW64_32KEY` (so `WOW6432Node` under HKLM on 64-bit Windows);
+  `chrome/chrome_elf/blocklist_constants.cc` lines 9-10 `\\BLBeacon`,
+  `version`. Firefox `browser/installer/windows/nsis/shared.nsh` lines
+  638-640: `Software\Mozilla\${BrandFullNameInternal}$3`,
+  `"CurrentVersion" "${AppVersion}$3 (${ARCH} ${AB_CD})"`.
+  Up to commit 29115f0 pqcheck ran
+  `%SystemRoot%\System32\reg.exe query <key> /v <value>`; the program's
+  location then came from an environment variable. From commit 8feb00d it
+  reads the registry in-process with the standard library: go1.27.4
+  `src/syscall/zsyscall_windows.go` exports `RegCloseKey` (line 300),
+  `RegOpenKeyEx` (line 316) and `RegQueryValueEx` (line 332), the same lines
+  in go1.26.0; `types_windows.go` defines `HKEY_CURRENT_USER`,
+  `HKEY_LOCAL_MACHINE` (lines 1035-1036), `KEY_QUERY_VALUE = 1` (line 1042),
+  `REG_SZ` (line 1059) and `ERROR_MORE_DATA Errno = 234` (line 26). Keys are
+  opened with `KEY_QUERY_VALUE` only. No program runs on Windows and `go.mod`
+  gains no direct dependency. This reader has not yet run on a Windows
+  machine; CI now fails on Windows unless one browser version comes from it.
+- Linux program paths, checked 2026-12-03. `golang:1.27` (Debian GNU/Linux
+  13 trixie) and `ubuntu:latest` (Ubuntu 26.04.1 LTS): `command -v
+  dpkg-query` prints `/usr/bin/dpkg-query` and `dpkg -S
+  /usr/bin/dpkg-query` prints `dpkg: /usr/bin/dpkg-query`. `fedora:latest`
+  (Fedora Linux 45): `rpm -qf /usr/bin/rpm` prints `rpm-6.1.0-1.fc45.aarch64`
+  and `/usr/bin/rpm` is a regular file (`command -v rpm` prints
+  `/usr/sbin/rpm`, which on that image resolves to the same directory).
+  pqcheck runs only `/usr/bin/dpkg-query` and `/usr/bin/rpm`, skips each
+  when the file is absent, and never looks a program up on PATH.
+
+### Windows Schannel (read 2026-12-03)
+
+- Microsoft Learn, "TLS Supported Groups in Windows 11, version 24H2 and
+  later" (ms.date 2026-05-20,
+  https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later):
+  "For Windows 11, versions 24H2 and later, the following groups are enabled
+  and in this priority order by default …: curve25519, nistP256, nistP384".
+  "The following groups are supported by the Microsoft Schannel Provider,
+  but are not enabled by default: x25519_mlkem768, secp256r1_mlkem768,
+  secp384r1_mlkem1024, mlkem512, mlkem768, mlkem1024". "NEW post-quantum
+  ML-KEM groups are now available in the latest Windows Insider Preview
+  builds … The minimum supported builds are 26100.8514 for Windows 11 24H2
+  and 25H2, 28000.2173 for Windows 11 26H2, and 29550 for Windows Server
+  2025." pqcheck does not audit Schannel; Chrome, Edge and Firefox use their
+  own TLS code (BoringSSL, NSS), so this setting does not decide their
+  result.
+
 ## Unverified
 
 Check each before relying on it.
@@ -436,7 +706,6 @@ Check each before relying on it.
   primary source found), no Windows 11 machine was available, and CI shows
   the Windows Server 2025 image only (`OpenSSH_for_Windows_9.5p2`, above).
   User reports such as Win32-OpenSSH issue 2460 are not primary sources.
-- Windows TLS (Schannel) hybrid support. Belongs to Phase 2.
 - Linux: default OpenSSL versions per distribution. Not looked up this round.
 - openSUSE Leap 16.1: whether `openssh-clients` includes the crypto-policies
   back end in `ssh_config`. Its package sources on build.opensuse.org were not
@@ -444,10 +713,23 @@ Check each before relying on it.
 - RHEL point releases other than 9.8 and 10.0/10.1, and exact RHEL RPM
   releases: RHEL repositories need a subscription; CentOS Stream specs are
   used as proxies above.
-- Whether Go's `crypto/tls` exposes the negotiated group in
-  `ConnectionState`, and from which Go version.
 - age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
-- Browsers: from which versions Chrome, Firefox, Edge and Safari enable
-  `X25519MLKEM768` by default.
+- Browser version locations not yet seen on a real machine: the
+  `BLBeacon` `version` values of Chrome and Edge (Edge's value names are
+  inherited from Chromium, no Microsoft source), Chrome and Edge under
+  `HKCU` or `%LOCALAPPDATA%`, the Brave, Chromium, Opera and Vivaldi Windows
+  paths, the Flatpak path `files/lib/firefox/application.ini` (Flatpak's own
+  `metadata` file has no version key), `/opt/firefox` and
+  `/usr/lib64/firefox`, and snap paths. Seen on the `windows-2025-vs2026`
+  image only (run 47134905773, above): Chrome's and Edge's
+  `HKLM\SOFTWARE\WOW6432Node\…\Clients\{GUID}` `pv`, Firefox's
+  `HKLM\SOFTWARE\Mozilla\Mozilla Firefox` `CurrentVersion`, and the
+  version-named directories under `C:\Program Files\Google\Chrome\Application`
+  and `C:\Program Files (x86)\Microsoft\Edge\Application`.
+- Whether Brave, Chromium, Opera and Vivaldi keep Chromium's default
+  `X25519MLKEM768`. No primary source read; pqcheck reports them `unknown`.
+- Whether enterprise policies, `about:config` or `chrome://flags` turn the
+  default off on a given machine. pqcheck reads none of them; browser
+  results at or above the threshold stay `unknown`.
 - Signal and iMessage: which versions enable their post-quantum protocols.
 - WireGuard: post-quantum options (preshared key, Rosenpass, vendor tunnels).

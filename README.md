@@ -3,7 +3,8 @@
 Check whether your computer is protected against "harvest now, decrypt later",
 fix what can be fixed safely, and verify the result with a real handshake.
 
-Status: early. The SSH audit and `verify ssh` work; other items follow
+Status: early. The SSH and browser audits, `verify ssh` and `verify tls`
+work; other items follow
 [docs/PLAN.md](docs/PLAN.md).
 
 ## Build
@@ -19,6 +20,7 @@ make check
 |---|---|
 | `pqcheck audit [--json]` | Read-only. Reports each item as `protected`, `unprotected` or `unknown`. Writes no file, opens no connection. |
 | `pqcheck verify ssh [--json] [--ssh <path>] <host>` | Runs one real SSH key exchange with one host and reports what was negotiated. |
+| `pqcheck verify tls [--json] <host[:port]>` | Runs one real TLS handshake with one server (port 443 by default) and reports the negotiated key exchange group. |
 | `pqcheck fix` | Not implemented yet. |
 
 Exit codes: 0 every item protected, 1 some item unprotected or unknown,
@@ -40,11 +42,83 @@ command prints the usage and exits 0.
   criterion (`canonical`, `user`, `localnetwork`, `tagged`, …) gives
   `unknown`. So do a pattern other than `*` in your config (or a file it
   includes) that matches a placeholder name, and two placeholder names that
-  get different orders. For a particular host use `verify ssh`.
-  For a host with its own settings use `verify ssh`.
+  get different orders. For a host with its own settings use `verify ssh`.
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;
   when it lists none, pqcheck suggests no `KexAlgorithms` line.
+
+## `audit` for browsers
+
+`audit` lists the browsers it finds and the version each one reports. It
+reads files and runs only read-only queries; it never starts a browser and
+opens no connection.
+
+- macOS: `CFBundleShortVersionString` in the `Info.plist` of each known
+  `.app` under `/Applications` and `~/Applications` (XML is parsed directly,
+  binary plists go through `plutil -extract … raw -o -`). Safari is judged
+  by the macOS version (`SystemVersion.plist`), because it uses the system
+  TLS stack.
+- Linux: `/usr/bin/dpkg-query -W` and `/usr/bin/rpm -q` for the browser
+  packages (skipped when that file is absent), Firefox's `application.ini`,
+  and a snap's `meta/snap.yaml`.
+- Windows: the registry, read in-process with read-only access (no program
+  runs), for Chrome's and Edge's `pv` and `BLBeacon` values and Firefox's
+  `CurrentVersion`; Firefox's `application.ini`; and the version-named
+  folders Chrome, Edge and Brave install into.
+
+The audit runs programs only by fixed absolute path (`/usr/bin/plutil`,
+`/usr/bin/dpkg-query`, `/usr/bin/rpm`), never one found on PATH or named by
+an environment variable, and passes them no inherited environment.
+
+The verdict comes from a table with one sourced threshold per browser
+(see [docs/FACTS.md](docs/FACTS.md), "Browser defaults"): Chrome and Edge
+131, Firefox 132 (HTTP/3 from 135), Safari on macOS 26. Below the threshold
+the browser is `unprotected`. At or above it the result is `unknown`: a
+version number is not an observation, and a policy, preference or flag may
+turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
+and Vivaldi are listed with their version and `unknown`. To see what a
+browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
+
+## `verify tls`
+
+```console
+$ pqcheck verify tls pq.cloudflareresearch.com
+connecting to pq.cloudflareresearch.com:443
+[protected] TLS key exchange with pq.cloudflareresearch.com
+  evidence: negotiated X25519MLKEM768 (0x11EC), TLS 1.3; certificate verified for pq.cloudflareresearch.com
+  ...
+```
+
+The argument is `host[:port]`: an IP address (IPv6 with a port in
+brackets, `[::1]:443`) or a DNS name of ASCII letters, digits, `-` and `.`
+(a trailing dot is allowed). Anything else, such as `user@host`, a URL or an
+internationalized name, is a usage error (exit 2) and nothing is contacted;
+give an internationalized name in its `xn--` form.
+
+It prints `connecting to host:port`, opens one TCP connection, runs one TLS
+handshake with Go's `crypto/tls` and closes without sending application
+data. The certificate is checked against your system's roots for the host
+name you gave; there is no option to skip that. It offers the hybrids
+`X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` and the
+classical groups `x25519`, `secp256r1`, `secp384r1` and `secp521r1`.
+
+- `protected`: TLS 1.3, a hybrid group, and a verified certificate.
+- `unprotected`: the handshake completed with a classical group or with
+  TLS 1.2, while pqcheck's own ClientHello (which it reads back) offered
+  TLS 1.3 and every hybrid in its table.
+- `unknown`: the certificate did not verify, the connection failed or was
+  dropped, the group is not in pqcheck's table, or pqcheck's ClientHello
+  lacked TLS 1.3 or a hybrid (it reads what it actually sent; under Go 1.26 a
+  `GODEBUG=tlsmlkem=0` setting removes them).
+
+What it proves and what it does not:
+
+- It shows what this server and the network path to it negotiate with a
+  client that offers hybrids. It says nothing about your browser or any other
+  program on your machine: each uses its own TLS code and settings.
+- It connects directly and ignores proxy settings.
+- Some older servers and middleboxes may drop a large post-quantum
+  ClientHello; a reset or timeout during the handshake says so.
 
 ## `verify ssh`
 
