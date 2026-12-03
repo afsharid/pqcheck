@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -146,11 +147,42 @@ func TestLocations(t *testing.T) {
 	if f := one(t, s); f.Status != finding.Unknown || !strings.Contains(f.Detail, "SOPS_AGE_KEY_FILE is not an absolute path") {
 		t.Fatalf("%+v", f)
 	}
-	// The same file named twice is read once.
-	s = newSys(t, "linux", map[string]string{"SOPS_AGE_KEY_FILE": sopsLinux}, &calls)
+}
+
+// The same file named twice is read once: the same spelling (which on a
+// Windows host is another spelling, since the default is joined with back
+// slashes), a "." element, a doubled slash or a symlink to it.
+func TestSameFileOnce(t *testing.T) {
+	cases := map[string]string{
+		"same spelling": sopsLinux,
+		"dot element":   "/home/u/./.config/sops/age/keys.txt",
+		"double slash":  "/home/u//.config/sops/age/keys.txt",
+	}
+	if runtime.GOOS != "windows" {
+		cases["symlink"] = "/k/link.txt"
+	}
+	for name, env := range cases {
+		var calls []string
+		s := newSys(t, "linux", map[string]string{"SOPS_AGE_KEY_FILE": env}, &calls)
+		write(t, s.Path(sopsLinux), pqLine+"\n")
+		if name == "symlink" {
+			os.MkdirAll(s.Path("/k"), 0o700)
+			if err := os.Symlink(s.Path(sopsLinux), s.Path(env)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f := one(t, s)
+		if f.Status != finding.Protected || strings.Count(f.Evidence, "1 identities") != 1 {
+			t.Errorf("%s: %+v", name, f)
+		}
+	}
+	// Two files with the same content are two files.
+	var calls []string
+	s := newSys(t, "linux", map[string]string{"SOPS_AGE_KEY_FILE": "/k/keys.txt"}, &calls)
 	write(t, s.Path(sopsLinux), pqLine+"\n")
-	if f := one(t, s); strings.Count(f.Evidence, sopsLinux) != 1 {
-		t.Fatalf("%+v", f)
+	write(t, s.Path("/k/keys.txt"), pqLine+"\n")
+	if f := one(t, s); strings.Count(f.Evidence, "1 identities") != 2 {
+		t.Errorf("two files: %+v", f)
 	}
 }
 
@@ -175,7 +207,8 @@ func TestNetworkPathWindows(t *testing.T) {
 		write(t, s.Path("/home/u/.passage/identities"), pqLine+"\n")
 		write(t, s.Path(c.file), pqLine+"\n")
 		f := one(t, s)
-		if f.Status != finding.Unknown || !strings.Contains(f.Detail, c.want+", which audit does not open") || strings.Contains(f.Detail, "server/share/ad/sops") {
+		// one() gives Detail with forward slashes, so want is compared so.
+		if f.Status != finding.Unknown || !strings.Contains(f.Detail, filepath.ToSlash(c.want)+", which audit does not open") || strings.Contains(f.Detail, "server/share/ad/sops") {
 			t.Errorf("%v: %+v", c.env, f)
 		}
 	}
