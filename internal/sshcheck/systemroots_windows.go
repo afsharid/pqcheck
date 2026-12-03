@@ -30,10 +30,23 @@ func defaultSystemRoots() []string {
 			roots = append(roots, s)
 		}
 	}
+	var values []string
 	for _, r := range systemRootValues {
 		if s, err := winreg.Path(r.key, r.value); err == nil && s != "" {
-			roots = append(roots, s)
+			values = append(values, s)
 		}
+	}
+	// ProfileList's ProgramData is %SystemDrive%\ProgramData; without
+	// SystemDrive in the environment, take the Windows directory's drive.
+	// Without SystemRoot in the environment values[0] is the registry's
+	// SystemRoot, or, if that read failed, the first value read; only its
+	// drive is used.
+	sysroot := os.Getenv("SystemRoot")
+	if sysroot == "" && len(values) > 0 {
+		sysroot = values[0]
+	}
+	for _, s := range values {
+		roots = append(roots, fillSystemDrive(s, sysroot))
 	}
 	return roots
 }

@@ -139,6 +139,17 @@ func TestFixFakeUndoRejectsTamperedRecord(t *testing.T) {
 		{"odd mode", func(t *testing.T, rec map[string]any, bak, victim string) { rec["mode"] = 0o4755 }},
 		{"version 1", func(t *testing.T, rec map[string]any, bak, victim string) { rec["version"] = 1 }},
 		{"backup for a created file", func(t *testing.T, rec map[string]any, bak, victim string) { rec["existed"] = false }},
+		// O8(c), D9.
+		{"mode 0", func(t *testing.T, rec map[string]any, bak, victim string) { rec["mode"] = 0 }},
+		{"other target", func(t *testing.T, rec map[string]any, bak, victim string) { rec["target"] = victim }},
+		{"upper-case original sha", func(t *testing.T, rec map[string]any, bak, victim string) {
+			rec["original_sha256"] = strings.ToUpper(rec["original_sha256"].(string))
+		}},
+		{"no original sha", func(t *testing.T, rec map[string]any, bak, victim string) { delete(rec, "original_sha256") }},
+		{"written sha not hex", func(t *testing.T, rec map[string]any, bak, victim string) { rec["written_sha256"] = "x" }},
+		{"another backup name", func(t *testing.T, rec map[string]any, bak, victim string) {
+			rec["backup"] = "config.20000101T000000.000000000Z.bak"
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -400,19 +411,19 @@ func TestWriteInPlace(t *testing.T) {
 	if err := os.Link(p, link); err != nil {
 		t.Skipf("no hard link: %v", err)
 	}
-	if err := writeInPlace(p, sum([]byte("other\n")), []byte("new\n")); !errors.Is(err, errChanged) {
+	if err := writeInPlace(p, sum([]byte("other\n")), nil, []byte("new\n")); !errors.Is(err, errChanged) {
 		t.Fatalf("sha mismatch: %v", err)
 	}
 	if got, _ := os.ReadFile(p); string(got) != "old\n" {
 		t.Fatalf("written after a mismatch: %q", got)
 	}
-	if err := writeInPlace(p, sum([]byte("old\n")), []byte("new, longer\n")); err != nil {
+	if err := writeInPlace(p, sum([]byte("old\n")), nil, []byte("new, longer\n")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(link); string(got) != "new, longer\n" {
 		t.Fatalf("the link reads %q: not the same file", got)
 	}
-	if err := writeInPlace(p, sum([]byte("new, longer\n")), []byte("x\n")); err != nil {
+	if err := writeInPlace(p, sum([]byte("new, longer\n")), nil, []byte("x\n")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(p); string(got) != "x\n" {

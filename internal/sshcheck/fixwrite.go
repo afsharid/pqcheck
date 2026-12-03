@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -152,15 +153,21 @@ func (fx Fixer) checkTarget(ctx context.Context, p FixPlan) error {
 
 // systemHome refuses a home that is in or under a Windows system directory
 // (systemRoots), unless it is this account's own home. names are other
-// spellings of home, such as its resolved path.
+// spellings of home, such as its resolved path. On Windows it also refuses
+// a home whose form winNorm does not know (a device or volume name, a
+// drive-relative path): pqcheck cannot place it.
 func systemHome(home string, names ...string) error {
-	roots := systemRoots()
-	if len(roots) == 0 {
-		return nil
-	}
 	if acct, err := lookupAccountHome(); err == nil && sameDir(acct, home) {
 		return nil
 	}
+	if scanGOOS == "windows" {
+		for _, h := range append([]string{home}, names...) {
+			if _, known := winNorm(h); !known {
+				return fmt.Errorf("%w: pqcheck cannot tell whether the home %s is a system directory", errUnsafe, h)
+			}
+		}
+	}
+	roots := systemRoots()
 	for _, h := range append([]string{home}, names...) {
 		if inSystemTree(h, roots) {
 			return fmt.Errorf("%w: the home %s is in or under a Windows system directory and is not this account's profile", errUnsafe, home)
@@ -186,18 +193,37 @@ func writeStyle(goos string, exists bool) string {
 	return styleRename
 }
 
+// styleFor picks the write style on this system. Tests replace it to run
+// the Windows in-place path everywhere.
+var styleFor = func(exists bool) string { return writeStyle(scanGOOS, exists) }
+
+// Test hooks: removeTemp removes a temporary file; exclWrite writes the
+// bytes of a file createExcl made; inPlaceOps are the steps of
+// writeInPlace after the old bytes were read.
+var (
+	removeTemp = os.Remove
+	exclWrite  = (*os.File).Write
+	inPlaceOps = struct {
+		overwrite func(f *os.File, data []byte) error
+		close     func(f *os.File) error
+	}{overwrite, (*os.File).Close}
+)
+
 // replaceFile puts data at path. want is the sha256 the file must still
-// have right before the replacement, or "" when path must not exist. A
-// file that differs is left alone (errChanged, errAppeared). The check and
-// the replacement are two steps: an edit between them is not seen.
-func replaceFile(path, want string, data []byte, perm os.FileMode) error {
-	switch writeStyle(scanGOOS, want != "") {
+// have right before the replacement, or "" when path must not exist; id is
+// the file as pqcheck checked it (nil: not checked), which path must still
+// be. A file that differs is left alone (errChanged, errAppeared). The
+// check and the replacement are two steps: an edit between them is not
+// seen. Every error but errPartial means path is as it was. leftover names
+// a temporary file pqcheck could not remove.
+func replaceFile(path, want string, id os.FileInfo, data []byte, perm os.FileMode) (leftover string, err error) {
+	switch styleFor(want != "") {
 	case styleCreate:
 		return createNew(path, data, perm)
 	case styleInPlace:
-		return writeInPlace(path, want, data)
+		return "", writeInPlace(path, want, id, data)
 	}
-	return renameOver(path, want, data, perm)
+	return renameOver(path, want, id, data, perm)
 }
 
 // writeTemp writes data to a new temporary file in dir, synced and closed.
@@ -224,9 +250,11 @@ func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 	return tmp, nil
 }
 
-// expect checks that path is a regular file with the sha256 want.
-func expect(path, want string) error {
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+// expect checks that path is a regular file, the same file as id (unless
+// id is nil), with the sha256 want.
+func expect(path, want string, id os.FileInfo) error {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || (id != nil && !os.SameFile(id, fi)) {
 		return errChanged
 	}
 	if cur, err := os.ReadFile(path); err != nil || sum(cur) != want {
@@ -235,49 +263,57 @@ func expect(path, want string) error {
 	return nil
 }
 
+// dropTemp removes a temporary file and returns its path if that failed.
+func dropTemp(tmp string) string {
+	if err := removeTemp(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return tmp
+	}
+	return ""
+}
+
 // renameOver replaces path through a temporary file in the same directory
 // and a rename, so a failed write leaves the old file whole. The new file
 // is a new inode: the old one's xattrs, POSIX ACL and hard links stay
 // behind.
-func renameOver(path, want string, data []byte, perm os.FileMode) error {
+func renameOver(path, want string, id os.FileInfo, data []byte, perm os.FileMode) (string, error) {
 	tmp, err := writeTemp(filepath.Dir(path), data, perm)
 	if err != nil {
-		return err
+		return "", err
 	}
 	beforeReplace(path)
-	if err := expect(path, want); err != nil {
-		os.Remove(tmp)
-		return err
+	if err := expect(path, want, id); err != nil {
+		return dropTemp(tmp), err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
+		return dropTemp(tmp), err
 	}
-	return nil
+	return "", nil
 }
 
 // createNew makes path from a complete temporary file with a hard link,
 // which fails when the name exists, so nothing that appeared meanwhile is
 // overwritten.
-func createNew(path string, data []byte, perm os.FileMode) error {
+func createNew(path string, data []byte, perm os.FileMode) (string, error) {
 	tmp, err := writeTemp(filepath.Dir(path), data, perm)
 	if err != nil {
-		return err
+		return "", err
 	}
 	beforeReplace(path)
 	err = os.Link(tmp, path)
-	os.Remove(tmp)
+	left := dropTemp(tmp)
 	if errors.Is(err, fs.ErrExist) {
-		return errAppeared
+		return left, errAppeared
 	}
-	return err
+	return left, err
 }
 
 // writeInPlace rewrites the existing file through one handle: it reads the
-// file, checks its sha256, truncates it and writes data, so the file keeps
-// its ACL and owner. It is not atomic: if the write fails, it puts the old
-// bytes back, and if that fails too it returns errPartial.
-func writeInPlace(path, want string, data []byte) error {
+// file, checks that it is id with the sha256 want, truncates it and writes
+// data, so the file keeps its ACL and owner. It is not atomic. Once the
+// truncation has started, an error leaves the file as it was only when
+// the old bytes were put back and read back; otherwise it is errPartial,
+// a failed close after the new bytes included.
+func writeInPlace(path, want string, id os.FileInfo, data []byte) error {
 	beforeReplace(path)
 	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
 		return errChanged
@@ -286,24 +322,49 @@ func writeInPlace(path, want string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || (id != nil && !os.SameFile(id, fi)) {
+		f.Close()
 		return errChanged
 	}
 	old, err := io.ReadAll(f)
 	if err != nil {
+		f.Close()
 		return err
 	}
 	if sum(old) != want {
+		f.Close()
 		return errChanged
 	}
-	if err := overwrite(f, data); err != nil {
-		if rerr := overwrite(f, old); rerr != nil {
-			return fmt.Errorf("%w: %v; putting the old bytes back failed too: %v", errPartial, err, rerr)
-		}
-		return err
+	if err := inPlaceOps.overwrite(f, data); err != nil {
+		return putBack(f, old, err)
 	}
-	return f.Close()
+	if err := inPlaceOps.close(f); err != nil {
+		return fmt.Errorf("%w: closing %s after writing the new bytes: %v", errPartial, path, err)
+	}
+	return nil
+}
+
+// putBack writes old over f after the write err, reads it back and closes
+// f. It returns err when f holds old again, errPartial otherwise.
+func putBack(f *os.File, old []byte, err error) error {
+	rerr := inPlaceOps.overwrite(f, old)
+	if rerr == nil {
+		got, gerr := io.ReadAll(io.NewSectionReader(f, 0, int64(len(old))+1))
+		switch {
+		case gerr != nil:
+			rerr = gerr
+		case !bytes.Equal(got, old):
+			rerr = errors.New("the file does not read back as before")
+		}
+	}
+	if cerr := inPlaceOps.close(f); rerr == nil && cerr != nil {
+		rerr = cerr
+	}
+	if rerr != nil {
+		return fmt.Errorf("%w: %v; putting the old bytes back failed: %v", errPartial, err, rerr)
+	}
+	return err
 }
 
 func overwrite(f *os.File, data []byte) error {
@@ -316,25 +377,28 @@ func overwrite(f *os.File, data []byte) error {
 	return f.Sync()
 }
 
-// createExcl writes a new file that must not exist yet.
+// createExcl writes a new file that must not exist yet. If it fails after
+// creating the file, it removes that file: it is its own.
 func createExcl(path string, data []byte, perm os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
+	fail := func(err error) error { f.Close(); os.Remove(path); return err }
 	if err := f.Chmod(perm); err != nil {
-		f.Close()
-		return err
+		return fail(err)
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
+	if _, err := exclWrite(f, data); err != nil {
+		return fail(err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
 		return err
 	}
-	return f.Close()
+	return nil
 }
 
 func mkdirOwn(dir string) (bool, error) {
@@ -372,52 +436,63 @@ func checkBackupDir(dir string) error {
 	return nil
 }
 
+// stampLayout is the time in the names of backups and undo records.
+const stampLayout = "20060102T150405.000000000Z"
+
 // write makes the backup and the undo record, then writes the new file
-// unless the target changed since pqcheck read it.
-func (fx Fixer) write(p FixPlan) (manifest, string, error) {
-	m := manifest{Version: manifestVersion, Target: p.Target, Existed: p.exists, Mode: uint32(p.mode.Perm()), Written: sum(p.new)}
-	ts := fx.now().UTC().Format("20060102T150405.000000000Z")
+// unless the target changed since pqcheck read it. m.Backup and recPath
+// are set only once this run has created them, so a failure never names a
+// file someone else put there. leftover names a temporary file pqcheck
+// could not remove.
+func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err error) {
+	m = manifest{Version: manifestVersion, Target: p.Target, Existed: p.exists, Mode: uint32(p.mode.Perm()), Written: sum(p.new)}
+	ts := fx.now().UTC().Format(stampLayout)
 	m.Time = ts
+	if m.Mode == 0 {
+		return m, "", "", fmt.Errorf("%w: %s has no permission bits set", errUnsafe, p.Target)
+	}
+	id, lerr := os.Lstat(p.Target)
 	cur, err := os.ReadFile(p.Target)
 	switch {
-	case p.exists && (err != nil || !bytes.Equal(cur, p.old)):
-		return m, "", fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
-	case !p.exists && !errors.Is(err, os.ErrNotExist):
-		return m, "", fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
+	case p.exists && (lerr != nil || !id.Mode().IsRegular() || err != nil || !bytes.Equal(cur, p.old)):
+		return m, "", "", fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
+	case !p.exists && (!errors.Is(err, os.ErrNotExist) || !errors.Is(lerr, os.ErrNotExist)):
+		return m, "", "", fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
 	}
 	sshDir := filepath.Dir(p.Target)
 	if m.CreatedDir, err = mkdirOwn(sshDir); err != nil {
-		return m, "", err
+		return m, "", "", err
 	}
 	bdir := filepath.Join(sshDir, backupDir)
 	if m.CreatedBackupDir, err = mkdirOwn(bdir); err != nil {
-		return m, "", err
+		return m, "", "", err
 	}
 	if !m.CreatedBackupDir {
 		if err := checkBackupDir(bdir); err != nil {
-			return m, "", err
+			return m, "", "", err
 		}
 	}
 	want := ""
 	if p.exists {
-		m.Backup, m.Original, want = "config."+ts+".bak", sum(p.old), sum(p.old)
-		if err := createExcl(filepath.Join(bdir, m.Backup), p.old, p.mode); err != nil {
-			return m, "", err
+		bak := "config." + ts + ".bak"
+		if err := createExcl(filepath.Join(bdir, bak), p.old, p.mode); err != nil {
+			return m, "", "", err
 		}
+		m.Backup, m.Original, want = bak, sum(p.old), sum(p.old)
 	}
 	rec, _ := json.MarshalIndent(m, "", "  ")
-	recPath := filepath.Join(bdir, "config."+ts+".json")
-	if err := createExcl(recPath, append(rec, '\n'), 0o600); err != nil {
-		return m, recPath, err
+	if err := createExcl(filepath.Join(bdir, "config."+ts+".json"), append(rec, '\n'), 0o600); err != nil {
+		return m, "", "", err
 	}
-	switch err := replaceFile(p.Target, want, p.new, p.mode); {
+	recPath = filepath.Join(bdir, "config."+ts+".json")
+	leftover, err = replaceFile(p.Target, want, id, p.new, p.mode)
+	switch {
 	case errors.Is(err, errChanged):
-		return m, recPath, fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
+		err = fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
 	case errors.Is(err, errAppeared):
-		return m, recPath, fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
-	default:
-		return m, recPath, err
+		err = fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
 	}
+	return m, recPath, leftover, err
 }
 
 // readBackup returns the backup of m if it is a regular file, on POSIX
@@ -444,40 +519,47 @@ func readBackup(bdir string, m manifest) ([]byte, error) {
 	return old, nil
 }
 
-// restore puts the file back as the manifest says it was and removes what
-// --apply created. Right before it writes, the file must still be what
-// --apply wrote (errChanged otherwise, nothing touched); the backup must
-// pass readBackup (errRecord otherwise, nothing touched). It reports the
-// first failure.
-func restore(m manifest, recPath string) error {
-	sshDir := filepath.Dir(m.Target)
+// restore puts target back as the manifest says it was and removes what
+// --apply created. target is the path the caller checked; m.Target is
+// only compared with it (latestRecord), never opened, so a record cannot
+// point restore elsewhere. Every file operation is on target and on
+// pqcheck-backup beside it. Right before it writes, target must still be
+// what --apply wrote (errChanged otherwise, nothing touched); the backup
+// must pass readBackup (errRecord otherwise, nothing touched). It reports
+// the first failure; leftover names a temporary file it could not remove.
+func restore(m manifest, target, recPath string) (leftover string, err error) {
+	sshDir := filepath.Dir(target)
 	bdir := filepath.Join(sshDir, backupDir)
+	id, err := os.Lstat(target)
+	if err != nil {
+		return "", errChanged
+	}
 	if m.Existed {
 		old, err := readBackup(bdir, m)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if err := replaceFile(m.Target, m.Written, old, os.FileMode(m.Mode).Perm()); err != nil {
-			return err
+		if leftover, err = replaceFile(target, m.Written, id, old, os.FileMode(m.Mode).Perm()); err != nil {
+			return leftover, err
 		}
-		if got, err := os.ReadFile(m.Target); err != nil || !bytes.Equal(got, old) {
-			return fmt.Errorf("%s does not read back as the backup", m.Target)
+		if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, old) {
+			return leftover, fmt.Errorf("%s does not read back as the backup", target)
 		}
 		if err := os.Remove(filepath.Join(bdir, m.Backup)); err != nil {
-			return err
+			return leftover, err
 		}
 	} else {
-		beforeReplace(m.Target)
-		if err := expect(m.Target, m.Written); err != nil {
-			return err
+		beforeReplace(target)
+		if err := expect(target, m.Written, id); err != nil {
+			return "", err
 		}
-		if err := os.Remove(m.Target); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 	}
 	if recPath != "" {
 		if err := os.Remove(recPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return leftover, err
 		}
 	}
 	if m.CreatedBackupDir {
@@ -486,17 +568,22 @@ func restore(m manifest, recPath string) error {
 	if m.CreatedDir {
 		_ = os.Remove(sshDir) // only when empty
 	}
-	return nil
+	return leftover, nil
 }
 
-// discard removes what a failed write left beside an unchanged target.
-func discard(m manifest, recPath string) error {
-	sshDir := filepath.Dir(m.Target)
+// discard removes what a failed write of target left beside it: the
+// backup and the record, which write names only once this run created
+// them, and the directories it created, when empty.
+func discard(m manifest, target, recPath string) error {
+	sshDir := filepath.Dir(target)
 	bdir := filepath.Join(sshDir, backupDir)
 	var first error
-	for _, p := range []string{recPath, filepath.Join(bdir, m.Backup)} {
-		if p == "" || p == bdir {
+	for _, p := range []string{recPath, m.Backup} {
+		if p == "" {
 			continue
+		}
+		if p == m.Backup {
+			p = filepath.Join(bdir, m.Backup)
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
@@ -573,16 +660,19 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			worse(FixExitNotDone)
 			continue
 		}
-		m, recPath, err := fx.write(p)
+		m, recPath, left, err := fx.write(p)
+		fx.leftover(left)
 		if errors.Is(err, errPartial) {
 			fmt.Fprintf(fx.Out, "  CHECK %s: %v; backup: %s; the undo record is %s\n", p.Target, err, filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup), recPath)
 			worse(FixExitFileOp)
 			continue
 		}
 		if err != nil {
-			// The replacement is the last step, so the target is as it was.
+			// write returns an error other than errPartial only while the
+			// target is as it was (replaceFile), so the backup and record
+			// this run made can go.
 			fmt.Fprintf(fx.Out, "  not written: %v\n", err)
-			if rerr := discard(m, recPath); rerr != nil {
+			if rerr := discard(m, p.Target, recPath); rerr != nil {
 				fmt.Fprintf(fx.Out, "  CHECK %s: removing the backup or undo record failed: %v\n", filepath.Dir(p.Target), rerr)
 				worse(FixExitFileOp)
 			}
@@ -595,7 +685,9 @@ func (fx Fixer) Apply(ctx context.Context) int {
 		}
 		if cerr != nil {
 			fmt.Fprintf(fx.Out, "  rolled back: %v\n", cerr)
-			if rerr := restore(m, recPath); errors.Is(rerr, errChanged) {
+			left, rerr := restore(m, p.Target, recPath)
+			fx.leftover(left)
+			if errors.Is(rerr, errChanged) {
 				where := "pqcheck had created it, so there is no backup"
 				if m.Existed {
 					where = "backup: " + filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup)
@@ -622,6 +714,14 @@ func (fx Fixer) Apply(ctx context.Context) int {
 	return code
 }
 
+// leftover notes a temporary file pqcheck could not remove. The result
+// stands: the file it wrote or kept is complete without it.
+func (fx Fixer) leftover(path string) {
+	if path != "" {
+		fmt.Fprintf(fx.Out, "  note: pqcheck could not remove its temporary file %s; delete it by hand\n", path)
+	}
+}
+
 // latestRecord returns the newest undo record for target. The record
 // must be a regular file pqcheck could have written: version 2, naming
 // target, the backup config.<time>.bak of its own file name (no path), the
@@ -629,12 +729,21 @@ func (fx Fixer) Apply(ctx context.Context) int {
 // errRecord, and nothing is changed.
 func latestRecord(target string) (manifest, string, error) {
 	bdir := filepath.Join(filepath.Dir(target), backupDir)
-	names, err := filepath.Glob(filepath.Join(bdir, "config.*.json"))
-	if err != nil || len(names) == 0 {
+	entries, err := os.ReadDir(bdir)
+	if err != nil {
+		return manifest{}, "", os.ErrNotExist
+	}
+	var names []string
+	for _, e := range entries {
+		if isStamp(strings.TrimSuffix(strings.TrimPrefix(e.Name(), "config."), ".json")) && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
 		return manifest{}, "", os.ErrNotExist
 	}
 	sort.Strings(names)
-	rec := names[len(names)-1]
+	rec := filepath.Join(bdir, names[len(names)-1])
 	bad := func(why string) (manifest, string, error) {
 		return manifest{}, rec, fmt.Errorf("%w: undo record %s %s", errRecord, rec, why)
 	}
@@ -663,12 +772,21 @@ func latestRecord(target string) (manifest, string, error) {
 		return bad("has no sha256 of the original")
 	case !m.Existed && (m.Backup != "" || m.Original != ""):
 		return bad("names a backup for a file pqcheck created")
+	case m.Mode == 0:
+		return bad("has mode 0; pqcheck never writes one")
 	case m.Mode&^0o777 != 0:
 		return bad(fmt.Sprintf("has mode %#o, which is more than permission bits", m.Mode))
 	case !isSHA256(m.Written):
 		return bad("has no sha256 of what pqcheck wrote")
 	}
 	return m, rec, nil
+}
+
+// isStamp reports whether s is a time in stampLayout, written as pqcheck
+// writes it.
+func isStamp(s string) bool {
+	t, err := time.Parse(stampLayout, s)
+	return err == nil && t.Format(stampLayout) == s
 }
 
 func isSHA256(s string) bool {
@@ -679,52 +797,95 @@ func isSHA256(s string) bool {
 // undoTargets lists the user configs --undo looks at without letting ssh
 // read any of them: a config ssh refuses is exactly when --undo is needed.
 // They are <home>/.ssh/config for the account database's home and for the
-// home each client reports with ssh -F none -G (which reads no config).
-// With --ssh, the home that client reports, or the account's when it
-// reports none. With ConfigFile, that file only.
-func (fx Fixer) undoTargets(ctx context.Context) ([]string, error) {
+// home each client reports with ssh -F none -G (which reads no config);
+// notes name each client that reported none. With --ssh, the home that
+// client reports, and an error when it reports none: pqcheck does not
+// guess which file that client reads. With ConfigFile, that file only.
+func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err error) {
 	if fx.ConfigFile != "" {
-		return []string{fx.ConfigFile}, nil
+		return []string{fx.ConfigFile}, nil, nil
 	}
 	clients := fx.Clients
 	if clients == nil {
 		clients = Clients()
 	}
+	acct, aerr := lookupAccountHome()
 	if fx.SSH != "" {
 		if !slices.ContainsFunc(clients, func(c string) bool { return samePath(c, fx.SSH) }) && !isExecutable(fx.SSH) {
-			return nil, fmt.Errorf("%s is not an executable file", fx.SSH)
+			return nil, nil, fmt.Errorf("%s is not an executable file", fx.SSH)
 		}
-		clients = []string{fx.SSH}
+		h, err := clientHome(ctx, fx.SSH)
+		if err != nil {
+			hint := "without --ssh it looks at the home of the account and of every client that reports one"
+			if aerr == nil {
+				hint = "without --ssh it looks at " + filepath.Join(acct, ".ssh", "config") + " and the homes the clients report"
+			}
+			return nil, nil, fmt.Errorf("%s does not report its home directory (%v), so pqcheck cannot tell which file it reads and restores nothing; run pqcheck fix --undo without --ssh: %s", fx.SSH, err, hint)
+		}
+		return []string{filepath.Join(h, ".ssh", "config")}, nil, nil
 	}
 	var homes []string
+	if aerr == nil {
+		homes = append(homes, acct)
+	}
 	for _, c := range clients {
-		if h, err := clientHome(ctx, c); err == nil {
-			homes = append(homes, h)
+		h, err := clientHome(ctx, c)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("note: %s does not report its home directory (%v); --undo did not look at a home only it uses", c, err))
+			continue
 		}
+		homes = append(homes, h)
 	}
-	acct, aerr := lookupAccountHome()
-	if aerr == nil && (fx.SSH == "" || len(homes) == 0) {
-		homes = append([]string{acct}, homes...)
-	}
-	var out []string
 	for _, h := range homes {
 		p := filepath.Join(h, ".ssh", "config")
-		if !slices.ContainsFunc(out, func(o string) bool { return samePath(o, p) }) {
-			out = append(out, p)
+		if !slices.ContainsFunc(paths, func(o string) bool { return samePath(o, p) }) {
+			paths = append(paths, p)
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("cannot tell the home directory: %v", aerr)
+	if len(paths) == 0 {
+		return nil, notes, fmt.Errorf("cannot tell the home directory: %v", aerr)
 	}
-	return out, nil
+	return paths, notes, nil
 }
 
-// Undo restores the latest backup of each user config, byte for byte, or
-// removes the file --apply created. It writes nothing over a file that
-// changed since --apply wrote it, and nothing from a record or backup it
-// does not accept.
+// undoChecks applies the directory rules before any undo record is read:
+// .ssh a plain directory owned by the current user, the home resolvable
+// and not a Windows system directory (systemHome), and the backup
+// directory per checkBackupDir. found is false when .ssh or the backup
+// directory does not exist: there is nothing to undo there.
+func undoChecks(path string) (found bool, err error) {
+	sshDir := filepath.Dir(path)
+	bdir := filepath.Join(sshDir, backupDir)
+	fi, err := os.Lstat(sshDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !plainDir(fi.Mode()) || !ownedByMe(fi) {
+		return true, fmt.Errorf("%w: %s is not a plain directory owned by the current user", errUnsafe, sshDir)
+	}
+	if _, err := os.Lstat(bdir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	home := filepath.Dir(sshDir)
+	rhome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return true, fmt.Errorf("%w: home %s: %v", errUnsafe, home, err)
+	}
+	if err := systemHome(home, rhome); err != nil {
+		return true, err
+	}
+	return true, checkBackupDir(bdir)
+}
+
+// Undo restores the latest backup of each user config, its content byte
+// for byte and its permission bits, or removes the file --apply created.
+// It writes nothing over a file that changed since --apply wrote it, and
+// nothing from a record or backup it does not accept.
 func (fx Fixer) Undo(ctx context.Context) int {
-	paths, err := fx.undoTargets(ctx)
+	paths, notes, err := fx.undoTargets(ctx)
+	for _, n := range notes {
+		fmt.Fprintln(fx.Out, n)
+	}
 	if err != nil {
 		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", err)
 		return FixExitNotDone
@@ -736,6 +897,17 @@ func (fx Fixer) Undo(ctx context.Context) int {
 		}
 	}
 	for _, path := range paths {
+		there, err := undoChecks(path)
+		if !there {
+			continue
+		}
+		bdir := filepath.Join(filepath.Dir(path), backupDir)
+		if err != nil {
+			found = true
+			fmt.Fprintf(fx.Out, "ssh user config: %s\n  not restored: %v; no undo record was read\n", path, err)
+			worse(FixExitNotDone)
+			continue
+		}
 		m, rec, err := latestRecord(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -747,29 +919,14 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			worse(FixExitNotDone)
 			continue
 		}
-		sshDir, bdir := filepath.Dir(path), filepath.Join(filepath.Dir(path), backupDir)
-		if fi, err := os.Lstat(sshDir); err != nil || !plainDir(fi.Mode()) || !ownedByMe(fi) {
-			fmt.Fprintf(fx.Out, "  not restored: %s is not a plain directory owned by the current user; the undo record is %s\n", sshDir, rec)
-			worse(FixExitNotDone)
-			continue
-		}
-		rhome, _ := filepath.EvalSymlinks(filepath.Dir(sshDir))
-		if err := systemHome(filepath.Dir(sshDir), rhome); err != nil {
-			fmt.Fprintf(fx.Out, "  not restored: %v; the undo record is %s\n", err, rec)
-			worse(FixExitNotDone)
-			continue
-		}
-		if err := checkBackupDir(bdir); err != nil {
-			fmt.Fprintf(fx.Out, "  not restored: %v; the undo record is %s\n", err, rec)
-			worse(FixExitNotDone)
-			continue
-		}
 		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || !ownedByMe(fi) {
 			fmt.Fprintf(fx.Out, "  not restored: %s is missing, not a regular file or not yours; the undo record is %s\n", path, rec)
 			worse(FixExitNotDone)
 			continue
 		}
-		switch err := restore(m, rec); {
+		left, err := restore(m, path, rec)
+		fx.leftover(left)
+		switch {
 		case errors.Is(err, errChanged):
 			where := "pqcheck had created it, so there is no backup"
 			if m.Existed {

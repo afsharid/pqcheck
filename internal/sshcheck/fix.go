@@ -91,8 +91,15 @@ type target struct {
 // samePath reports whether a and b name the same file. Two names of files
 // that do not exist are the same when their nearest existing ancestors are
 // the same directory (os.SameFile) and the parts below them are equal
-// (case-insensitive on Windows).
+// (case-insensitive on Windows). A name with a ".." element is compared
+// by stat only: the system resolves it after any symlink before it, which
+// filepath.Clean does not.
 func samePath(a, b string) bool {
+	if hasDotDot(a) || hasDotDot(b) {
+		fa, err1 := os.Stat(a)
+		fb, err2 := os.Stat(b)
+		return err1 == nil && err2 == nil && os.SameFile(fa, fb)
+	}
 	if eqPath(filepath.Clean(a), filepath.Clean(b)) {
 		return true
 	}
@@ -107,6 +114,10 @@ func samePath(a, b string) bool {
 	da, ra, ok1 := existingAncestor(a)
 	db, rb, ok2 := existingAncestor(b)
 	return ok1 && ok2 && eqPath(ra, rb) && os.SameFile(da, db)
+}
+
+func hasDotDot(p string) bool {
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..")
 }
 
 func eqPath(a, b string) bool {
