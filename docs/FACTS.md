@@ -605,6 +605,31 @@ builds; the same on macOS, Windows and Linux unless noted.
     Safari `27.2`; `ProductVersion` in `SystemVersion.plist` `26.7.2`.
   - windows-latest failed in `go test` before the audit step, so no Windows
     browser location was observed.
+- CI run 47134905773 (2026-12-03, head 7bdd537), windows-latest, image
+  `windows-2025-vs2026` version 20261123.321.1, "Microsoft Windows Server
+  2025" 10.0.26100; https://github.com/afsharid/pqcheck/actions/runs/47134905773.
+  Observed on that image only, with that build's `reg.exe` reader. Steps
+  "audit --json on this runner" (bash) and "Windows ssh clients" (pwsh) both
+  printed:
+  - `Google Chrome 158.0.8127.89, read from
+    HKLM\SOFTWARE\WOW6432Node\Google\Update\Clients\{8A69D345-D564-463C-AFF1-A69D9E530F96}
+    value pv; version-named directory in C:\Program Files\Google\Chrome\Application`
+  - `Microsoft Edge 158.0.4370.33, read from
+    HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}
+    value pv; version-named directory in C:\Program Files (x86)\Microsoft\Edge\Application`
+  - `Mozilla Firefox 160.0.1, read from HKLM\SOFTWARE\Mozilla\Mozilla Firefox
+    value CurrentVersion; [App] Version in C:\Program Files\Mozilla Firefox\application.ini`
+  - No `BLBeacon` value and no Brave, Chromium, Opera or Vivaldi install.
+  Step "verify tls against a post-quantum server": `[protected]`,
+  `negotiated X25519MLKEM768 (0x11EC), TLS 1.3; certificate verified for
+  pq.cloudflareresearch.com`, `try 1 exit code: 0`. Step "verify tls
+  github.com": `[unprotected]`, `negotiated x25519 (0x001D), TLS 1.3`,
+  `exit code: 1`. In `go test -v` (Go 1.26.0),
+  `TestConnectionFailuresAreUnknown/server_closes_during_handshake` and
+  `TestDroppedClassifiesByNumber` passed, and
+  `TestGODEBUGNeverYieldsUnprotected` logged `tlsmlkem=0: unknown,
+  negotiated x25519` and `tlssecpmlkem=0: protected, negotiated
+  X25519MLKEM768`.
 - Debian version syntax, Debian Policy §5.6.12
   (https://www.debian.org/doc/debian-policy/ch-controlfields.html#version,
   read 2026-12-03): "The format is: [epoch:]upstream_version[-debian_revision]";
@@ -633,9 +658,27 @@ builds; the same on macOS, Windows and Linux unless noted.
   `version`. Firefox `browser/installer/windows/nsis/shared.nsh` lines
   638-640: `Software\Mozilla\${BrandFullNameInternal}$3`,
   `"CurrentVersion" "${AppVersion}$3 (${ARCH} ${AB_CD})"`.
-  pqcheck runs `%SystemRoot%\System32\reg.exe query <key> /v <value>`
-  rather than linking `golang.org/x/sys/windows/registry`, so the parsing is
-  tested on every system and `go.mod` gains no direct dependency.
+  Up to commit 29115f0 pqcheck ran
+  `%SystemRoot%\System32\reg.exe query <key> /v <value>`; the program's
+  location then came from an environment variable. From commit 8feb00d it
+  reads the registry in-process with the standard library: go1.27.4
+  `src/syscall/zsyscall_windows.go` exports `RegCloseKey` (line 300),
+  `RegOpenKeyEx` (line 316) and `RegQueryValueEx` (line 332), the same lines
+  in go1.26.0; `types_windows.go` defines `HKEY_CURRENT_USER`,
+  `HKEY_LOCAL_MACHINE` (lines 1035-1036), `KEY_QUERY_VALUE = 1` (line 1042),
+  `REG_SZ` (line 1059) and `ERROR_MORE_DATA Errno = 234` (line 26). Keys are
+  opened with `KEY_QUERY_VALUE` only. No program runs on Windows and `go.mod`
+  gains no direct dependency. This reader has not yet run on a Windows
+  machine; CI now fails on Windows unless one browser version comes from it.
+- Linux program paths, checked 2026-12-03. `golang:1.27` (Debian GNU/Linux
+  13 trixie) and `ubuntu:latest` (Ubuntu 26.04.1 LTS): `command -v
+  dpkg-query` prints `/usr/bin/dpkg-query` and `dpkg -S
+  /usr/bin/dpkg-query` prints `dpkg: /usr/bin/dpkg-query`. `fedora:latest`
+  (Fedora Linux 45): `rpm -qf /usr/bin/rpm` prints `rpm-6.1.0-1.fc45.aarch64`
+  and `/usr/bin/rpm` is a regular file (`command -v rpm` prints
+  `/usr/sbin/rpm`, which on that image resolves to the same directory).
+  pqcheck runs only `/usr/bin/dpkg-query` and `/usr/bin/rpm`, skips each
+  when the file is absent, and never looks a program up on PATH.
 
 ### Windows Schannel (read 2026-12-03)
 
@@ -671,17 +714,18 @@ Check each before relying on it.
   releases: RHEL repositories need a subscription; CentOS Stream specs are
   used as proxies above.
 - age: which version adds post-quantum recipients. GnuPG 2.5: Kyber key support.
-- Browser version locations not yet seen on a real machine: Edge's
-  `EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}` `pv` and
-  `BLBeacon` values (the GUID appears as `Install{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}` for
-  "(Stable)" on https://learn.microsoft.com/en-us/deployedge/microsoft-edge-update-policies;
-  the value names are inherited from Chromium, no Microsoft source), the
-  version-named directories under `Chrome\Application` and
-  `Edge\Application`, the Brave, Chromium, Opera and Vivaldi Windows paths,
-  the Flatpak path `files/lib/firefox/application.ini` (Flatpak's own
+- Browser version locations not yet seen on a real machine: the
+  `BLBeacon` `version` values of Chrome and Edge (Edge's value names are
+  inherited from Chromium, no Microsoft source), Chrome and Edge under
+  `HKCU` or `%LOCALAPPDATA%`, the Brave, Chromium, Opera and Vivaldi Windows
+  paths, the Flatpak path `files/lib/firefox/application.ini` (Flatpak's own
   `metadata` file has no version key), `/opt/firefox` and
-  `/usr/lib64/firefox`, and snap paths. CI run 47132938816 showed none of
-  them: its Windows job stopped in `go test` before the audit step.
+  `/usr/lib64/firefox`, and snap paths. Seen on the `windows-2025-vs2026`
+  image only (run 47134905773, above): Chrome's and Edge's
+  `HKLM\SOFTWARE\WOW6432Node\…\Clients\{GUID}` `pv`, Firefox's
+  `HKLM\SOFTWARE\Mozilla\Mozilla Firefox` `CurrentVersion`, and the
+  version-named directories under `C:\Program Files\Google\Chrome\Application`
+  and `C:\Program Files (x86)\Microsoft\Edge\Application`.
 - Whether Brave, Chromium, Opera and Vivaldi keep Chromium's default
   `X25519MLKEM768`. No primary source read; pqcheck reports them `unknown`.
 - Whether enterprise policies, `about:config` or `chrome://flags` turn the
