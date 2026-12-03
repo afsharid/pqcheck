@@ -1398,6 +1398,24 @@ symlink (cryptsetup's own `/dev/mapper/pqa` device node, as in this
 container before the links were made), the source does not resolve to a
 `/sys/class/block` name and the result is `unknown`.
 
+Seed and sprout, observed 2026-12-04 with the same image, recipe and
+pqcheck at 9284b33 (300 MB loop devices; LUKS2 mappings `pqs`/`pqt`).
+The seed was made with `mkfs.btrfs` and `btrfstune -S 1`, mounted `ro`,
+then `btrfs device add -f /dev/mapper/pqt /mnt`. In both cases
+`btrfs filesystem show` gave "Total devices 2", devid 1 the seed and
+devid 2 the sprout, and every mapping and loop device was gone afterwards
+(`dmsetup ls`: "No devices found"; `losetup -l` empty).
+
+| seed / sprout | mounted by | mountinfo source | `devices/` | `devinfo/` | `disk.luks` |
+| --- | --- | --- | --- | --- | --- |
+| `pqs` / `pqt` | `mount -o remount,rw /mnt` after the add | `0:204 … btrfs /dev/mapper/pqt` | `dm-0`, `dm-1` | `1 2` | protected |
+| plain `loop0` / `pqt` | `umount`, `btrfs device scan /dev/loop0`, `mount /dev/mapper/pqt /mnt` | `0:204 … btrfs /dev/mapper/pqt` | `dm-0`, `loop0` | `1 2` | unknown |
+
+The seed device is listed under the sprout's `devices/` and `devinfo/`,
+so a plain seed under a LUKS sprout is not reported `protected`; the
+second row's Detail reads "dm-crypt layers dm-0 dm/name pqt, dm/uuid
+CRYPT-LUKS2-… cover only part of it or are not LUKS".
+
 ### Disk encryption: macOS FileVault (read and observed 2026-12-03)
 
 - fdesetup(8), this Mac (macOS 27.2.1, build 26B131): "Some status related
@@ -2146,6 +2164,11 @@ Check each before relying on it.
 - `disk.luks` finds the root device under `/sys/class/block` rather than
   `/sys/dev/block/<major>:<minor>`; both are documented sysfs ABI, the
   first was observed in the container above.
+- btrfs: the target of a `btrfs replace` that is still running was not
+  observed. Whether it is listed under `/sys/fs/btrfs/<uuid>/devices` and
+  `devinfo/`, and so whether `disk.luks` counts it, is not known. A seed
+  device was observed (see "btrfs members"); only a seed+sprout pair
+  made at runtime and remounted, and one mounted fresh, were seen.
 - Network storage that looks local. A drive letter mapped to a share
   (`Z:\`), a folder redirected to a server, and Unix network mounts (NFS,
   SMB, sshfs) pass the path rule above. pqcheck opens no socket itself,
