@@ -1,22 +1,38 @@
 #!/bin/sh
-# Runs audit against the real OpenSSH client of the golang:1.27 image, with
+# Runs audit against the real OpenSSH client of each image below, with
 # $HOME set to the account's home, to another directory, and unset, as root
 # and as a normal user. The account's ~/.ssh/config has a Host pattern that
-# matches the probe names, so the honest answer is unknown; a wrong
+# matches the probe names and gives them a hybrid that OpenSSH 9.2 and 10.0
+# both list, so the honest answer is unknown; a wrong
 # protected here is the bug found on bd1f658. No network inside the
 # container.
 #
-# Usage: scripts/account-home-repro.sh   (needs docker and go)
+# Images: golang:1.27 (OpenSSH 10.0, release line "debug1: OpenSSH_...")
+# and buildpack-deps:bookworm-scm (OpenSSH 9.2, plain "OpenSSH_..."). Each
+# must have ssh and print one of the two forms, or the script fails.
+#
+# Usage: scripts/account-home-repro.sh [image...]   (needs docker and go)
 set -eu
 cd "$(dirname "$0")/.."
 bin=$(mktemp -d)
 trap 'rm -rf "$bin"' EXIT
 CGO_ENABLED=0 GOOS=linux GOARCH="$(go env GOARCH)" go build -o "$bin/pqcheck" ./cmd/pqcheck
 
-docker run --rm --network none -v "$bin:/pq:ro" golang:1.27 sh -eu -c '
+[ $# -gt 0 ] || set -- golang:1.27 buildpack-deps:bookworm-scm
+status=0
+for image in "$@"; do
+echo "== $image"
+docker run --rm --network none -v "$bin:/pq:ro" "$image" sh -eu -c '
+command -v ssh >/dev/null || { echo "FAIL no ssh in this image"; exit 1; }
 ssh -V
+first=$(ssh -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 >/dev/null | head -1)
+case "$first" in
+"debug1: OpenSSH_"*) echo "release line form: debug1" ;;
+"OpenSSH_"*) echo "release line form: plain" ;;
+*) echo "FAIL unexpected first -v line: $first"; exit 1 ;;
+esac
 useradd -m u
-probe="Host p*\n    KexAlgorithms mlkem768x25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n"
+probe="Host p*\n    KexAlgorithms sntrup761x25519-sha512@openssh.com\nHost *\n    KexAlgorithms curve25519-sha256\n"
 plain="Host *\n    KexAlgorithms curve25519-sha256\n"
 put() { # put <home> <owner> <body>; empty body removes the file
 	mkdir -p "$1/.ssh"; rm -f "$1/.ssh/config"
@@ -50,4 +66,6 @@ for who in root u; do
 	put "$home" $who ""
 done
 exit $fail
-'
+' || status=1
+done
+exit $status
