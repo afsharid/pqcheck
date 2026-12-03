@@ -42,6 +42,7 @@ func Render(w io.Writer, findings []finding.Finding, format Format) error {
 	for _, f := range findings {
 		fmt.Fprintf(&b, "[%s] %s\n", f.Status, f.Title)
 		field(&b, "evidence", f.Evidence)
+		field(&b, "client", f.Client)
 		field(&b, "version", f.Version)
 		field(&b, "detail", f.Detail)
 		field(&b, "fix", f.Fix)

@@ -10,7 +10,7 @@ import (
 )
 
 var sample = []finding.Finding{
-	{ID: "a", Title: "Item A", Status: finding.Protected, Evidence: "mlkem768x25519-sha256", Version: "OpenSSH_10.5p1"},
+	{ID: "a", Title: "Item A", Status: finding.Protected, Evidence: "mlkem768x25519-sha256", Version: "OpenSSH_10.5p1", Client: "/usr/bin/ssh"},
 	{ID: "b", Title: "Item B", Status: finding.Unprotected, Evidence: "ecdh-sha2-nistp256", Detail: "d", Fix: "f"},
 	{ID: "c", Title: "Item C", Status: finding.Unknown, Detail: "ssh not found"},
 }
@@ -37,7 +37,7 @@ func TestTextAndJSONShareFindings(t *testing.T) {
 		if f != sample[i] {
 			t.Errorf("JSON finding %d = %+v, want %+v", i, f, sample[i])
 		}
-		for _, want := range []string{"[" + string(f.Status) + "] " + f.Title, f.Evidence, f.Version, f.Detail, f.Fix} {
+		for _, want := range []string{"[" + string(f.Status) + "] " + f.Title, f.Evidence, f.Client, f.Version, f.Detail, f.Fix} {
 			if want == "" {
 				continue
 			}

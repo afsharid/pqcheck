@@ -23,6 +23,8 @@ type Finding struct {
 	// Version is the observed version of the tool the check inspected, for
 	// example the first line of `ssh -V`. It never decides Status.
 	Version string `json:"version,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-	Fix     string `json:"fix,omitempty"`
+	// Client is the absolute path of the program the check inspected.
+	Client string `json:"client,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Fix    string `json:"fix,omitempty"`
 }
