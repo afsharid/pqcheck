@@ -21,14 +21,15 @@ make check
 | `pqcheck audit [--json]` | Read-only. Reports each item as `protected`, `unprotected` or `unknown`. Writes no file, opens no connection. |
 | `pqcheck verify ssh [--json] [--ssh <path>] <host>` | Runs one real SSH key exchange with one host and reports what was negotiated. |
 | `pqcheck verify tls [--json] <host[:port]>` | Runs one real TLS handshake with one server (port 443 by default) and reports the negotiated key exchange group. |
-| `pqcheck fix [--apply \| --undo] [--ssh <path>]` | Prints the SSH config change as a unified diff and writes nothing. `--apply` backs up, writes, and audits again; `--undo` restores the latest backup byte for byte. See "`fix`". |
+| `pqcheck fix [--apply \| --undo] [--ssh <path>]` | Prints the SSH config change as a unified diff and writes nothing. `--apply` backs up, writes, and audits again; `--undo` restores the latest backup's content and permission bits. See "`fix`". |
 
 Exit codes: 0 every item protected, 1 some item unprotected or unknown,
 2 usage error or output that could not be written. `fix` has its own:
 0 done or nothing to change, 1 some config not changed, refused or rolled
 back (or no backup to undo), 2 usage error or output that could not be
-written, 3 a file operation failed part way (the message names the file). `--help` after any
-command prints the usage and exits 0.
+written, 3 a file operation failed part way (the message names the file).
+Output that could not be written turns `fix`'s 0 into 2; 1 and 3 stay, as
+they say more. `--help` after any command prints the usage and exits 0.
 
 ## `audit` for SSH
 
@@ -220,8 +221,13 @@ What it writes, and where:
   `ssh -v -G` (`<home>/.ssh/config`). When there is none yet, the home is
   the one the client reports in `ssh -F none -G` (its `userknownhostsfile`,
   `~/.ssh/known_hosts` expanded by ssh itself), or the account database.
-  System files (`/etc/ssh`, `%ProgramData%\ssh`, Git for Windows' `etc\ssh`)
-  are never written.
+  A target under a system config directory (`/etc/ssh`,
+  `%ProgramData%\ssh`, Git for Windows' `etc\ssh`) is refused; see the
+  checks below for what that covers and what it does not.
+- If pqcheck cannot tell the user config of any found client (for example
+  `ssh -G` fails for it), `fix` changes no file, with or without `--ssh`:
+  that client may read one of them. It names the client and, when every
+  client lists one, prints the line to add by hand.
 - The line names only hybrids from pqcheck's table that `ssh -Q kex` of
   *every* found client reading that file lists. OpenSSH stops reading a
   config that names an algorithm it does not know, even in a block that
@@ -244,32 +250,68 @@ What it writes, and where:
   with `+` or `-`, a quoted keyword, or a pattern in the list is not
   edited; `fix` prints the line to add by hand. Every other byte is kept:
   CRLF or LF line endings, a missing final newline, a byte order mark.
-- A new `.ssh` is created 0700 and a new config 0600; an existing file
-  keeps its mode.
+- A new `.ssh` is created 0700 and a new config 0600. An existing file
+  keeps its permission bits; see below for what else it keeps.
 
 `fix --apply`:
 
 1. Refuses, printing the diff and the reason, when `.ssh` or `config` is a
    symlink, a junction or another special file, is not owned by you
-   (POSIX), is outside the home the account and the clients use, or is
-   under a system config directory. A symlinked dotfiles setup is
-   therefore not edited.
+   (POSIX only), is outside the home the account and the clients use, or
+   resolves under a system config directory of a found client. On Windows
+   it also refuses a home that is not your profile and is, or is under,
+   the Windows directory, `ProgramData`, `Program Files` or
+   `Program Files (x86)` (from the environment and the registry); any other
+   home that is not your profile is allowed, and the plan says where it
+   comes from. A symlinked dotfiles setup is therefore not edited.
 2. Copies the file to `.ssh/pqcheck-backup/config.<UTC time>.bak` with the
-   same mode, and writes an undo record beside it.
-3. Writes the new file through a temporary file in `.ssh` and a rename, so
-   an interrupted write leaves the old file whole.
+   same permission bits, and writes an undo record beside it, with the
+   SHA-256 digest of the original and of what it writes. An existing
+   `pqcheck-backup` must be a plain directory and, on POSIX, yours and not
+   writable by group or others.
+3. Reads the file again right before it replaces it: if it is no longer a
+   regular file with the content pqcheck read, it writes nothing, removes
+   the backup and the record, and exits 1 ("changed after pqcheck read
+   it"). A new file is created with a hard link that fails when the name
+   exists ("appeared"). This narrows the window for a concurrent edit; it
+   does not close it: an edit between that last read and the write is lost.
+   - POSIX: the new content goes to a temporary file in `.ssh`, then a
+     rename, so an interrupted write leaves the old file whole. The result
+     is a new file: extended attributes, a POSIX ACL and other hard links
+     of the old file are not carried over.
+   - Windows: an existing file is rewritten in place (truncated and written
+     through one handle), so it keeps its ACL and owner, but the write is
+     not atomic. If it fails part way pqcheck writes the old bytes back;
+     if that fails too, it exits 3 and names the backup.
 4. Asks every client that reads the file: it must report reading exactly
    that file, its audit must be `protected`, and every named host in the
    file whose order differed from the default must keep its order. If one
    check fails, the old file is put back (or the new one and a `.ssh`
    `fix` created are removed), the line to add by hand is printed, and the
    exit code is 1. The client decides, not pqcheck's reading of the file.
+   If the file changed while the clients were asked, it is left as it is
+   with the backup and the record, `fix` prints a `CHECK` line naming the
+   backup (the line pqcheck wrote may still be in the file), and exits 3.
 
-`fix --undo` restores the latest backup byte for byte, with its mode, and
-removes its backup; a file `--apply` created is removed, with a `.ssh` it
-created when that is empty. A file that changed since `--apply` wrote it
-is left alone; `fix --undo` names the backup instead. Without a backup it
-exits 1. Run it again to undo an earlier `--apply`.
+`fix --undo` finds the user config without letting ssh read it (the
+account's home and each client's `ssh -F none -G` home), so a config ssh
+now refuses can still be undone. It restores the latest backup's content
+byte for byte and its permission bits, and removes the backup. It does not
+restore an ACL, owner or extended attribute: on POSIX the file `--apply`
+wrote is a new file and had already lost them; on Windows the file is
+written in place both ways and keeps its ACL; a file `--apply` created is removed, with a
+`.ssh` it created when that is empty. A file that changed since `--apply`
+wrote it is left alone; `fix --undo` names the backup instead and exits 1.
+So does an undo record or backup pqcheck does not accept: another record
+version, a backup name other than the record's own `config.<time>.bak`, a
+backup that is a symlink, is not yours (POSIX) or does not have the
+recorded digest, or a mode with more than permission bits. Without a
+backup it exits 1. Run it again to undo an earlier `--apply`.
+
+Windows limits: pqcheck reads no ACL, so ownership of `.ssh`, `config`,
+`pqcheck-backup` and the backup is not checked there; the write is not
+atomic; and a `Match exec` in a file Windows' own OpenSSH reads but the
+scan missed may run once (see "How pqcheck runs your ssh").
 
 `--ssh <path>` limits `fix` to the file that client reads; other found
 clients that read the same file still count.
