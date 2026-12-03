@@ -72,9 +72,6 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 // order (machine.Executables).
 func executables(s machine.System) []string { return machine.Executables(s, "openssl", maxClients) }
 
-// isAbs reports whether a PATH entry is absolute on s (machine.IsAbs).
-func isAbs(s machine.System, dir string) bool { return machine.IsAbs(s, dir) }
-
 func run(ctx context.Context, s machine.System, bin string, args ...string) ([]byte, error) {
 	for _, a := range allowed {
 		if strings.Join(a, "\x00") == strings.Join(args, "\x00") {

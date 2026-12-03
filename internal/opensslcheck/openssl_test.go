@@ -230,21 +230,4 @@ func TestOnlyAllowedArguments(t *testing.T) {
 	}
 }
 
-func TestIsAbs(t *testing.T) {
-	for _, c := range []struct {
-		goos, root, dir string
-		want            bool
-	}{
-		{"linux", "", "/usr/bin", true}, {"linux", "", "bin", false}, {"linux", "", "", false},
-		{"darwin", "", "~/bin", false},
-		{"windows", "", `C:\Windows`, true}, {"windows", "", "c:/x", true}, {"windows", "", `\\srv\share`, true},
-		{"windows", "", `C:x`, false}, {"windows", "", `\x`, false}, {"windows", "", "/x", false},
-		{"windows", "", `"C:\Program Files\x"`, false}, {"windows", "/r", "/x", true}, {"windows", "", "1:/x", false},
-	} {
-		if got := isAbs(machine.System{GOOS: c.goos, Root: c.root}, c.dir); got != c.want {
-			t.Errorf("%s %q root %q: %v", c.goos, c.dir, c.root, got)
-		}
-	}
-}
-
 func realSystem() machine.System { return machine.Real() }

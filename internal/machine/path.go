@@ -8,8 +8,9 @@ import (
 )
 
 // Executables returns the executables named name (name.exe on Windows) in
-// the absolute PATH entries of s, in PATH order, each file once (compared
-// through symlinks), at most max. Relative PATH entries are skipped.
+// the absolute PATH entries of s (IsAbs), in PATH order, each file once
+// (compared through symlinks), at most max. Other PATH entries, relative or
+// network paths, are skipped without touching the file system.
 func Executables(s System, name string, max int) []string {
 	sep := ":"
 	if s.GOOS == "windows" {
@@ -44,9 +45,11 @@ func Executables(s System, name string, max int) []string {
 	return out
 }
 
-// IsAbs reports whether a PATH entry is absolute on s. On Windows that is
-// a drive path (C:\ or C:/) or a UNC path; tests, which set Root, may also
-// use a leading slash.
+// IsAbs reports whether a path from PATH or the environment is one audit
+// may use on s. On Windows that is only a drive path (C:\ or C:/): a path
+// starting with two slashes (\\server\share, //server/share, \\?\, \\.\)
+// can name a network share, and stat'ing it would open a connection
+// (IsNetwork). Tests, which set Root, may also use one leading slash.
 func IsAbs(s System, dir string) bool {
 	if s.GOOS != "windows" {
 		return strings.HasPrefix(dir, "/")
@@ -55,8 +58,16 @@ func IsAbs(s System, dir string) bool {
 		c := dir[0] | 0x20
 		return c >= 'a' && c <= 'z'
 	}
-	if strings.HasPrefix(dir, `\\`) {
-		return true
+	return s.Root != "" && strings.HasPrefix(dir, "/") && !IsNetwork(s, dir)
+}
+
+// IsNetwork reports whether p starts with two slashes on Windows, the form
+// of UNC and device paths. audit refuses such a path before it touches the
+// file system. A drive letter mapped to a share is not seen here.
+func IsNetwork(s System, p string) bool {
+	if s.GOOS != "windows" || len(p) < 2 {
+		return false
 	}
-	return s.Root != "" && strings.HasPrefix(dir, "/")
+	isSlash := func(c byte) bool { return c == '\\' || c == '/' }
+	return isSlash(p[0]) && isSlash(p[1])
 }
