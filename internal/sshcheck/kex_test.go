@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -182,6 +183,15 @@ func TestPrescanFindsMatchExec(t *testing.T) {
 	if err := prescan("/fake/ssh", clean); err != nil {
 		t.Fatalf("clean config: %v", err)
 	}
+	// Fedora and RHEL /etc/ssh/ssh_config.d/50-redhat.conf (docs/FACTS.md):
+	// "Match final all" is not exec and must not give unknown.
+	policy := filepath.Join(dir, "policy.config")
+	write(policy, "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+	redhat := filepath.Join(dir, "50-redhat.conf")
+	write(redhat, "Match final all\n\t# Follow system-wide Crypto Policy, if defined:\n\tInclude "+filepath.ToSlash(policy)+"\n")
+	if err := prescan("/fake/ssh", redhat); err != nil {
+		t.Fatalf("Match final all: %v", err)
+	}
 	for name, body := range map[string]string{
 		"plain":   "Match exec \"touch x\"\n",
 		"negated": "match host a !exec \"x\"\n",
@@ -196,6 +206,39 @@ func TestPrescanFindsMatchExec(t *testing.T) {
 		if err := prescan("/fake/ssh", p); !errors.Is(err, errMatchExec) {
 			t.Errorf("%s: err = %v, want errMatchExec", name, err)
 		}
+	}
+	// An Include pqcheck cannot resolve is an error, so the result is unknown.
+	tok := filepath.Join(dir, "token")
+	write(tok, "Include ~/.ssh/%h.conf\n")
+	if err := prescan("/fake/ssh", tok); err == nil {
+		t.Error("unresolvable Include: no error")
+	}
+}
+
+func TestPrescanUnreadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.WriteFile(locked, []byte("Host *\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, "config")
+	if err := os.WriteFile(main, []byte("Include "+locked+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prescan("/fake/ssh", main); err == nil {
+		t.Fatal("unreadable Include: no error")
+	}
+	fakeSSH(t, func(args ...string) (string, string, error) {
+		if args[0] != "-V" {
+			t.Fatalf("ssh %q ran despite an unreadable config", args)
+		}
+		return "", "OpenSSH_test\n", nil
+	})
+	if f := Audit(context.Background(), Options{Clients: []string{"/fake/ssh"}, ConfigFile: main})[0]; f.Status != finding.Unknown {
+		t.Fatalf("got %+v", f)
 	}
 }
 

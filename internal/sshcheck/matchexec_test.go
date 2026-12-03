@@ -93,7 +93,8 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 
 			// A config without Match exec still works under the guard.
 			plain := filepath.ToSlash(filepath.Join(t.TempDir(), "plain"))
-			if err := os.WriteFile(plain, []byte("KexAlgorithms curve25519-sha256\n"), 0o600); err != nil {
+			// Shaped like Fedora's 50-redhat.conf: "Match final all" is not exec.
+			if err := os.WriteFile(plain, []byte("Match final all\n  KexAlgorithms curve25519-sha256\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			fs = Audit(ctx, Options{ConfigFile: plain, Clients: []string{c}})
