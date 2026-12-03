@@ -1,0 +1,150 @@
+package sshcheck
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// `ssh -v` logs each configuration file it opens, after fopen succeeded and
+// before the first line is parsed (readconf.c read_config_file_depth:
+// `debug("Reading configuration data %.200s", filename)`). A file that does
+// not exist or cannot be opened is not logged. Before reading any file it
+// logs its release (ssh.c: `debug("%s, %s", SSH_RELEASE, ...)`), which
+// starts with "OpenSSH_" on every client pqcheck has seen (docs/FACTS.md).
+const (
+	readPrefix    = "debug1: Reading configuration data "
+	releasePrefix = "debug1: OpenSSH_"
+	// debugPathMax is the "%.200s" above: a longer path is cut.
+	debugPathMax = 200
+)
+
+// errCoverage reports that the files ssh read and the files pqcheck
+// scanned could not be shown to agree.
+var errCoverage = errors.New("pqcheck could not confirm that it checked every ssh config file this client reads")
+
+// readReport is what one `ssh -v -G` run says about its configuration files.
+type readReport struct {
+	// files are the paths in the order ssh logged them, each once.
+	files []string
+	// understood is true when the release line was seen, so the log is in
+	// the expected form. A run that reads no file at all is understood with
+	// no files; one whose log pqcheck cannot read is not understood.
+	understood bool
+}
+
+func parseReadReport(stderr string) readReport {
+	var r readReport
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, releasePrefix) {
+			r.understood = true
+		}
+		if p, ok := strings.CutPrefix(line, readPrefix); ok && p != "" {
+			dup := false
+			for _, f := range r.files {
+				dup = dup || f == p
+			}
+			if !dup {
+				r.files = append(r.files, p)
+			}
+		}
+	}
+	return r
+}
+
+// cover checks one run's report against the scan. Every file ssh reports
+// reading must be one pqcheck scanned (the same file, compared with
+// os.SameFile, so symlinks, case and separators do not matter); a file it
+// did not scan is scanned now, without following its Include lines, whose
+// files ssh reports on their own. user, the file pqcheck takes for the user
+// configuration, must be among the reported files when it exists.
+func (sc *scanner) cover(rep readReport, user string) error {
+	if !rep.understood {
+		return fmt.Errorf("%w: `ssh -v -G` printed no %q line, so pqcheck cannot tell which config files it read", errCoverage, strings.TrimPrefix(releasePrefix, "debug1: ")+"...")
+	}
+	var read []os.FileInfo
+	for _, p := range rep.files {
+		if len(p) >= debugPathMax {
+			return fmt.Errorf("%w: ssh reports reading a config file whose path it cut to %d bytes: %s", errCoverage, debugPathMax, p)
+		}
+		local, ok := sc.localPath(p)
+		if !ok {
+			return fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot map to a file", errCoverage, p)
+		}
+		fi, err := os.Stat(local)
+		if err != nil {
+			return fmt.Errorf("%w: ssh reports reading %s, which pqcheck cannot open: %v", errCoverage, p, err)
+		}
+		read = append(read, fi)
+		if sameAny(sc.scanned, fi) {
+			continue
+		}
+		if err := sc.file(local, "", -1); err != nil {
+			return err
+		}
+	}
+	if user != "" {
+		if fi, err := os.Stat(user); err == nil && !sameAny(read, fi) {
+			return fmt.Errorf("%w: %s exists and pqcheck takes it for your user config, but ssh does not report reading it", errCoverage, user)
+		}
+	}
+	return nil
+}
+
+func sameAny(list []os.FileInfo, fi os.FileInfo) bool {
+	for _, x := range list {
+		if os.SameFile(x, fi) {
+			return true
+		}
+	}
+	return false
+}
+
+// localPath maps a path as ssh logged it to one this process can open. On
+// Windows, Win32-OpenSSH logs its system directory as "__PROGRAMDATA__"
+// (config.h.vs SSHDIR), which it replaces with %ProgramData%
+// (w32fd.c, misc.c); Git for Windows' MSYS ssh logs POSIX paths: "/c/..."
+// for drive C: and "/etc/..." under its MSYS root.
+func (sc *scanner) localPath(p string) (string, bool) {
+	if scanGOOS != "windows" {
+		return p, true
+	}
+	const pd = "__PROGRAMDATA__"
+	switch {
+	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd):
+		root := os.Getenv("ProgramData")
+		if root == "" {
+			return "", false
+		}
+		return root + p[len(pd):], true
+	case isDrivePath(p):
+		return p, true
+	case len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/'):
+		return p[1:2] + ":/" + strings.TrimPrefix(p[2:], "/"), true
+	case strings.HasPrefix(p, "/"):
+		root := msysRoot(sc.sshPath)
+		if root == "" {
+			return "", false
+		}
+		return filepath.Join(root, filepath.FromSlash(p)), true
+	}
+	return "", false
+}
+
+func isASCIILetter(c byte) bool {
+	c |= 0x20
+	return c >= 'a' && c <= 'z'
+}
+
+// msysRoot returns <root> for a client at <root>\usr\bin\ssh.exe, else "".
+func msysRoot(sshPath string) string {
+	bin := filepath.Dir(sshPath)
+	usr := filepath.Dir(bin)
+	if !strings.EqualFold(filepath.Base(bin), "bin") || !strings.EqualFold(filepath.Base(usr), "usr") {
+		return ""
+	}
+	return filepath.Dir(usr)
+}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,8 +74,24 @@ func TestClassifyUnlistedFirst(t *testing.T) {
 	}
 }
 
-// fakeSSH replaces the ssh runner for one test.
+// fakeSSH replaces the ssh runner for one test. For a -G run whose fn
+// returns no stderr, it writes what real `ssh -v` logs: the release line and
+// the -F file, when one is given and exists. fakeSSHRaw leaves stderr alone.
 func fakeSSH(t *testing.T, fn func(args ...string) (stdout, stderr string, err error)) {
+	t.Helper()
+	fakeSSHRaw(t, func(args ...string) (string, string, error) {
+		o, e, err := fn(args...)
+		if e == "" && err == nil && slices.Contains(args, "-G") {
+			e = "debug1: OpenSSH_fake, FakeSSL 1.0\n"
+			if i := slices.Index(args, "-F"); i >= 0 && exists(args[i+1]) {
+				e += readPrefix + args[i+1] + "\n"
+			}
+		}
+		return o, e, err
+	})
+}
+
+func fakeSSHRaw(t *testing.T, fn func(args ...string) (stdout, stderr string, err error)) {
 	t.Helper()
 	old := runSSH
 	runSSH = func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
