@@ -245,8 +245,16 @@ func TestFixArgsAndExitCodes(t *testing.T) {
 			t.Errorf("%v: exit %d ran %q, want 2 and nothing run", args, got, *ran)
 		}
 	}
-	ran, _ := stubFix(t, 0)
-	if code := run([]string{"fix"}, failWriter{}, io.Discard); code != 2 || *ran != "show" {
-		t.Errorf("unwritable output: exit %d", code)
+	if !strings.Contains(usage, "Output that could not be written turns 0 into 2; 1 and 3 stay.") {
+		t.Fatal("usage no longer states the exit code precedence")
+	}
+	// Unwritable output: 0 becomes 2, while 1 and 3 say more and stay.
+	for _, c := range []struct{ base, want int }{{0, 2}, {1, 1}, {3, 3}} {
+		for _, args := range [][]string{{"fix"}, {"fix", "--apply"}, {"fix", "--undo"}} {
+			ran, _ := stubFix(t, c.base)
+			if code := run(args, failWriter{}, io.Discard); code != c.want || *ran == "" {
+				t.Errorf("%v, unwritable output, fix returned %d: exit %d, want %d", args, c.base, code, c.want)
+			}
+		}
 	}
 }

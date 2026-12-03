@@ -75,20 +75,27 @@ TLS code (see audit). It connects directly, without a proxy. The host is an IP
 address or an ASCII DNS name (use the xn-- form of an internationalized name).
 
 fix: changes only the user config each ssh client reports reading
-(<home>/.ssh/config), never a system file, and names only hybrids every
-found client reading that file lists; without a common one it changes
-nothing. Their order: as in the built-in default of the first unprotected
-client (` + "`ssh -F none -G`" + `, which reads no config), then pqcheck's table
-order; ssh -Q kex order is not used. --apply refuses a symlinked .ssh or
-config, keeps a backup with the same mode in .ssh/pqcheck-backup, writes
-through a rename, and rolls back unless every such client then reads the
-file and reports protected. --undo leaves a file changed since --apply
-untouched. Only SSH is changed; other items have no automatic fix. fix
-opens no network connection.
+(<home>/.ssh/config) and names only hybrids every found client reading that
+file lists; without a common one it changes nothing, and if it cannot tell
+the user config of some found client it changes no file. Their order: as in
+the built-in default of the first unprotected client (` + "`ssh -F none -G`" + `,
+which reads no config), then pqcheck's table order; ssh -Q kex order is not
+used. --apply refuses a symlinked or junctioned .ssh or config, a file under
+a system ssh directory, on POSIX one you do not own, and on Windows a home in
+a system directory that is not your profile. It keeps a backup with the same
+permission bits in .ssh/pqcheck-backup and checks the file again right
+before it replaces it, which narrows the window for a concurrent edit but
+does not close it. On POSIX it writes through a rename; on Windows it
+rewrites the file in place, which keeps its ACL but is not atomic. It rolls
+back unless every such client then reads the file and reports protected.
+--undo restores the content byte for byte and the permission bits, not ACLs
+or extended attributes, and leaves a file changed since --apply untouched.
+Only SSH is changed; other items have no automatic fix. fix opens no network
+connection.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,
 refused or rolled back, or no backup to undo, 2 usage error or output that
 could not be written, 3 a file operation failed part way (the message names
-the file).
+the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
 
 pqcheck scans your ssh config for "Match exec" before ssh -G runs and
 refuses it (unknown). Windows' own OpenSSH ignores the SHELL guard, so a
