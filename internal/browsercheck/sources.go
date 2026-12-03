@@ -108,7 +108,7 @@ func (s System) linux(ctx context.Context) []install {
 		if o, err := s.run(ctx, "dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}", p.pkg); err == nil {
 			st, v, _ := strings.Cut(strings.TrimSpace(string(o)), " ")
 			if strings.HasPrefix(st, "ii") {
-				out = append(out, install{key: p.key, version: packageVersion(v), from: "dpkg-query package " + p.pkg + " (" + strings.TrimSpace(v) + ")"})
+				out = append(out, install{key: p.key, version: debianUpstream(v), from: "dpkg-query package " + p.pkg + " (" + strings.TrimSpace(v) + ")"})
 			}
 		}
 		if o, err := s.run(ctx, "rpm", "-q", "--qf", "%{VERSION}", p.pkg); err == nil {
@@ -133,7 +133,7 @@ func (s System) linux(ctx context.Context) []install {
 			continue
 		}
 		v, _ := snapVersion(y)
-		out = append(out, install{key: sn.key, version: packageVersion(v), client: s.path("/snap", sn.name), from: "version in " + y + " (" + v + ")"})
+		out = append(out, install{key: sn.key, version: snapUpstream(v), client: s.path("/snap", sn.name), from: "version in " + y + " (" + v + ")"})
 	}
 	return out
 }

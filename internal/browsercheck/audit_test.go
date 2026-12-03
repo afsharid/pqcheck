@@ -153,6 +153,32 @@ func TestLinux(t *testing.T) {
 	}
 }
 
+// The ubuntu-latest runner (CI run 47132938816) has one Firefox that dpkg
+// and application.ini both report; it is one finding.
+func TestLinuxUbuntuFirefoxOneFinding(t *testing.T) {
+	root := t.TempDir()
+	s := System{GOOS: "linux", Root: root, Home: "/home/u", Getenv: env(nil)}
+	write(t, s.path("/usr/lib/firefox/application.ini"), "[App]\nVendor=Mozilla\nName=Firefox\nVersion=161.0\n")
+	q := "dpkg-query -W -f=${db:Status-Abbrev} ${Version} "
+	s.Run = (&recorder{out: map[string]string{
+		q + "firefox":               "ii  161.0+build1-0ubuntu0.26.04.1~mt1",
+		q + "google-chrome-stable":  "ii  158.0.8127.88-1",
+		q + "microsoft-edge-stable": "ii  158.0.4370.45-1",
+	}}).run
+	got := byID(Audit(context.Background(), s))
+	ff := got["browser.firefox"]
+	if len(ff) != 1 || ff[0].Version != "161.0" || ff[0].Status != finding.Unknown ||
+		!strings.Contains(ff[0].Evidence, "161.0+build1-0ubuntu0.26.04.1~mt1") || !strings.Contains(ff[0].Evidence, "application.ini") ||
+		ff[0].Client != s.path("/usr/lib/firefox") {
+		t.Errorf("firefox %+v", ff)
+	}
+	for _, id := range []string{"browser.chrome", "browser.edge"} {
+		if f := got[id]; len(f) != 1 || f[0].Status != finding.Unknown {
+			t.Errorf("%s %+v", id, f)
+		}
+	}
+}
+
 func TestWindows(t *testing.T) {
 	root := t.TempDir()
 	e := map[string]string{
@@ -303,8 +329,24 @@ func TestNeverProtected(t *testing.T) {
 }
 
 func TestHelpers(t *testing.T) {
-	if v := packageVersion("1:131.0.6778.85-1ubuntu1"); v != "131.0.6778.85" {
-		t.Errorf("packageVersion %q", v)
+	for in, want := range map[string]string{
+		"1:131.0.6778.85-1ubuntu1":          "131.0.6778.85",
+		"161.0+build1-0ubuntu0.26.04.1~mt1": "161.0",
+		"153.8.0esr-1~deb13u1":              "153.8.0esr",
+		"156.0.8078.114-1~deb13u1":          "156.0.8078.114",
+		"158.0.8127.88-1":                   "158.0.8127.88",
+		"1:1snap1-0ubuntu5":                 "1snap1",
+		"2.3+really2.2-1":                   "2.3+really2.2",
+		"161.0~b1-1":                        "161.0",
+		"131.0.6778.85":                     "131.0.6778.85",
+		"x:131.0-1":                         "x:131.0-1",
+	} {
+		if got := debianUpstream(in); got != want {
+			t.Errorf("debianUpstream(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if v := snapUpstream("133.0-1"); v != "133.0" {
+		t.Errorf("snapUpstream %q", v)
 	}
 	if v, ok := regValue([]byte("x\r\n    CurrentVersion    REG_SZ    133.0 (x64 en-US)\r\n"), "currentversion"); !ok || v != "133.0 (x64 en-US)" {
 		t.Errorf("regValue %q %v", v, ok)

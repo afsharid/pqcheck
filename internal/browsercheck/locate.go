@@ -102,13 +102,37 @@ func major(v string) int {
 	return n
 }
 
-// packageVersion strips a Debian epoch ("1:") and a package release
-// ("-1", "-0ubuntu1") from a package manager's version.
-func packageVersion(v string) string {
+// debianUpstream reduces a dpkg version to the browser's own version.
+// Debian Policy §5.6.12: the format is [epoch:]upstream_version[-debian_revision],
+// the epoch is an unsigned integer, and the revision starts after the last
+// hyphen. Inside upstream_version, packagers append "+…" or "~…" (for
+// example Ubuntu's "161.0+build1"); pqcheck keeps the part before the first
+// "+" or "~". A "+really" version (Policy §5.6.12.1, "2.3+really2.2" is
+// really 2.2) is returned whole, so it does not parse and stays unknown.
+// See docs/FACTS.md, "Reading browser versions".
+func debianUpstream(v string) string {
 	v = strings.TrimSpace(v)
 	if i := strings.Index(v, ":"); i >= 0 {
+		if strings.Trim(v[:i], "0123456789") != "" || i == 0 {
+			return v
+		}
 		v = v[i+1:]
 	}
+	if i := strings.LastIndex(v, "-"); i >= 0 {
+		v = v[:i]
+	}
+	if strings.Contains(v, "really") {
+		return v
+	}
+	if i := strings.IndexAny(v, "+~"); i >= 0 {
+		v = v[:i]
+	}
+	return v
+}
+
+// snapUpstream drops a "-release" suffix from a snap's version: line.
+func snapUpstream(v string) string {
+	v = strings.TrimSpace(v)
 	if i := strings.Index(v, "-"); i >= 0 {
 		v = v[:i]
 	}
