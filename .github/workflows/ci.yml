@@ -64,10 +64,11 @@ jobs:
           done
           exit 1
       # The wrong-protected report on bd1f658: $HOME elsewhere or unset must
-      # not make audit read the wrong user config. Real OpenSSH, no network.
+      # not make audit read the wrong user config. Real OpenSSH 10.0p2
+      # (golang:1.27) and 9.2p1 (buildpack-deps:bookworm-scm), no network.
       - name: account home repro (Docker)
         if: runner.os == 'Linux'
-        run: scripts/account-home-repro.sh
+        run: scripts/account-home-repro.sh golang:1.27 buildpack-deps:bookworm-scm
       # Information only: the server may change. Exit 0 or 1 passes.
       - name: verify tls github.com (information)
         shell: bash
@@ -103,7 +104,11 @@ jobs:
           foreach ($c in @($builtin, $git)) {
             if (-not (Test-Path $c)) { Write-Output "no $c"; continue }
             Write-Output "== $c -v -G"
-            & $c -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | Select-String '^debug1: (OpenSSH_|Reading configuration data )' | Write-Output
+            # Both release line forms: "debug1: OpenSSH_..." (10.0 and later)
+            # and plain "OpenSSH_..." (before 10.0). Whole lines, as strings.
+            & $c -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | ForEach-Object { "$_" } |
+              Where-Object { $_ -match '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' } |
+              ForEach-Object { Write-Output $_ }
           }
           $nss = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'etc\nsswitch.conf'
           if (Test-Path $nss) { Write-Output "== $nss"; Get-Content $nss | Select-String '^db_home' | Write-Output }
