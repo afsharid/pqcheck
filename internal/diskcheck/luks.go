@@ -70,10 +70,19 @@ func luks(s machine.System) finding.Finding {
 		}
 		covered = covered && c
 	}
+	return luksVerdict(f, where, members, w, covered, err)
+}
+
+// luksVerdict judges the walk. protected needs at least one member device
+// and at least one LUKS layer seen, besides every path being covered: an
+// empty walk is not evidence.
+func luksVerdict(f finding.Finding, where string, members []string, w *walker, covered bool, err error) finding.Finding {
 	chain := strings.Join(w.chain, ", ")
 	switch {
 	case err != nil:
 		f.Detail = fmt.Sprintf("%s; reading its device chain (%s) failed: %v.", where, chain, err)
+	case covered && (len(members) == 0 || len(w.luks) == 0):
+		f.Detail = fmt.Sprintf("%s; chain %s; pqcheck saw %d member device(s) and %d LUKS layer(s), which shows nothing, so it does not judge.", where, chain, len(members), len(w.luks))
 	case covered:
 		f.Status = finding.Protected
 		f.Evidence = fmt.Sprintf("%s; chain %s; %s", where, chain, strings.Join(w.luks, "; "))

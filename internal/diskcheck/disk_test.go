@@ -401,3 +401,25 @@ func TestRunAllowList(t *testing.T) {
 		t.Fatalf("ran %d commands: %+v", len(calls), calls)
 	}
 }
+
+// An empty walk is not evidence: protected needs a member device and a
+// LUKS layer, else unknown.
+func TestLUKSVerdictNeedsLayers(t *testing.T) {
+	base := finding.Finding{ID: IDLUKS, Status: finding.Unknown}
+	for _, c := range []struct {
+		name    string
+		members []string
+		luks    []string
+		want    finding.Status
+	}{
+		{"no member", nil, []string{"dm-0 dm/name c, dm/uuid CRYPT-LUKS2-…"}, finding.Unknown},
+		{"no LUKS layer", []string{"sda2"}, nil, finding.Unknown},
+		{"neither", nil, nil, finding.Unknown},
+		{"both", []string{"sda2"}, []string{"dm-0 dm/name c, dm/uuid CRYPT-LUKS2-…"}, finding.Protected},
+	} {
+		f := luksVerdict(base, "/ is btrfs on /dev/x (0:1)", c.members, &walker{luks: c.luks}, true, nil)
+		if f.Status != c.want || (c.want == finding.Unknown && (f.Evidence != "" || !strings.Contains(f.Detail, "does not judge"))) {
+			t.Errorf("%s: %+v", c.name, f)
+		}
+	}
+}

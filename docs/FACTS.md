@@ -1352,8 +1352,9 @@ mountinfo line mounted on `/`, finds its block device in
 by resolving a `/dev/…` source, then every btrfs member: "btrfs members"
 below), and walks `slaves` up to 8 levels. Every
 leaf of the chain must pass through a `CRYPT-LUKS1-` or `CRYPT-LUKS2-`
-mapping for `protected`; Evidence carries that prefix and the dm name, not
-the UUID. A chain read with no dm-crypt layer is `unprotected`; plain
+mapping for `protected`, which also needs at least one member device and
+at least one LUKS layer seen (an empty walk is `unknown`); Evidence carries
+that prefix and the dm name, not the UUID. A chain read with no dm-crypt layer is `unprotected`; plain
 dm-crypt, a partial chain, an unreadable attribute and a root with no
 block device (overlay, tmpfs, ZFS) are `unknown`. It does not read the
 cipher, the key slots, the TPM binding or any other volume.

@@ -19,7 +19,8 @@ recovery key escrow or any other volume. It changes nothing.
 - Linux, `disk.luks`: no program runs. pqcheck reads which block device is
   mounted on `/` from `/proc/self/mountinfo` and follows it through
   `/sys/class/block`. A LUKS1 or LUKS2 dm-crypt layer under every part of
-  it gives `protected`; none gives `unprotected`. Plain dm-crypt, a root on
+  it gives `protected` (at least one device and one LUKS layer must be
+  seen); none gives `unprotected`. Plain dm-crypt, a root on
   overlay, tmpfs or ZFS, and anything pqcheck cannot read give `unknown`.
 
 Sources: [FACTS](../FACTS.md), "Disk encryption".
