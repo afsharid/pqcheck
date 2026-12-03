@@ -100,7 +100,8 @@ Limits:
   form it does not read) plays no part in the check. A file with no line it
   can parse is unreadable, the identity is not checked and a hybrid result is
   `unknown`.
-- OpenSSH 9.0 to 9.9 put `sntrup761x25519-sha512` first by default. pqcheck
+- OpenSSH 9.0 to 9.9 put sntrup761 first by default
+  (`sntrup761x25519-sha512@openssh.com`, from 9.9 also `sntrup761x25519-sha512`). pqcheck
   cannot run it, so `verify ssh` gives `unknown` with those clients. Check
   with `ssh -v <host> 2>&1 | grep 'kex: algorithm'`.
 

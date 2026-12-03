@@ -127,6 +127,17 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   "pqcheck.example.com."` (a DNS lookup). With `-o CanonicalizeHostname=no`
   it logs no `resolve_canonicalize` line and prints
   `canonicalizehostname false`.
+- Spellings, re-checked 2026-12-03 with `ssh -F cfg -o
+  CanonicalizeHostname=no -G pqcheck.invalid` and the command `touch M`: each
+  of `Match exec="…"`, `Match 'exec' '…'`, `"Match" exec "…"`,
+  `Match=exec "…"`, `Match !exec "…"`, and an `Include '<path>'` or
+  `Include "<path>"` of a file holding `Match exec`, exits 0 and creates `M`.
+  With `SHELL=/nonexistent/x` each exits 255 with `Shell "/nonexistent/x" is
+  not executable` and creates nothing.
+- `ssh -o 'KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512' -o
+  CanonicalizeHostname=no -G pqcheck.invalid` exits 0 and prints
+  `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`:
+  `^` moves listed names to the front.
 - The same guard held under `OpenSSH_10.0p2 Debian-7+deb13u4` in the
   `golang:1.27` image (pqcheck's `TestRealSSHMatchExecNeverRuns`).
 - Windows' own OpenSSH runs `Match exec` with `system(cmd)` and ignores
