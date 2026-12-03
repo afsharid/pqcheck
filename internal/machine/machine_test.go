@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -93,18 +94,39 @@ func TestPlistString(t *testing.T) {
 	os.WriteFile(xmlFile, []byte(`<plist><dict><key>K</key><string>1.2</string></dict></plist>`), 0o600)
 	os.WriteFile(binFile, []byte("bplist00\x00"), 0o600)
 	var calls [][]string
+	errDenied := errors.New("not allowed")
 	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, append([]string{name}, args...))
 		if !PlutilExtract(name, args) {
-			t.Fatalf("PlistString ran %q", calls[len(calls)-1])
+			return nil, errDenied
 		}
 		return []byte("3.4\n"), nil
 	}
 	if v, err := PlistString(context.Background(), run, xmlFile, "K"); err != nil || v != "1.2" || len(calls) != 0 {
 		t.Fatalf("xml: %q %v %q", v, err, calls)
 	}
-	if v, err := PlistString(context.Background(), run, binFile, "K"); err != nil || v != "3.4" || len(calls) != 1 {
-		t.Fatalf("binary: %q %v %q", v, err, calls)
+	v, err := PlistString(context.Background(), run, binFile, "K")
+	if len(calls) != 1 || calls[0][len(calls[0])-1] != binFile {
+		t.Fatalf("binary: %q", calls)
+	}
+	// plutil exists only on macOS and takes only a file starting with "/"
+	// (PlutilExtract). On a Windows host the temporary directory is a drive
+	// path, so the allow list refuses the call there.
+	if runtime.GOOS == "windows" {
+		if !errors.Is(err, errDenied) || v != "" {
+			t.Fatalf("binary on a Windows host: %q %v", v, err)
+		}
+	} else if err != nil || v != "3.4" {
+		t.Fatalf("binary: %q %v", v, err)
+	}
+}
+
+// A drive path, a UNC path or a relative file is never handed to plutil.
+func TestPlutilExtractRefusesWindowsPaths(t *testing.T) {
+	for _, f := range []string{`C:\a\Info.plist`, `c:/a/Info.plist`, `\\server\share\Info.plist`, `\\?\C:\a`, `\a\Info.plist`, "Info.plist"} {
+		if PlutilExtract(Plutil, []string{"-extract", "K", "raw", "-o", "-", f}) {
+			t.Errorf("%s allowed", f)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -109,6 +110,14 @@ func TestIMessage(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			binary := strings.HasPrefix(c.sysPlist, "bplist") && c.app
+			// A binary plist goes to plutil, which takes only a file
+			// starting with "/" (machine.PlutilExtract). On a Windows host
+			// the temporary root is a drive path, so plutil is refused
+			// before it runs and the version is not read.
+			if binary && runtime.GOOS == "windows" {
+				c.want, c.evidence = finding.Unknown, ""
+			}
 			var calls []string
 			s := newSys(t, "darwin", nil, c.r, &calls)
 			if c.app {
@@ -130,8 +139,11 @@ func TestIMessage(t *testing.T) {
 				t.Fatalf("detail %q", im[0].Detail)
 			}
 			want := 0
-			if strings.HasPrefix(c.sysPlist, "bplist") && c.app {
+			if binary && runtime.GOOS != "windows" {
 				want = 1
+			}
+			if binary && runtime.GOOS == "windows" && !strings.Contains(im[0].Detail, "not on the read-only list") {
+				t.Fatalf("detail %q", im[0].Detail)
 			}
 			if len(calls) != want || want == 1 && calls[0] != machine.Plutil+" -extract ProductVersion raw -o - "+s.Path(systemVersion) {
 				t.Fatalf("ran %q", calls)
@@ -173,6 +185,13 @@ func TestSignalDarwin(t *testing.T) {
 		t.Fatalf("%+v", fs[0])
 	}
 	bin := s.Path("/home/u/Applications/Signal.app/Contents/Info.plist")
+	// plutil is refused on a Windows host (see TestIMessage).
+	if runtime.GOOS == "windows" {
+		if fs[1].Status != finding.Unknown || fs[1].Version != "" || !strings.Contains(fs[1].Evidence, "version not read") || len(calls) != 0 {
+			t.Fatalf("%+v, ran %q", fs[1], calls)
+		}
+		return
+	}
 	if fs[1].Status != finding.Unknown || fs[1].Version != "7.41.0" || !strings.Contains(fs[1].Evidence, "CFBundleShortVersionString in "+bin) {
 		t.Fatalf("%+v", fs[1])
 	}

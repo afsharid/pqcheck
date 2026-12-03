@@ -97,6 +97,17 @@ func TestDarwin(t *testing.T) {
 		"browser.edge":    {finding.Unknown, "131.0.2903.48", ObserveURL},
 		"browser.safari":  {finding.Unprotected, "18.6", "macOS 26"},
 	}
+	// Edge's binary Info.plist goes to plutil, which takes only a file
+	// starting with "/" (machine.PlutilExtract). On a Windows host the
+	// temporary root is a drive path, so plutil is refused and no version
+	// is read.
+	if runtime.GOOS == "windows" {
+		want["browser.edge"] = struct {
+			st      finding.Status
+			version string
+			detail  string
+		}{finding.Unknown, "", "could not parse"}
+	}
 	for id, w := range want {
 		fs := got[id]
 		if len(fs) != 1 || fs[0].Status != w.st || fs[0].Version != w.version || !strings.Contains(fs[0].Detail, w.detail) {
@@ -292,7 +303,15 @@ func TestOnlyReadOnlyCommands(t *testing.T) {
 		}
 		seen[filepath.Base(strings.ReplaceAll(c[0], `\`, "/"))] = true
 	}
-	for _, n := range []string{"plutil", "dpkg-query", "rpm"} {
+	// plutil is refused on a Windows host (see TestDarwin), so it runs
+	// only elsewhere.
+	want := []string{"dpkg-query", "rpm"}
+	if runtime.GOOS != "windows" {
+		want = append(want, "plutil")
+	} else if seen["plutil"] {
+		t.Error("plutil ran on a Windows host")
+	}
+	for _, n := range want {
 		if !seen[n] {
 			t.Errorf("%s never ran; seen %v", n, seen)
 		}
