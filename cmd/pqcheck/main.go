@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afsharid/pqcheck/internal/browsercheck"
 	"github.com/afsharid/pqcheck/internal/finding"
 	"github.com/afsharid/pqcheck/internal/report"
 	"github.com/afsharid/pqcheck/internal/sshcheck"
@@ -67,7 +68,8 @@ Exit codes: 0 every item protected, 1 some item unprotected or unknown,
 // Checks the commands run. Tests replace them.
 var (
 	auditChecks = func(ctx context.Context) []finding.Finding {
-		return sshcheck.Audit(ctx, sshcheck.Options{})
+		fs := sshcheck.Audit(ctx, sshcheck.Options{})
+		return append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
 	}
 	verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
 		return sshcheck.Verifier{Log: log, SSH: sshPath}.Verify(ctx, host)

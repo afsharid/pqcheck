@@ -1,0 +1,248 @@
+package browsercheck
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+)
+
+// System is the machine the audit reads. Tests replace every field.
+type System struct {
+	GOOS string
+	// Root is joined before every absolute path. It is empty on a real
+	// system and a temporary directory in tests.
+	Root   string
+	Home   string
+	Getenv func(string) string
+	// Run executes one read-only command and returns its standard output.
+	Run func(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// Real returns the running system.
+func Real() System {
+	home, _ := os.UserHomeDir()
+	return System{
+		GOOS:   runtime.GOOS,
+		Home:   home,
+		Getenv: os.Getenv,
+		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).Output()
+		},
+	}
+}
+
+const plutil = "/usr/bin/plutil"
+
+// readOnlyCommand reports whether name and args form one of the read-only
+// queries this package may run. The audit refuses everything else.
+func readOnlyCommand(name string, args []string) bool {
+	switch {
+	case name == plutil:
+		return len(args) == 6 && args[0] == "-extract" && args[2] == "raw" && args[3] == "-o" && args[4] == "-"
+	case name == "dpkg-query":
+		return len(args) == 3 && args[0] == "-W" && strings.HasPrefix(args[1], "-f=")
+	case name == "rpm":
+		return len(args) == 4 && args[0] == "-q" && args[1] == "--qf"
+	case strings.HasSuffix(strings.ToLower(name), `\system32\reg.exe`):
+		return len(args) == 4 && args[0] == "query" && args[2] == "/v"
+	}
+	return false
+}
+
+var errRefused = errors.New("browsercheck: command not on the read-only list")
+
+func (s System) run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if !readOnlyCommand(name, args) {
+		return nil, errRefused
+	}
+	return s.Run(ctx, name, args...)
+}
+
+func (s System) path(p ...string) string {
+	return filepath.Join(append([]string{s.Root}, p...)...)
+}
+
+func (s System) exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// install is one place a browser version was read from.
+type install struct {
+	key     string
+	version string // as read, trimmed
+	client  string // absolute path of the app, executable or file read; may be empty
+	from    string // how the version was read
+}
+
+// versionRe matches a dotted version with an optional letter suffix
+// ("131.0.6778.86", "128.5.0esr", "26.1"). It needs at least one dot, so
+// Ubuntu's transitional "1snap1" does not parse.
+var versionRe = regexp.MustCompile(`^(\d{1,4})(\.\d+)+([a-z]+\d*)?$`)
+
+// major returns the major version, or -1 when v does not parse.
+func major(v string) int {
+	m := versionRe.FindStringSubmatch(v)
+	if m == nil {
+		return -1
+	}
+	n := 0
+	for _, c := range m[1] {
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+// packageVersion strips a Debian epoch ("1:") and a package release
+// ("-1", "-0ubuntu1") from a package manager's version.
+func packageVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if i := strings.Index(v, ":"); i >= 0 {
+		v = v[i+1:]
+	}
+	if i := strings.Index(v, "-"); i >= 0 {
+		v = v[:i]
+	}
+	return v
+}
+
+// plistString reads one top-level string key from an Info.plist. XML
+// plists are parsed here; binary ones go through plutil, which only prints.
+func (s System) plistString(ctx context.Context, file, key string) (string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	if bytes.HasPrefix(data, []byte("bplist")) {
+		out, err := s.run(ctx, plutil, "-extract", key, "raw", "-o", "-", file)
+		return strings.TrimSpace(string(out)), err
+	}
+	return xmlPlistString(data, key)
+}
+
+func xmlPlistString(data []byte, key string) (string, error) {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	d.Strict = false
+	depth, lastKey := 0, ""
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return "", errors.New("key " + key + " not found")
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth != 3 {
+				continue
+			}
+			var text string
+			if err := d.DecodeElement(&text, &t); err != nil {
+				return "", err
+			}
+			depth--
+			if t.Name.Local == "key" {
+				lastKey = text
+				continue
+			}
+			if lastKey == key && t.Name.Local == "string" {
+				return strings.TrimSpace(text), nil
+			}
+			lastKey = ""
+		case xml.EndElement:
+			depth--
+		}
+	}
+}
+
+// iniValue reads key from [section] of an INI file such as Firefox's
+// application.ini.
+func iniValue(file, section, key string) (string, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	in := false
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			in = strings.EqualFold(line[1:len(line)-1], section)
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); in && ok && strings.EqualFold(strings.TrimSpace(k), key) {
+			return strings.TrimSpace(v), nil
+		}
+	}
+	return "", errors.New(key + " not found in " + file)
+}
+
+// snapVersion reads the version: line of a snap's meta/snap.yaml.
+func snapVersion(file string) (string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, "version:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `'"`), nil
+		}
+	}
+	return "", errors.New("no version in " + file)
+}
+
+// regValue parses `reg query <key> /v <name>` output: the line that names
+// the value, then its REG_ type, then the data.
+func regValue(out []byte, name string) (string, bool) {
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || !strings.EqualFold(f[0], name) || !strings.HasPrefix(f[1], "REG_") {
+			continue
+		}
+		i := strings.Index(line, f[1])
+		return strings.TrimSpace(line[i+len(f[1]):]), true
+	}
+	return "", false
+}
+
+// versionDir returns the highest version-named subdirectory of dir, as
+// Chromium-based installers leave in their Application directory.
+func versionDir(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var vs []string
+	for _, e := range entries {
+		if e.IsDir() && major(e.Name()) >= 0 && strings.Count(e.Name(), ".") == 3 {
+			vs = append(vs, e.Name())
+		}
+	}
+	sort.Slice(vs, func(i, j int) bool { return lessVersion(vs[i], vs[j]) })
+	if len(vs) == 0 {
+		return ""
+	}
+	return vs[len(vs)-1]
+}
+
+func lessVersion(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		if len(pa[i]) != len(pb[i]) {
+			return len(pa[i]) < len(pb[i])
+		}
+		if pa[i] != pb[i] {
+			return pa[i] < pb[i]
+		}
+	}
+	return len(pa) < len(pb)
+}
