@@ -1678,7 +1678,17 @@ Sources, wireguard-tools master ba8556ce45c230906041a1a04450b7b638057917:
   `  persistent keepalive:`. `show_main` with no argument lists every
   interface; an interface it cannot read goes to standard error ("Unable
   to access interface …") and the exit status is 0 if any other
-  interface was read.
+  interface was read. `wg show interfaces` (exactly two arguments, else
+  usage and exit 1) prints every name from `ipc_list_devices`,
+  space-separated with one final newline, and nothing when there is none;
+  it reads no interface.
+- `src/ipc.c`: on Linux `ipc_list_devices` lists kernel interfaces
+  (netlink) and userspace ones (sockets). `src/ipc-uapi-unix.h`: userspace
+  sockets are `RUNSTATEDIR "/wireguard/" NAME ".sock"`; both
+  `userspace_interface_file` and `userspace_has_wireguard_interface` call
+  `unlink()` on a socket whose `connect` fails with `ECONNREFUSED` ("If the
+  process is gone, we try to clean up the socket."), so listing or
+  showing interfaces may delete a file.
 - `src/ipc-linux.h`, `ipc-uapi.h`, `ipc-windows.h`, `ipc-freebsd.h` and
   `ipc-openbsd.h` set `WGPEER_HAS_PRESHARED_KEY` only when the key is not
   all zero (`key_is_zero`).
@@ -1705,9 +1715,36 @@ keys made in the container and never printed:
 | an all-zero PSK set on wg1's peer | no `preshared key` line for it |
 | as uid 65534 with no capability | exit 1, no output; "Operation not permitted" per interface on standard error |
 
+Observed 2026-12-04 in the same image plus `python3-minimal`, with a
+before/after listing of every file on the container's file system
+(`find / -xdev`, without /proc, /sys, /dev) and of every process's command
+line around each run. A stand-in userspace interface `wgu` was a Python
+script answering the UAPI `get=1` request with random keys and one peer
+with a PSK, on `/var/run/wireguard/wgu.sock` (mode 0666); `wg` itself
+named `/var/run/wireguard/` as its socket directory. Every run below
+changed no file and left no process, except where noted.
+
+| Case | `wg show` | `wg show interfaces` |
+| --- | --- | --- |
+| no interface, root | exit 0, no output | exit 0, no output |
+| kernel wg0, wg1, root | exit 0, both | exit 0, `wg0 wg1` |
+| kernel wg0, wg1, uid 65534 | exit 1, no output | exit 0, `wg0 wg1` |
+| `wg show interfaces x` | | exit 1, usage on standard error |
+| wg0, wg1 and wgu, root | exit 0, all three | exit 0, `wg0 wg1 wgu` |
+| wg0, wg1 and wgu, uid 65534 | exit 0, wgu only; "Operation not permitted" for wg0 and wg1 on standard error | exit 0, `wg0 wg1 wgu` |
+| a stale socket `wgs.sock` (bound, process gone), uid 65534, directory 0755 root | | exit 0; the socket stays |
+| the same, root | exit 0; the socket is deleted | exit 0; the socket is deleted |
+
 `vpn.wireguard` (`internal/wgcheck`) runs only the first `wg` on PATH,
-only as `wg show`, with `WG_HIDE_KEYS=always` in the runner's fixed
-environment. It keeps interface names (`[A-Za-z0-9_.=+-]{1,15}`, else
+only as `wg show` and then `wg show interfaces`, with
+`WG_HIDE_KEYS=always` in the runner's fixed environment. On every system
+but Windows it runs neither when this account can write to
+`/var/run/wireguard` or `/run/wireguard` (`access(W_OK)`): `wg` could
+delete a stale socket there, and `audit` writes no file; the finding is
+`unknown`. When `wg show interfaces` fails, lists a name outside the
+pattern below, or lists another set of names than the `interface:` lines
+of `wg show`, the finding is `unknown` ("wg did not show every
+interface"). It keeps interface names (`[A-Za-z0-9_.=+-]{1,15}`, else
 `?`) and per-interface counts of `peer:` lines and of `preshared key:`
 lines; any escape byte, a key line other than `(hidden)`, or a line
 outside the layout above is `unknown`. Any peer without a PSK is
@@ -1717,7 +1754,14 @@ one. The linux/arm64 build in the container above, as `pqcheck audit
 preshared key; …`), wg1 alone `protected`, no interface `unknown`, as
 uid 65534 `unknown`. None of the public keys, private keys or the PSK
 was in `audit.json` (`grep -F`; the same check found 6 lines in the
-`wg show` output).
+`wg show` output). With the 2026-12-04 build in the second container:
+wg0, wg1 and wgu with a stale socket, as root `unknown` (the account can
+write to `/var/run/wireguard`; wg not run, both sockets still there), as
+uid 65534 `unknown` ("wg did not show every interface", where the
+previous rule would have judged wgu alone `protected`); kernel only as
+uid 65534 `unknown`; kernel only as root with no socket directory
+`protected` (`wg0: 1 of 1 peers with a preshared key; wg1: 0 of 0 …`).
+No key text in either `audit.json`.
 
 ### `audit` in Docker (observed 2026-12-03, linux/arm64, `--network none`)
 
@@ -1938,9 +1982,13 @@ Check each before relying on it.
   the same holds when the home directory itself is on the network.
   pqcheck does not read the mount table or the drive type to tell.
 - WireGuard: `vpn.wireguard` was observed only with Linux kernel
-  interfaces and wireguard-tools v1.0.20210914. `wg show` with
-  wireguard-go (macOS, BSD), WireGuard for Windows' `wg.exe`, and a run
-  where some interfaces can be read and others cannot were not observed.
+  interfaces, a Python stand-in for a userspace interface, and
+  wireguard-tools v1.0.20210914. `wg show` and `wg show interfaces` with
+  real wireguard-go (macOS, BSD), the socket directory's owner and mode
+  there, and WireGuard for Windows' `wg.exe` (named pipes; the socket
+  directory rule is skipped on Windows) were not observed. A partly
+  readable set on Windows is covered only by the name cross-check, tested
+  with made-up output.
   Whether a PSK was made and shared securely, Rosenpass, and vendor apps
   (such as the WireGuard apps for macOS and Windows without `wg` on PATH,
   or commercial VPN clients) are not judged.

@@ -1,7 +1,7 @@
 // Package wgcheck reports whether every WireGuard peer on this computer
 // mixes a preshared key into its handshake. It runs only `wg show`, whose
-// keys the runner hides (WG_HIDE_KEYS=always), and keeps no key, address
-// or endpoint from its output.
+// keys the runner hides (WG_HIDE_KEYS=always), and `wg show interfaces`,
+// and keeps no key, address or endpoint from their output.
 package wgcheck
 
 import (
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -40,20 +41,35 @@ const (
 
 var errRefused = errors.New("wgcheck: command not on the read-only list")
 
-// run allows exactly `<wg> show`. preshared-keys, dump, showconf and every
-// other form are refused.
+// allowed are the only argument lists pqcheck passes to wg.
+var allowed = [][]string{{"show"}, {"show", "interfaces"}}
+
+// run allows exactly `<wg> show` and `<wg> show interfaces`.
+// preshared-keys, dump, showconf and every other form are refused.
 func run(ctx context.Context, s machine.System, bin string, args ...string) ([]byte, error) {
 	base := strings.ToLower(bin[strings.LastIndexAny(bin, `/\`)+1:])
 	if base != "wg" && base != "wg.exe" {
 		return nil, errRefused
 	}
-	if len(args) != 1 || args[0] != "show" {
-		return nil, errRefused
+	for _, a := range allowed {
+		if strings.Join(a, "\x00") == strings.Join(args, "\x00") {
+			return s.Run(ctx, bin, args...)
+		}
 	}
-	return s.Run(ctx, bin, args...)
+	return nil, errRefused
 }
 
-const limits = "pqcheck runs `wg show` and reads only interface names and whether each peer has a preshared key; " +
+// sockDirs are where wireguard-tools looks for userspace interfaces'
+// sockets (RUNSTATEDIR "/wireguard/", ipc-uapi-unix.h; docs/FACTS.md,
+// "WireGuard"). wg deletes a socket there whose process is gone, so pqcheck
+// does not run wg when it may write to one of them.
+var sockDirs = []string{"/var/run/wireguard", "/run/wireguard"}
+
+// writable reports whether this process may write to the directory dir;
+// set per platform (wg_unix.go, wg_windows.go).
+var writable func(dir string) bool
+
+const limits = "pqcheck runs `wg show` and `wg show interfaces` and reads only interface names and whether each peer has a preshared key; " +
 	"a preshared key protects a tunnel only if it was shared out of band and is kept secret, " +
 	"interfaces wg cannot read and tunnels managed by apps that do not use wg are not seen."
 
@@ -113,6 +129,27 @@ func parse(out []byte) ([]iface, error) {
 	return ifs, nil
 }
 
+// sameNames reports whether list, the output of `wg show interfaces`, has
+// exactly the interface names of ifs, each a valid name (nameRe).
+func sameNames(ifs []iface, list string) bool {
+	listed := strings.Fields(list)
+	if len(listed) != len(ifs) {
+		return false
+	}
+	shown := make([]string, len(ifs))
+	for i, x := range ifs {
+		shown[i] = x.name
+	}
+	sort.Strings(listed)
+	sort.Strings(shown)
+	for i := range listed {
+		if !nameRe.MatchString(listed[i]) || listed[i] != shown[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // Audit returns one finding.
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	f := finding.Finding{ID: ID, Title: Title, Status: finding.Unknown}
@@ -126,15 +163,29 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 		return unknown("no wg executable on PATH")
 	}
 	f.Client = bins[0]
+	if s.GOOS != "windows" {
+		for _, d := range sockDirs {
+			if writable(s.Path(d)) {
+				return unknown("this account can write to " + d + ", where wg deletes the socket of a stopped userspace interface, " +
+					"and audit writes no file, so wg was not run; run audit as a user who cannot write there")
+			}
+		}
+	}
 	out, err := run(ctx, s, bins[0], "show")
 	if err != nil {
 		return unknown("`wg show` exited with an error; reading an interface needs administrator rights")
 	}
 	ifs, err := parse(out)
-	switch {
-	case err != nil:
+	if err != nil {
 		return unknown("the output of `wg show` was not understood: " + err.Error())
-	case len(ifs) == 0:
+	}
+	// `wg show` skips, with exit 0, an interface it cannot read when it
+	// read another one; `wg show interfaces` lists every name.
+	names, err := run(ctx, s, bins[0], "show", "interfaces")
+	if err != nil || !sameNames(ifs, string(names)) {
+		return unknown("wg did not show every interface (`wg show` and `wg show interfaces` differ, or one failed); reading an interface needs administrator rights")
+	}
+	if len(ifs) == 0 {
 		return unknown("no WireGuard interface is up")
 	}
 	var parts []string

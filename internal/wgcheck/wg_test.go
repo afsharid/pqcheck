@@ -48,16 +48,38 @@ const wg2 = "interface: wg2\n" +
 	"  public key: " + pubB + "\n" +
 	"  private key: (hidden)\n"
 
+// fake answers `show` with out and err, and `show interfaces` with names
+// and namesErr; names defaults to the interface names in out, as wg prints
+// them (space-separated, one newline; nothing when there are none).
 type fake struct {
-	out   string
-	err   error
-	calls []string
+	out      string
+	err      error
+	names    *string
+	namesErr error
+	calls    []string
 }
 
 func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, filepath.ToSlash(name)+" "+strings.Join(args, " "))
-	return []byte(f.out), f.err
+	if strings.Join(args, " ") != "show interfaces" {
+		return []byte(f.out), f.err
+	}
+	if f.names != nil {
+		return []byte(*f.names), f.namesErr
+	}
+	var ns []string
+	for _, line := range strings.Split(f.out, "\n") {
+		if n, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "interface: "); ok {
+			ns = append(ns, n)
+		}
+	}
+	if len(ns) == 0 {
+		return nil, f.namesErr
+	}
+	return []byte(strings.Join(ns, " ") + "\n"), f.namesErr
 }
+
+func ptr(s string) *string { return &s }
 
 // sys makes a system with wg in /usr/bin, unless noWG.
 func sys(t *testing.T, goos string, f *fake, noWG bool) machine.System {
@@ -99,7 +121,7 @@ func TestAudit(t *testing.T) {
 		{"CRLF", strings.ReplaceAll(wg1, "\n", "\r\n"), "wg1: 1 of 1 peers with a preshared key", "", finding.Protected},
 		{"no peer", wg2, "", "wg2: 0 of 0 peers", finding.Unknown},
 		{"no interface", "", "", "no WireGuard interface is up", finding.Unknown},
-		{"odd interface name", strings.Replace(wg1, "wg1", "wg1;rm -rf", 1), "?: 1 of 1 peers with a preshared key", "", finding.Protected},
+		{"odd interface name", strings.Replace(wg1, "wg1", "wg1;rm", 1), "", "did not show every interface", finding.Unknown},
 		{"preshared key shown", strings.Replace(wg1, "(hidden)\n  allowed", pubB+"\n  allowed", 1), "", "not understood", finding.Unknown},
 		{"private key shown", strings.Replace(wg1, "private key: (hidden)", "private key: "+pubB, 1), "", "not understood", finding.Unknown},
 		{"two preshared key lines", strings.Replace(wg1, "  preshared key: (hidden)\n", "  preshared key: (hidden)\n  preshared key: (hidden)\n", 1), "", "not understood", finding.Unknown},
@@ -123,8 +145,12 @@ func TestAudit(t *testing.T) {
 			if filepath.ToSlash(g.Client) != "/usr/bin/wg" {
 				t.Fatalf("client %q", g.Client)
 			}
-			if strings.Join(f.calls, "|") != "/usr/bin/wg show" {
-				t.Fatalf("calls %q", f.calls)
+			want := "/usr/bin/wg show|/usr/bin/wg show interfaces"
+			if strings.Contains(c.detail, "not understood") || c.detail == "escape" {
+				want = "/usr/bin/wg show"
+			}
+			if strings.Join(f.calls, "|") != want {
+				t.Fatalf("calls %q, want %q", f.calls, want)
 			}
 			all := g.Evidence + g.Detail + g.Fix
 			for _, k := range []string{pubA, pubB, pubC, "192.0.2.1", "10.0.0.2", "10.1.0.2"} {
@@ -156,10 +182,78 @@ func TestNotPermitted(t *testing.T) {
 	}
 }
 
+// Observed in Docker as uid 65534 (docs/FACTS.md, "WireGuard"): with
+// kernel interfaces wg0 and wg1 unreadable and a userspace interface wgu
+// readable, `wg show` printed wgu only and exited 0, while
+// `wg show interfaces` printed "wg0 wg1 wgu".
+func TestInterfacesCrossCheck(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		out      string
+		names    *string
+		namesErr error
+		want     finding.Status
+	}{
+		{"partly readable", wg1, ptr("wg0 wg1 wgu\n"), nil, finding.Unknown},
+		{"extra shown", wg0 + "\n" + wg1, ptr("wg0\n"), nil, finding.Unknown},
+		{"same names", wg0 + "\n" + wg1, ptr("wg1 wg0\n"), nil, finding.Unprotected},
+		{"same names, CRLF", strings.ReplaceAll(wg1, "\n", "\r\n"), ptr("wg1\r\n"), nil, finding.Protected},
+		{"listing failed", wg1, ptr(""), errors.New("exit status 1"), finding.Unknown},
+		{"listing failed with names", wg1, ptr("wg1\n"), errors.New("exit status 1"), finding.Unknown},
+		{"bad listed name", wg1, ptr("wg1 wg/0\n"), nil, finding.Unknown},
+		{"duplicate listed name", wg1, ptr("wg1 wg1\n"), nil, finding.Unknown},
+		{"listed but none shown", "", ptr("wg0\n"), nil, finding.Unknown},
+		{"none either way", "", ptr(""), nil, finding.Unknown},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fake{out: c.out, names: c.names, namesErr: c.namesErr}
+			g := Audit(context.Background(), sys(t, "linux", f, false))[0]
+			if g.Status != c.want {
+				t.Fatalf("got %+v", g)
+			}
+			if c.want == finding.Unknown && c.out != "" && !strings.Contains(g.Detail, "wg did not show every interface") {
+				t.Fatalf("detail %q", g.Detail)
+			}
+			if c.want == finding.Unknown && g.Evidence != "" {
+				t.Fatalf("evidence %q", g.Evidence)
+			}
+		})
+	}
+}
+
+// When this account can write to wg's socket directory, wg is not run:
+// it would delete a stale socket there.
+func TestSocketDirWritable(t *testing.T) {
+	for _, d := range sockDirs {
+		f := &fake{out: wg1}
+		s := sys(t, "linux", f, false)
+		if err := os.MkdirAll(s.Path(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		g := Audit(context.Background(), s)[0]
+		if g.Status != finding.Unknown || len(f.calls) != 0 || !strings.Contains(g.Detail, "can write to "+d) {
+			t.Fatalf("%s: got %+v, calls %q", d, g, f.calls)
+		}
+		if err := os.Chmod(s.Path(d), 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(s.Path(d), 0o700) })
+		if os.Geteuid() == 0 {
+			continue // root may write to any directory
+		}
+		g = Audit(context.Background(), s)[0]
+		if g.Status != finding.Protected || len(f.calls) != 2 {
+			t.Fatalf("%s read-only: got %+v, calls %q", d, g, f.calls)
+		}
+	}
+}
+
 func TestWindows(t *testing.T) {
 	f := &fake{out: strings.ReplaceAll(wg1, "\n", "\r\n")}
-	g := Audit(context.Background(), sys(t, "windows", f, false))[0]
-	if g.Status != finding.Protected || len(f.calls) != 1 || !strings.HasSuffix(f.calls[0], "/usr/bin/wg.exe show") {
+	s := sys(t, "windows", f, false)
+	os.MkdirAll(s.Path("/var/run/wireguard"), 0o700) // not looked at on Windows
+	g := Audit(context.Background(), s)[0]
+	if g.Status != finding.Protected || len(f.calls) != 2 || !strings.HasSuffix(f.calls[0], "/usr/bin/wg.exe show") || !strings.HasSuffix(f.calls[1], "/usr/bin/wg.exe show interfaces") {
 		t.Fatalf("got %+v, calls %q", g, f.calls)
 	}
 }
@@ -169,7 +263,9 @@ func TestRunAllowList(t *testing.T) {
 	s := sys(t, "linux", f, false)
 	for _, c := range [][]string{
 		{"/usr/bin/wg", "show"},
+		{"/usr/bin/wg", "show", "interfaces"},
 		{`C:\Program Files\WireGuard\wg.exe`, "show"},
+		{`C:\Program Files\WireGuard\wg.exe`, "show", "interfaces"},
 	} {
 		if _, err := run(context.Background(), s, c[0], c[1:]...); err != nil {
 			t.Errorf("%q refused: %v", c, err)
@@ -179,12 +275,17 @@ func TestRunAllowList(t *testing.T) {
 	for _, c := range [][]string{
 		{"/usr/bin/wg"},
 		{"/usr/bin/wg", "show", "all"},
+		{"/usr/bin/wg", "show", "interfaces", "x"},
+		{"/usr/bin/wg", "show", "Interfaces"},
+		{"/usr/bin/wg", "interfaces"},
 		{"/usr/bin/wg", "show", "all", "preshared-keys"},
 		{"/usr/bin/wg", "show", "all", "private-key"},
 		{"/usr/bin/wg", "show", "all", "dump"},
 		{"/usr/bin/wg", "show", "wg0", "preshared-keys"},
 		{"/usr/bin/wg", "show", "wg0"},
 		{"/usr/bin/wg", "showconf", "wg0"},
+		{"/usr/bin/wg", "showconf"},
+		{"/usr/bin/wg", "dump"},
 		{"/usr/bin/wg", "set", "wg0"},
 		{"/usr/bin/wg", "--version"},
 		{"/usr/bin/wg-quick", "show"},

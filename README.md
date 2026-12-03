@@ -125,12 +125,16 @@ Each finding below without an automatic fix links its guide in
   needs every one to be an ML-KEM hybrid (GnuPG 2.5 Kyber). Keys kept by
   keyboxd are `unknown`. [Guide](docs/guides/gnupg.md).
 - `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
-  `WG_HIDE_KEYS=always`, so keys print as `(hidden)`. Only interface names
+  `WG_HIDE_KEYS=always`, so keys print as `(hidden)`, and as
+  `wg show interfaces`. Only interface names
   and, per interface, how many peers have a preshared key are kept; no key,
   address or endpoint. Any peer without a preshared key is `unprotected`;
   `protected` needs at least one peer and a preshared key on every peer.
-  No `wg`, no interface or no right to read it (`wg show` needs root) is
-  `unknown`. [Guide](docs/guides/wireguard.md).
+  No `wg`, no interface, no right to read it (`wg show` needs root), or an
+  interface `wg show interfaces` lists but `wg show` left out is
+  `unknown`. `wg` is not run when the account can write to
+  `/var/run/wireguard` or `/run/wireguard`, where it deletes stale sockets.
+  [Guide](docs/guides/wireguard.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an

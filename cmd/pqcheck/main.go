@@ -78,10 +78,13 @@ is read. Any own usable RSA, ElGamal, ECDH or X25519 encryption key is
 unprotected; protected needs every one to be ML-KEM hybrid.
 
 audit vpn: WireGuard, by running the first wg on PATH as exactly ` + "`wg show`" + `
-with WG_HIDE_KEYS=always, so keys print as (hidden). Only interface names
-and whether each peer has a preshared key are kept. protected needs at least
-one peer and a preshared key on every peer; any peer without one is
-unprotected. No wg, no interface, or no administrator rights is unknown.
+with WG_HIDE_KEYS=always, so keys print as (hidden), and ` + "`wg show interfaces`" + `.
+Only interface names and whether each peer has a preshared key are kept.
+protected needs at least one peer and a preshared key on every peer; any
+peer without one is unprotected. No wg, no interface, no administrator
+rights, or an interface listed but not shown is unknown. wg is not run
+when this account can write to /var/run/wireguard or /run/wireguard,
+where wg deletes stale sockets.
 
 audit disk: whether the system volume is encrypted, and nothing about other
 volumes, the cipher or the key: macOS /usr/bin/fdesetup status, Windows
