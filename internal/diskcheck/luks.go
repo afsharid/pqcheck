@@ -26,6 +26,13 @@ const maxDepth = 8
 
 const sysBlock = "/sys/class/block"
 
+// sysBtrfs holds one directory per mounted btrfs, named by its UUID, with
+// devices/ (a link per member block device, Linux 5.6) and devinfo/ (a
+// directory per member device ID, Linux 5.6) (btrfs-progs
+// Documentation/ch-sysfs.rst; fs/btrfs/sysfs.c btrfs_sysfs_add_device;
+// docs/FACTS.md, "btrfs members").
+const sysBtrfs = "/sys/fs/btrfs"
+
 func luks(s machine.System) finding.Finding {
 	f := finding.Finding{ID: IDLUKS, Title: "LUKS on the system volume", Status: finding.Unknown}
 	data, err := regfile.ReadFile(s.Path("/proc/self/mountinfo"), 4<<20)
@@ -44,8 +51,25 @@ func luks(s machine.System) finding.Finding {
 		f.Detail = where + ", which pqcheck cannot follow to a block device: " + err.Error() + "."
 		return f
 	}
+	members := []string{name}
+	if m.fstype == "btrfs" {
+		all, err := btrfsMembers(s, name)
+		if err != nil {
+			f.Detail = where + ", resolved to " + name + ", whose btrfs member devices pqcheck cannot list: " + err.Error() + "."
+			return f
+		}
+		members = all
+		where += fmt.Sprintf("; the btrfs has %d member device(s): %s", len(all), strings.Join(all, ", "))
+	}
 	w := &walker{s: s}
-	covered, err := w.visit(name, 0)
+	covered, err := true, error(nil)
+	for _, mem := range members {
+		var c bool
+		if c, err = w.visit(mem, 0); err != nil {
+			break
+		}
+		covered = covered && c
+	}
 	chain := strings.Join(w.chain, ", ")
 	switch {
 	case err != nil:
@@ -205,4 +229,55 @@ func (w *walker) visit(name string, depth int) (bool, error) {
 		all = all && c
 	}
 	return all, nil
+}
+
+// btrfsMembers finds the one mounted btrfs whose devices/ holds a link
+// named name and returns every member link; the filesystem UUID is not
+// returned, so it never reaches a finding. A member without
+// a block device has a devinfo/ entry but no devices/ link, so a count
+// that differs is an error: pqcheck cannot see that member.
+func btrfsMembers(s machine.System, name string) ([]string, error) {
+	entries, err := os.ReadDir(s.Path(sysBtrfs))
+	if err != nil {
+		return nil, err
+	}
+	var fsids []string
+	for _, e := range entries {
+		if e.Name() == "features" || !e.IsDir() {
+			continue
+		}
+		if _, err := os.Lstat(s.Path(sysBtrfs, e.Name(), "devices", name)); err == nil {
+			fsids = append(fsids, e.Name())
+		}
+	}
+	if len(fsids) != 1 {
+		return nil, fmt.Errorf("%d filesystems in %s list %s", len(fsids), sysBtrfs, name)
+	}
+	dir := s.Path(sysBtrfs, fsids[0])
+	links, err := os.ReadDir(filepath.Join(dir, "devices"))
+	if err != nil {
+		return nil, fmt.Errorf("its devices directory: %w", bare(err))
+	}
+	ids, err := os.ReadDir(filepath.Join(dir, "devinfo"))
+	if err != nil {
+		return nil, fmt.Errorf("its devinfo directory: %w", bare(err))
+	}
+	if len(ids) != len(links) {
+		return nil, fmt.Errorf("it has %d devinfo entries but %d devices links", len(ids), len(links))
+	}
+	var out []string
+	for _, l := range links {
+		out = append(out, l.Name())
+	}
+	return out, nil
+}
+
+// bare drops the path from a file error, so the filesystem UUID in it
+// stays out of the finding.
+func bare(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }

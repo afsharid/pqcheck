@@ -1309,13 +1309,53 @@ loop devices, `--network none`):
 `disk.luks` (`internal/diskcheck`) runs no program. It takes the last
 mountinfo line mounted on `/`, finds its block device in
 `/sys/class/block` by `<major>:<minor>` (or, for btrfs's anonymous 0:N,
-by resolving a `/dev/…` source), and walks `slaves` up to 8 levels. Every
+by resolving a `/dev/…` source, then every btrfs member: "btrfs members"
+below), and walks `slaves` up to 8 levels. Every
 leaf of the chain must pass through a `CRYPT-LUKS1-` or `CRYPT-LUKS2-`
 mapping for `protected`; Evidence carries that prefix and the dm name, not
 the UUID. A chain read with no dm-crypt layer is `unprotected`; plain
 dm-crypt, a partial chain, an unreadable attribute and a root with no
 block device (overlay, tmpfs, ZFS) are `unknown`. It does not read the
 cipher, the key slots, the TPM binding or any other volume.
+
+### btrfs members (read and observed 2026-12-03)
+
+- btrfs-progs `Documentation/ch-sysfs.rst` (kdave/btrfs-progs devel,
+  b32e9669f88ada35c203513ff0d8c7aaa017d91f): "UUID/devices/NODE/  Symlink
+  to each block device sysfs  5.6"; "UUID/devinfo/DEVID/  Btrfs specific
+  info for each device  5.6".
+- Linux `fs/btrfs/sysfs.c` (torvalds/linux master,
+  007722b8211f7b34fdf21b1e6a9c32497633ea29), `btrfs_sysfs_add_device`:
+  the `devices/` link is made only `if (device->bdev)`, named after the
+  block device's kobject; the `devinfo/<devid>` directory is made for every
+  device. A member with no block device (a missing device of a degraded
+  mount) therefore has a `devinfo` entry and no `devices` link.
+
+Observed in a privileged `debian:trixie` container with btrfs-progs 6.14
+and cryptsetup (`--network none`, kernel 7.2.12, two 300 MB LUKS2 loop
+mappings `pqa`/`pqb` with a test passphrase and one plain loop device; the
+`/dev/mapper/<name> -> ../dm-N` symlinks that udev makes were made by hand,
+because the container has no udev; pqcheck ran as
+`chroot /mnt /pqcheck audit --json` with `/proc`, `/sys` and `/dev` bound
+in, so the btrfs is `/` in its mountinfo). Every mapping and loop device
+was gone afterwards (`dmsetup ls`: "No devices found"; `losetup -l` empty).
+
+| btrfs | mountinfo source | `devices/` | `devinfo/` | 34030f2 | now |
+| --- | --- | --- | --- | --- | --- |
+| raid1 on `pqa`, `pqb` | `0:172 … btrfs /dev/mapper/pqa` | `dm-0`, `dm-1` | `1 2` | protected | protected |
+| `pqa` + plain `loop2` | `0:172 … btrfs /dev/mapper/pqa` | `dm-0`, `loop2` | `1 2` | protected | unknown |
+| plain `loop2` | `0:172 … btrfs /dev/loop2` | `loop2` | `1` | unprotected | unprotected |
+
+The second row is the false `protected` the earlier code gave: it followed
+only the mount source. `disk.luks` now, for a btrfs root, finds the one
+`/sys/fs/btrfs/<uuid>` whose `devices/` lists the source's block device,
+walks every `devices/` entry, and gives `protected` only if each one is
+covered by LUKS. No such directory, more than one, an unreadable
+`devices/` or `devinfo/`, or a count that differs between them is
+`unknown`. The filesystem UUID enters no finding. Without the udev
+symlink (cryptsetup's own `/dev/mapper/pqa` device node, as in this
+container before the links were made), the source does not resolve to a
+`/sys/class/block` name and the result is `unknown`.
 
 ### Disk encryption: macOS FileVault (read and observed 2026-12-03)
 
