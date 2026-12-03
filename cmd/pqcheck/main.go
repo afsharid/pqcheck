@@ -42,6 +42,10 @@ Usage:
       puts the hybrid key exchanges first. Writes nothing without --apply.
       --apply backs the file up, writes it and audits again; --undo restores
       the latest backup's content byte for byte and its permission bits.
+  pqcheck version
+      Prints the pqcheck version, the Go release it was built with and the
+      system and architecture. Also --version. Writes no file and opens no
+      network connection.
 
 audit ssh: every ssh client found (each one on PATH, plus the usual install
 places) gets its own finding with its path. pqcheck reads each client's
@@ -279,7 +283,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return report.ExitUsage
 	}
 	switch args[0] {
-	case "audit", "verify", "fix":
+	case "audit", "verify", "fix", "version":
 		if wantsHelp(args[1:]) {
 			fmt.Fprint(stdout, usage)
 			return 0
@@ -292,6 +296,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return verify(args[1:], stdout, stderr)
 	case "fix":
 		return fix(args[1:], stdout, stderr)
+	case "version", "-version", "--version":
+		return printVersion(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
