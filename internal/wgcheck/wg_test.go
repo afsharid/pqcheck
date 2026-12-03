@@ -223,27 +223,30 @@ func TestInterfacesCrossCheck(t *testing.T) {
 
 // When this account can write to wg's socket directory, wg is not run:
 // it would delete a stale socket there.
-func TestSocketDirWritable(t *testing.T) {
+// The guard against wg deleting a stale socket: a socket directory this
+// account may write to stops wg from running, on every system but Windows.
+// writable is replaced here so the rule runs on every host;
+// TestSocketDirWritableReal (unix only) checks the real writable.
+func TestSocketDirGuard(t *testing.T) {
+	real := writable
+	t.Cleanup(func() { writable = real })
 	for _, d := range sockDirs {
-		f := &fake{out: wg1}
-		s := sys(t, "linux", f, false)
-		if err := os.MkdirAll(s.Path(d), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		g := Audit(context.Background(), s)[0]
-		if g.Status != finding.Unknown || len(f.calls) != 0 || !strings.Contains(g.Detail, "can write to "+d) {
-			t.Fatalf("%s: got %+v, calls %q", d, g, f.calls)
-		}
-		if err := os.Chmod(s.Path(d), 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.Chmod(s.Path(d), 0o700) })
-		if os.Geteuid() == 0 {
-			continue // root may write to any directory
-		}
-		g = Audit(context.Background(), s)[0]
-		if g.Status != finding.Protected || len(f.calls) != 2 {
-			t.Fatalf("%s read-only: got %+v, calls %q", d, g, f.calls)
+		var asked []string
+		for _, goos := range []string{"linux", "darwin", "windows"} {
+			f := &fake{out: wg1}
+			s := sys(t, goos, f, false)
+			asked = nil
+			writable = func(dir string) bool { asked = append(asked, dir); return dir == s.Path(d) }
+			g := Audit(context.Background(), s)[0]
+			if goos == "windows" {
+				if g.Status != finding.Protected || len(f.calls) != 2 || len(asked) != 0 {
+					t.Fatalf("%s %s: got %+v, calls %q, asked %q", goos, d, g, f.calls, asked)
+				}
+				continue
+			}
+			if g.Status != finding.Unknown || len(f.calls) != 0 || !strings.Contains(g.Detail, "can write to "+d) {
+				t.Fatalf("%s %s: got %+v, calls %q", goos, d, g, f.calls)
+			}
 		}
 	}
 }
