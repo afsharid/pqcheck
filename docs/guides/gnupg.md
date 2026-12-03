@@ -13,16 +13,20 @@ pqcheck runs the first `gpg` on PATH with `--version`, and for GnuPG 2.2,
 2.4 and 2.5 lists the public keys of `$GNUPGHOME` (when absolute) or
 `~/.gnupg` with options that write no file and start no agent. A key is
 yours when `private-keys-v1.d` holds a file named after each of its
-keygrips; pqcheck checks that the file exists and does not open it. It
+keygrips; pqcheck checks that the file exists (following a symlink) and
+does not open it. It
 skips revoked, expired and disabled keys and never reads user IDs.
 
 - `unprotected`: one of your usable encryption keys is RSA, ElGamal,
   ECDH or X25519.
 - `protected`: you have at least one usable encryption key, and every one
   is an ML-KEM hybrid.
-- `unknown`: no such key, another algorithm, keys kept by keyboxd
-  (`use-keyboxd` in `common.conf`), another GnuPG version, Windows, or a
-  listing pqcheck could not read.
+- `unknown`: no such key, another algorithm, keys that may be kept by
+  keyboxd (`use-keyboxd` in `common.conf`, a `common.conf` pqcheck cannot
+  read, or `public-keys.d/pubring.db`), another GnuPG version or build
+  (the first line of `gpg --version` must be exactly
+  `gpg (GnuPG) X.Y.Z`), a key file name that is not a regular file, an
+  unknown home directory, Windows, or a listing pqcheck could not read.
 
 pqcheck changes nothing.
 

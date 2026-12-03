@@ -120,10 +120,13 @@ Each finding below without an automatic fix links its guide in
   `$GNUPGHOME` or `~/.gnupg` with options observed to write no file and
   start no agent (GnuPG 2.2, 2.4 and 2.5; on Windows only `--version`).
   A key counts as yours when `private-keys-v1.d` has a file named after
-  each keygrip; no secret key and no user ID is read. Any usable own RSA,
-  ElGamal, ECDH or X25519 encryption key is `unprotected`; `protected`
-  needs every one to be an ML-KEM hybrid (GnuPG 2.5 Kyber). Keys kept by
-  keyboxd are `unknown`. [Guide](docs/guides/gnupg.md).
+  each keygrip (followed through symlinks); no secret key and no user ID
+  is read. Any usable own RSA, ElGamal, ECDH or X25519 encryption key is
+  `unprotected`; `protected` needs every one to be an ML-KEM hybrid (GnuPG
+  2.5 Kyber). Keys that may be kept by keyboxd (`use-keyboxd`, an
+  unreadable `common.conf`, or `public-keys.d/pubring.db`), a `gpg` whose
+  version line is not exactly `gpg (GnuPG) X.Y.Z`, and an empty or
+  relative home directory are `unknown`. [Guide](docs/guides/gnupg.md).
 - `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
   `WG_HIDE_KEYS=always`, so keys print as `(hidden)`, and as
   `wg show interfaces`. Only interface names

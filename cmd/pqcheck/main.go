@@ -75,7 +75,8 @@ public keys of $GNUPGHOME or ~/.gnupg (gpg --no-autostart --lock-never
 2.2, 2.4 and 2.5 only, and on Windows only --version). A key is your own
 when private-keys-v1.d has a file named after each keygrip; no secret key
 is read. Any own usable RSA, ElGamal, ECDH or X25519 encryption key is
-unprotected; protected needs every one to be ML-KEM hybrid.
+unprotected; protected needs every one to be ML-KEM hybrid. Possible
+keyboxd use, an unexpected version line and a relative home are unknown.
 
 audit vpn: WireGuard, by running the first wg on PATH as exactly ` + "`wg show`" + `
 with WG_HIDE_KEYS=always, so keys print as (hidden), and ` + "`wg show interfaces`" + `.

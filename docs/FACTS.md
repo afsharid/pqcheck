@@ -1589,7 +1589,12 @@ Sources, gnupg master b0b3d1de6e14b43537bb94ca912721c05899a5c5:
   `ELGAMAL = 20`, `X25519 = 25` ("X25519 (RFC9580)"), and
   `MLK768_25519 = 35`, `MLK1024_448 = 36`, `MLK768_NP384 = 37`,
   `MLK1024_NP521 = 38`, `MLK768_BP384 = 39`, `MLK1024_BP512 = 40`
-  ("ML-KEM-768+X25519 (RFC9980)" and so on).
+  ("ML-KEM-768+X25519 (RFC9980)" and so on). ID 26, X448 in RFC 9580
+  ([section 9.1](https://www.rfc-editor.org/rfc/rfc9580#section-9.1)), is
+  not in this enum (re-read 2026-12-04, file SHA-256
+  `88280eca1a06bc42c7cdcbc2bb0d48ec87459d117e9776cd6d3de16011b8392c`):
+  the enum goes from 25 to 27 with no comment for 26. pqcheck's table
+  leaves it out too, so a key with ID 26 is `unknown`.
 - `doc/DETAILS`, `--with-colons`: field 2 validity "r :: The key has been
   revoked", "e :: The key has expired", "d :: The key has been disabled
   (deprecated - use the 'D' in field 12 instead)", "i :: The key is
@@ -1643,13 +1648,29 @@ long` then prints `ssb   cv25519/… [E]` and `ssb   ky768_cv25519/… [E]
 [expires: …]`.
 
 `files.gnupg` (`internal/gpgcheck`) runs `gpg --version` for up to four
-`gpg` on PATH, and only for the first one, only for the families 2.2,
-2.4 and 2.5, only off Windows, only when the home (`GNUPGHOME` if
-absolute, else `~/.gnupg`) exists, has no `use-keyboxd` in
-`common.conf` and has a regular `pubring.kbx`, the first listing above.
-From it, a `pub` or `sub` with `e` in field 12 counts when field 2 is not
-`r`, `e`, `d`, `i` or `n`, its primary has no `D`, and a file exists for
-every keygrip of its `grp` record (40 hex digits; nothing is opened).
+`gpg` on PATH, and only for the first one, only when its first line is
+exactly `gpg (GnuPG) X.Y.Z` with a family of 2.2, 2.4 or 2.5 (any other
+first line, such as a renamed build or a version suffix, was not observed
+and is `unknown`), only off Windows, only when the home (`GNUPGHOME` if
+absolute, else `~/.gnupg` under an absolute home directory; an empty or
+relative home is `unknown`) exists, keyboxd is ruled out as below, and it
+has a regular `pubring.kbx`, the first listing above. From it, a `pub` or
+`sub` with `e` in field 12 counts when field 2 is not `r`, `e`, `d`, `i`
+or `n`, its primary has no `D`, and a file exists for every keygrip of
+its `grp` record (40 hex digits). The file name is followed through
+symlinks and nothing is opened: a missing file makes the key someone
+else's; a name that is not a regular file, or that cannot be checked, is
+`unknown`.
+
+keyboxd: observed above is only that a 2.5.22 home made with keyboxd
+held `common.conf` with `use-keyboxd` and `public-keys.d/pubring.db`.
+The rest is pqcheck's precaution rule, not a claim about GnuPG: keyboxd
+is ruled out only when `common.conf` is missing, or is read and has no
+`use-keyboxd` line, and `public-keys.d/pubring.db` does not exist. A
+`common.conf` that cannot be read for another reason, or a `pubring.db`
+that exists or cannot be checked, is `unknown`. Which of these files
+GnuPG itself consults to choose keyboxd was not read in its source.
+
 Any counted key with ID 1, 2, 16, 18, 20 or 25 is `unprotected`;
 `protected` needs at least one, all with ID 8 or 35-40. User IDs are not
 read. The same binary in the containers above, as `pqcheck audit --json`
