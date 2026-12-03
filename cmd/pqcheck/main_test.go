@@ -26,7 +26,7 @@ func runArgs(args ...string) (code int, stdout, stderr string) {
 
 // The exit codes in the usage text are the contract; this table pins them.
 func TestUsageStatesExitCodes(t *testing.T) {
-	want := "Exit codes: 0 every item protected, 1 some item unprotected or unknown, 2 usage error."
+	want := "Exit codes: 0 every item protected, 1 some item unprotected or unknown,\n2 usage error or output that could not be written."
 	if !strings.Contains(usage, want) {
 		t.Fatalf("usage text no longer states %q", want)
 	}
@@ -77,7 +77,11 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestHelpExitsZero(t *testing.T) {
-	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}} {
+	for _, args := range [][]string{
+		{"help"}, {"--help"}, {"-h"},
+		{"audit", "--help"}, {"audit", "-h"}, {"verify", "--help"}, {"verify", "ssh", "--help"},
+		{"verify", "ssh", "github.com", "-h"}, {"fix", "--help"},
+	} {
 		code, out, _ := runArgs(args...)
 		if code != 0 || !strings.Contains(out, "Exit codes:") {
 			t.Errorf("%v: exit %d, output %q", args, code, out)
@@ -98,7 +102,7 @@ func TestVerifySSHArgs(t *testing.T) {
 	old := verifySSH
 	t.Cleanup(func() { verifySSH = old })
 	var gotHost string
-	verifySSH = func(_ context.Context, host string, _ io.Writer) finding.Finding {
+	verifySSH = func(_ context.Context, host, _ string, _ io.Writer) finding.Finding {
 		gotHost = host
 		return finding.Finding{ID: "ssh.verify", Status: finding.Unprotected, Evidence: "negotiated ecdh-sha2-nistp256"}
 	}
@@ -107,5 +111,16 @@ func TestVerifySSHArgs(t *testing.T) {
 		if code, _, errOut := runArgs(args...); code != 1 || gotHost != "github.com" {
 			t.Errorf("%v: exit %d host %q stderr %q", args, code, gotHost, errOut)
 		}
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestOutputWriteErrorExitsTwo(t *testing.T) {
+	stubAudit(t, finding.Finding{Status: finding.Protected, Evidence: "e"})
+	if code := run([]string{"audit"}, failWriter{}, io.Discard); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
 	}
 }

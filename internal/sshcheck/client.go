@@ -1,45 +1,84 @@
 package sshcheck
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
-// Client is what the local OpenSSH client reports about itself and its
-// effective configuration for one host. It is read with `ssh -V` and
-// `ssh -G`; neither opens a network connection.
-type Client struct {
-	Version  string   // first line of `ssh -V`, empty if unknown
-	Hostname string   // `ssh -G` hostname
-	Port     string   // `ssh -G` port
-	Kex      []string // `ssh -G` kexalgorithms, in order
-	HostKeys []string // `ssh -G` hostkeyalgorithms, in order
-	Proxy    string   // proxyjump or proxycommand, if set
+// Options are internal settings; the command line sets none of them.
+type Options struct {
+	// ConfigFile is passed to ssh as -F and is then the only file scanned
+	// for "Match exec". Tests use it.
+	ConfigFile string
+	// Clients replaces Clients() for audit. Tests use it.
+	Clients []string
+	// skipPrescan leaves only the environment guard in place. Tests use it.
+	skipPrescan bool
 }
 
-// errNoSSH reports that no ssh executable was found on PATH.
-var errNoSSH = errors.New("no ssh executable on PATH")
+// Client is what one OpenSSH client reports about its effective
+// configuration for one host, read with `ssh -G`.
+type Client struct {
+	Hostname         string
+	Port             string
+	Kex              []string // kexalgorithms, in order
+	HostKeys         []string // hostkeyalgorithms, in order
+	HostKeyAlias     string
+	UserKnownHosts   []string
+	GlobalKnownHosts []string
+	Proxy            string // proxyjump or proxycommand, if set
+}
 
-// runSSH runs the ssh executable directly, without a shell. Tests replace it.
-var runSSH = func(ctx context.Context, args ...string) (stdout, stderr []byte, err error) {
-	path, err := exec.LookPath("ssh")
-	if err != nil {
-		return nil, nil, errNoSSH
+var (
+	errNoSSH = errors.New("no ssh client found on PATH or in the usual places")
+	// errMatchExec reports a configuration that needs a command run to be
+	// evaluated. pqcheck never runs it.
+	errMatchExec = errors.New(`the ssh configuration uses "Match exec", which runs a command; pqcheck does not run it`)
+)
+
+// noShell is the shell ssh is told to use for "Match exec". It does not
+// exist, so OpenSSH stops with `Shell "..." is not executable` instead of
+// running the command (readconf.c, execute_in_shell). Windows' own OpenSSH
+// ignores SHELL and calls system(); the prescan covers it (docs/FACTS.md).
+const noShell = "/nonexistent/pqcheck-refuses-match-exec"
+
+func guardedEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(k, "SHELL") || strings.EqualFold(k, "COMSPEC") {
+			continue
+		}
+		env = append(env, kv)
 	}
+	return append(env, "SHELL="+noShell, "COMSPEC="+noShell)
+}
+
+// runSSH runs one ssh client directly, without a shell, with the guarded
+// environment and stdin closed. Tests replace it.
+var runSSH = func(ctx context.Context, path string, args ...string) (stdout, stderr []byte, err error) {
 	var o, e bytes.Buffer
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = guardedEnv()
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()
+	if err != nil && (bytes.Contains(e.Bytes(), []byte(noShell)) || bytes.Contains(bytes.ToLower(e.Bytes()), []byte("match exec"))) {
+		err = errMatchExec
+	}
 	return o.Bytes(), e.Bytes(), err
 }
 
 // Version returns the first line of `ssh -V`, which OpenSSH prints on stderr.
-func Version(ctx context.Context) (string, error) {
-	o, e, err := runSSH(ctx, "-V")
+func Version(ctx context.Context, path string) (string, error) {
+	o, e, err := runSSH(ctx, path, "-V")
 	if err != nil {
 		return "", fmt.Errorf("ssh -V: %w", err)
 	}
@@ -51,13 +90,37 @@ func Version(ctx context.Context) (string, error) {
 	return "", errors.New("ssh -V printed nothing")
 }
 
-// Resolve returns the client's effective configuration for host.
-func Resolve(ctx context.Context, host string) (Client, error) {
-	if host == "" || strings.HasPrefix(host, "-") {
+// validHost rejects names ssh could read as an option or that hold spaces.
+func validHost(host string) bool {
+	return host != "" && !strings.HasPrefix(host, "-") && !strings.ContainsFunc(host, func(r rune) bool {
+		return r <= ' ' || r == 0x7f
+	})
+}
+
+// Resolve returns the client's effective configuration for host. extra
+// arguments go before -G. It runs no command from the configuration: a
+// prescan refuses "Match exec", and the guarded environment stops one the
+// prescan missed.
+func Resolve(ctx context.Context, path, host string, opts Options, extra ...string) (Client, error) {
+	if !validHost(host) {
 		return Client{}, fmt.Errorf("invalid host %q", host)
 	}
-	o, _, err := runSSH(ctx, "-G", host)
+	if !opts.skipPrescan {
+		if err := prescan(path, opts.ConfigFile); err != nil {
+			return Client{}, err
+		}
+	}
+	var args []string
+	if opts.ConfigFile != "" {
+		args = append(args, "-F", opts.ConfigFile)
+	}
+	args = append(args, extra...)
+	args = append(args, "-G", host)
+	o, _, err := runSSH(ctx, path, args...)
 	if err != nil {
+		if errors.Is(err, errMatchExec) {
+			return Client{}, err
+		}
 		return Client{}, fmt.Errorf("ssh -G: %w", err)
 	}
 	c := ParseG(string(o))
@@ -90,6 +153,12 @@ func ParseG(out string) Client {
 			c.Kex = splitList(value)
 		case "hostkeyalgorithms":
 			c.HostKeys = splitList(value)
+		case "hostkeyalias":
+			c.HostKeyAlias = value
+		case "userknownhostsfile":
+			c.UserKnownHosts = strings.Fields(value)
+		case "globalknownhostsfile":
+			c.GlobalKnownHosts = strings.Fields(value)
 		case "proxyjump", "proxycommand":
 			if value != "" && !strings.EqualFold(value, "none") && c.Proxy == "" {
 				c.Proxy = key + " " + value
@@ -112,4 +181,151 @@ func splitList(v string) []string {
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 	return strings.TrimSpace(line)
+}
+
+// configRoot is one configuration file ssh reads before any Include.
+type configRoot struct {
+	path    string
+	baseDir string // where relative Include paths start
+}
+
+// configRoots lists the files the client may read. Scanning a file the
+// client does not read only makes pqcheck more cautious.
+func configRoots(sshPath, configFile string) []configRoot {
+	home, _ := os.UserHomeDir()
+	userDir := filepath.Join(home, ".ssh")
+	if configFile != "" {
+		// With -F, OpenSSH reads that file only.
+		return []configRoot{{configFile, userDir}}
+	}
+	roots := []configRoot{{filepath.Join(userDir, "config"), userDir}}
+	add := func(dir string) {
+		roots = append(roots, configRoot{filepath.Join(dir, "ssh_config"), dir})
+	}
+	if runtime.GOOS == "windows" {
+		if pd := os.Getenv("ProgramData"); pd != "" {
+			add(filepath.Join(pd, "ssh"))
+		}
+	} else {
+		add("/etc/ssh")
+	}
+	// <prefix>/bin/ssh reads <prefix>/etc/ssh/ssh_config (Homebrew, Git's
+	// usr/bin/ssh.exe under an MSYS root one level higher).
+	if real, err := filepath.EvalSymlinks(sshPath); err == nil {
+		bin := filepath.Dir(real)
+		add(filepath.Join(filepath.Dir(bin), "etc", "ssh"))
+		add(filepath.Join(filepath.Dir(filepath.Dir(bin)), "etc", "ssh"))
+	}
+	return roots
+}
+
+// prescan looks for "Match ... exec" in the files the client reads,
+// following Include. It runs nothing.
+func prescan(sshPath, configFile string) error {
+	for _, r := range configRoots(sshPath, configFile) {
+		if err := scanFile(r.path, r.baseDir, 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func scanFile(path, baseDir string, depth int) error {
+	if depth > 16 {
+		return fmt.Errorf("ssh config Include nesting deeper than 16 at %s", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for n := 1; sc.Scan(); n++ {
+		words := configWords(sc.Text())
+		if len(words) == 0 {
+			continue
+		}
+		switch strings.ToLower(words[0]) {
+		case "match":
+			for _, w := range words[1:] {
+				if lw := strings.ToLower(w); lw == "exec" || lw == "!exec" {
+					return fmt.Errorf("%w (%s line %d)", errMatchExec, path, n)
+				}
+			}
+		case "include":
+			for _, pat := range words[1:] {
+				if err := scanInclude(pat, baseDir, depth); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
+	}
+	return nil
+}
+
+func scanInclude(pat, baseDir string, depth int) error {
+	if strings.Contains(pat, "%") || strings.Contains(pat, "${") {
+		return fmt.Errorf("cannot resolve ssh config Include %q without running ssh's token expansion", pat)
+	}
+	if pat == "~" || strings.HasPrefix(pat, "~/") {
+		home, _ := os.UserHomeDir()
+		pat = filepath.Join(home, pat[1:])
+	} else if !filepath.IsAbs(pat) {
+		pat = filepath.Join(baseDir, pat)
+	}
+	matches, err := filepath.Glob(pat)
+	if err != nil {
+		return fmt.Errorf("bad ssh config Include %q: %w", pat, err)
+	}
+	for _, m := range matches {
+		if err := scanFile(m, baseDir, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// configWords splits one ssh_config line into words. It honours double
+// quotes, drops comments and accepts "Keyword=value".
+func configWords(line string) []string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return nil
+	}
+	var words []string
+	var cur strings.Builder
+	inQuote, have := false, false
+	flush := func() {
+		if have {
+			words = append(words, cur.String())
+		}
+		cur.Reset()
+		have = false
+	}
+	for i, r := range line {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+			have = true
+		case !inQuote && (r == ' ' || r == '\t'):
+			flush()
+		case !inQuote && r == '=' && len(words) == 0:
+			flush()
+		case !inQuote && r == '#' && !have && i > 0:
+			flush()
+			return words
+		default:
+			cur.WriteRune(r)
+			have = true
+		}
+	}
+	flush()
+	return words
 }

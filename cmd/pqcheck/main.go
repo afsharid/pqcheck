@@ -20,39 +20,61 @@ import (
 const usage = `pqcheck — post-quantum protection check for personal computers
 
 Usage:
-  pqcheck audit [--json]             read-only: report each item as protected, unprotected or unknown
-  pqcheck fix [--apply]              not implemented yet
-  pqcheck verify ssh [--json] <host> run real SSH key exchanges with host and report the negotiated one
+  pqcheck audit [--json]
+      Read-only. Reports each item as protected, unprotected or unknown.
+      Writes no file and opens no network connection.
+  pqcheck verify ssh [--json] [--ssh <path>] <host>
+      Runs one real SSH key exchange with host and reports what was negotiated.
+  pqcheck fix
+      Not implemented yet.
 
-audit writes no file and opens no network connection.
+audit ssh: every ssh client found (each one on PATH, plus the usual install
+places) gets its own finding with its path. pqcheck reads each client's
+default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
+without their own settings. Use verify ssh for a host that has some.
 
-verify ssh reads your client's key exchange order, host name and port with
-` + "`ssh -G <host>`" + `, then connects once per algorithm it tries, offering one
-key exchange per connection in your order. When your order starts with an
-algorithm pqcheck cannot run, or with curve25519-sha256, it may make one more
-connection offering diffie-hellman-group1-sha1 to read the server's list. Each "connecting to host:port"
-line on stderr is printed before that connection opens. pqcheck stops each
-connection right after the server's host key signature verifies: it sends no
-user name, key, password or agent request, and reads none of them. It
-connects directly, even when your config sets ProxyJump or ProxyCommand.
-Algorithms pqcheck cannot run (sntrup761x25519-sha512, mlkem768nistp256-sha256
-and others) are never reported as protected; confirm those with ssh -v.
+verify ssh: reads the order, host name, port and known_hosts files of the
+first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
+then "connecting to host:port" before it connects, and makes one connection.
+It offers your order minus the algorithms pqcheck cannot run
+(sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops right
+after the server's host key signature verifies: it sends no user name, key,
+password or agent request. A hybrid result is protected only when nothing
+pqcheck skipped comes before it and the host key matches your known_hosts.
+It connects directly, even when your config sets ProxyJump or ProxyCommand.
 
-Exit codes: 0 every item protected, 1 some item unprotected or unknown, 2 usage error.
+ssh -G never runs commands from your config here: a config that needs
+"Match exec" gives unknown.
+
+Exit codes: 0 every item protected, 1 some item unprotected or unknown,
+2 usage error or output that could not be written.
 `
 
 // Checks the commands run. Tests replace them.
 var (
 	auditChecks = func(ctx context.Context) []finding.Finding {
-		return []finding.Finding{sshcheck.Audit(ctx)}
+		return sshcheck.Audit(ctx, sshcheck.Options{})
 	}
-	verifySSH = func(ctx context.Context, host string, log io.Writer) finding.Finding {
-		return sshcheck.Verifier{Log: log}.Verify(ctx, host)
+	verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
+		return sshcheck.Verifier{Log: log, SSH: sshPath}.Verify(ctx, host)
 	}
 )
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// wantsHelp reports whether args ask for help before any "--".
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return false
+		case "-h", "-help", "--help", "help":
+			return true
+		}
+	}
+	return false
 }
 
 // run executes one command and returns its exit code.
@@ -62,12 +84,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return report.ExitUsage
 	}
 	switch args[0] {
+	case "audit", "verify", "fix":
+		if wantsHelp(args[1:]) {
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
+	}
+	switch args[0] {
 	case "audit":
 		return audit(args[1:], stdout, stderr)
 	case "verify":
 		return verify(args[1:], stdout, stderr)
 	case "fix":
-		fmt.Fprintf(stderr, "pqcheck %s: not implemented yet (see docs/PLAN.md)\n", args[0])
+		fmt.Fprintln(stderr, "pqcheck fix: not implemented yet (see docs/PLAN.md)")
 		return report.ExitUsage
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
@@ -102,6 +131,7 @@ func verify(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := newFlagSet("verify ssh", stderr)
 	asJSON := fs.Bool("json", false, "print findings as JSON")
+	sshPath := fs.String("ssh", "", "ssh client whose configuration to use (default: first ssh on PATH)")
 	pos, err := parse(fs, args[1:])
 	if err != nil {
 		return parseExit(err)
@@ -113,7 +143,7 @@ func verify(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	return emit([]finding.Finding{verifySSH(ctx, pos[0], stderr)}, *asJSON, stdout, stderr)
+	return emit([]finding.Finding{verifySSH(ctx, pos[0], *sshPath, stderr)}, *asJSON, stdout, stderr)
 }
 
 // emit renders findings and returns the exit code for them.

@@ -14,15 +14,12 @@ const (
 // kexTable is the one SSH key exchange table. audit and verify both read it.
 // Each entry cites docs/FACTS.md; change an algorithm here and nowhere else.
 var kexTable = map[string]Kind{
-	// FACTS: "SSH key exchange names" (x/crypto source, ssh -Q kex).
+	// FACTS: "SSH key exchange names" (IANA registry, RFC 9941, RFC 10042).
 	"mlkem768x25519-sha256":              Hybrid,
 	"mlkem768nistp256-sha256":            Hybrid,
 	"sntrup761x25519-sha512":             Hybrid,
 	"sntrup761x25519-sha512@openssh.com": Hybrid,
-	// Kept from Phase 0. Its primary source is pending; FACTS lists it under
-	// "Unverified". It decides nothing on hosts observed so far: no client
-	// observed here offers it, and x/crypto cannot run it.
-	"mlkem1024nistp384-sha384": Hybrid,
+	"mlkem1024nistp384-sha384":           Hybrid,
 
 	// FACTS: "SSH key exchange names", classical entries.
 	"curve25519-sha256":                    Classical,

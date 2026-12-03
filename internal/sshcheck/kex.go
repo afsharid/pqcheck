@@ -5,17 +5,28 @@ package sshcheck
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
 
 const (
 	id    = "ssh.kex"
-	title = "SSH key exchange preference"
+	title = "SSH key exchange default"
 
-	// auditHost is a reserved name (RFC 2606) that matches only Host * blocks.
-	auditHost = "pqcheck.invalid"
+	// Two placeholder names of different shape. A Host pattern such as
+	// "*.invalid" or "*-*" in the user's config matches only one of them;
+	// different orders then show the default is not one order. .invalid is
+	// reserved (RFC 2606).
+	placeholderA = "pqcheck.invalid"
+	placeholderB = "pqcheckdefaultprobe"
+
+	scope = "this is the default for hosts without their own settings; run `pqcheck verify ssh <host>` for a host that has some"
 )
+
+// noCanonicalize keeps `ssh -G` from looking names up in DNS
+// (CanonicalizeHostname, docs/FACTS.md). audit opens no connection.
+var noCanonicalize = []string{"-o", "CanonicalizeHostname=no"}
 
 // ParseKex returns the ordered key exchange list from `ssh -G` output.
 func ParseKex(sshG string) []string { return ParseG(sshG).Kex }
@@ -34,7 +45,7 @@ func Classify(kex []string) finding.Finding {
 	switch KindOf(kex[0]) {
 	case Hybrid:
 		f.Status = finding.Protected
-		f.Detail = "the client prefers a hybrid post-quantum exchange; run `pqcheck verify ssh <host>` to see what a server negotiates"
+		f.Detail = "the client prefers a hybrid post-quantum exchange; " + scope
 		return f
 	case Unlisted:
 		f.Status = finding.Unknown
@@ -45,7 +56,7 @@ func Classify(kex []string) finding.Finding {
 	f.Fix = "put a hybrid exchange first in the user SSH config: KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512"
 	for _, k := range kex[1:] {
 		if KindOf(k) == Hybrid {
-			f.Detail = "a hybrid exchange (" + k + ") is available but a classical one is preferred"
+			f.Detail = "a hybrid exchange (" + k + ") is available but a classical one is preferred; " + scope
 			return f
 		}
 	}
@@ -53,25 +64,53 @@ func Classify(kex []string) finding.Finding {
 	return f
 }
 
-// Audit asks the local ssh client for its version and effective key
-// exchange order. `ssh -V` and `ssh -G` resolve configuration only; they
-// open no connection. The version is reported but never decides Status.
-func Audit(ctx context.Context) finding.Finding {
-	version, _ := Version(ctx)
-	c, err := Resolve(ctx, auditHost)
-	var f finding.Finding
-	if err != nil {
-		f = finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
-	} else {
-		f = Classify(c.Kex)
+// Audit returns one finding per ssh client found. `ssh -V` and `ssh -G`
+// resolve configuration only; they open no connection and run no command
+// from the configuration.
+func Audit(ctx context.Context, opts Options) []finding.Finding {
+	clients := opts.Clients
+	if clients == nil {
+		clients = Clients()
 	}
+	if len(clients) == 0 {
+		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH)}}
+	}
+	var out []finding.Finding
+	for _, path := range clients {
+		out = append(out, auditClient(ctx, path, opts))
+	}
+	return out
+}
+
+func auditClient(ctx context.Context, path string, opts Options) finding.Finding {
+	version, _ := Version(ctx, path)
+	f := func() finding.Finding {
+		a, err := Resolve(ctx, path, placeholderA, opts, noCanonicalize...)
+		if err != nil {
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+		}
+		b, err := Resolve(ctx, path, placeholderB, opts, noCanonicalize...)
+		if err != nil {
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+		}
+		if !slices.Equal(a.Kex, b.Kex) {
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown,
+				Detail: "your config gives " + placeholderA + " and " + placeholderB +
+					" different key exchange orders, so there is no single default to report; run `pqcheck verify ssh <host>` for each host you use"}
+		}
+		return Classify(a.Kex)
+	}()
+	f.Client = path
 	f.Version = version
 	return f
 }
 
 func unknownDetail(err error) string {
 	if errors.Is(err, errNoSSH) {
-		return "no ssh client found on PATH"
+		return errNoSSH.Error()
+	}
+	if errors.Is(err, errMatchExec) {
+		return err.Error()
 	}
 	return "could not read the effective SSH configuration: " + err.Error()
 }

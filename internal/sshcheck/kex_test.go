@@ -3,6 +3,9 @@ package sshcheck
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/afsharid/pqcheck/internal/finding"
@@ -73,31 +76,81 @@ func TestClassifyUnlistedFirst(t *testing.T) {
 func fakeSSH(t *testing.T, fn func(args ...string) (stdout, stderr string, err error)) {
 	t.Helper()
 	old := runSSH
-	runSSH = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+	runSSH = func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
 		o, e, err := fn(args...)
 		return []byte(o), []byte(e), err
 	}
 	t.Cleanup(func() { runSSH = old })
 }
 
-func TestAuditReportsVersionWithoutDecidingStatus(t *testing.T) {
+// one fake client, an empty config file so the prescan reads nothing real.
+func fakeOpts(t *testing.T) Options {
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Options{Clients: []string{"/fake/ssh"}, ConfigFile: cfg}
+}
+
+func TestAuditReportsVersionAndClientWithoutDecidingStatus(t *testing.T) {
 	fakeSSH(t, func(args ...string) (string, string, error) {
 		if args[0] == "-V" {
 			return "", "OpenSSH_10.5p1, LibreSSL 3.3.6\n", nil
 		}
 		return "kexalgorithms ecdh-sha2-nistp256,mlkem768x25519-sha256\n", "", nil
 	})
-	f := Audit(context.Background())
-	if f.Version != "OpenSSH_10.5p1, LibreSSL 3.3.6" || f.Status != finding.Unprotected {
+	fs := Audit(context.Background(), fakeOpts(t))
+	if len(fs) != 1 {
+		t.Fatalf("got %d findings", len(fs))
+	}
+	f := fs[0]
+	if f.Version != "OpenSSH_10.5p1, LibreSSL 3.3.6" || f.Client != "/fake/ssh" || f.Status != finding.Unprotected {
+		t.Fatalf("got %+v", f)
+	}
+	if !strings.Contains(f.Detail, "hosts without their own settings") {
+		t.Fatalf("detail does not narrow the claim: %q", f.Detail)
+	}
+}
+
+func TestAuditOneFindingPerClient(t *testing.T) {
+	fakeSSH(t, func(args ...string) (string, string, error) {
+		return "kexalgorithms mlkem768x25519-sha256\n", "", nil
+	})
+	opts := fakeOpts(t)
+	opts.Clients = []string{"/a/ssh", "/b/ssh"}
+	fs := Audit(context.Background(), opts)
+	if len(fs) != 2 || fs[0].Client != "/a/ssh" || fs[1].Client != "/b/ssh" {
+		t.Fatalf("got %+v", fs)
+	}
+}
+
+func TestAuditDisablesCanonicalization(t *testing.T) {
+	fakeSSH(t, func(args ...string) (string, string, error) {
+		if args[0] != "-V" && !strings.Contains(strings.Join(args, " "), "-o CanonicalizeHostname=no") {
+			t.Errorf("ssh -G without CanonicalizeHostname=no: %q", args)
+		}
+		return "kexalgorithms mlkem768x25519-sha256\n", "", nil
+	})
+	Audit(context.Background(), fakeOpts(t))
+}
+
+// A "Host *.invalid" block changes the order for one placeholder only.
+func TestAuditPlaceholdersDisagree(t *testing.T) {
+	fakeSSH(t, func(args ...string) (string, string, error) {
+		if args[len(args)-1] == placeholderA {
+			return "kexalgorithms mlkem768x25519-sha256\n", "", nil
+		}
+		return "kexalgorithms curve25519-sha256\n", "", nil
+	})
+	if f := Audit(context.Background(), fakeOpts(t))[0]; f.Status != finding.Unknown {
 		t.Fatalf("got %+v", f)
 	}
 }
 
 func TestAuditUnknownWithoutSSH(t *testing.T) {
-	fakeSSH(t, func(...string) (string, string, error) { return "", "", errNoSSH })
-	f := Audit(context.Background())
-	if f.Status != finding.Unknown || f.Version != "" {
-		t.Fatalf("got %+v", f)
+	fs := Audit(context.Background(), Options{Clients: []string{}})
+	if len(fs) != 1 || fs[0].Status != finding.Unknown {
+		t.Fatalf("got %+v", fs)
 	}
 }
 
@@ -105,10 +158,43 @@ func TestAuditUnknownOnFailureOrGarbage(t *testing.T) {
 	for _, out := range []struct {
 		o   string
 		err error
-	}{{"", errors.New("exit status 255")}, {"garbage\n", nil}} {
+	}{{"", errors.New("exit status 255")}, {"garbage\n", nil}, {"", errMatchExec}} {
 		fakeSSH(t, func(...string) (string, string, error) { return out.o, "", out.err })
-		if f := Audit(context.Background()); f.Status != finding.Unknown {
+		if f := Audit(context.Background(), fakeOpts(t))[0]; f.Status != finding.Unknown {
 			t.Fatalf("output %q err %v: got %+v", out.o, out.err, f)
+		}
+	}
+}
+
+func TestPrescanFindsMatchExec(t *testing.T) {
+	dir := t.TempDir()
+	inc := filepath.Join(dir, "inc.d")
+	if err := os.Mkdir(inc, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean := filepath.Join(dir, "clean")
+	write(clean, "Host *\n  KexAlgorithms curve25519-sha256 # exec in a comment\n# Match exec \"x\"\n")
+	if err := prescan("/fake/ssh", clean); err != nil {
+		t.Fatalf("clean config: %v", err)
+	}
+	for name, body := range map[string]string{
+		"plain":   "Match exec \"touch x\"\n",
+		"negated": "match host a !exec \"x\"\n",
+		"equals":  "Match=exec x\n",
+		"include": "Include " + filepath.ToSlash(filepath.Join(inc, "*.conf")) + "\n",
+	} {
+		p := filepath.Join(dir, name)
+		write(p, body)
+		if name == "include" {
+			write(filepath.Join(inc, "a.conf"), "Host x\n  Match all exec \"y\"\n")
+		}
+		if err := prescan("/fake/ssh", p); !errors.Is(err, errMatchExec) {
+			t.Errorf("%s: err = %v, want errMatchExec", name, err)
 		}
 	}
 }
