@@ -18,6 +18,9 @@ const (
 	// AccountDatabase: the file does not exist yet; the path is the
 	// account's home directory from the account database plus .ssh/config.
 	AccountDatabase HowFound = "account database"
+	// ClientHome: the file does not exist yet; the path is the home
+	// directory ssh itself reports (clientHome) plus .ssh/config.
+	ClientHome HowFound = "ssh -F none -G userknownhostsfile"
 )
 
 // UserConfigPath is the user configuration file of one client.
@@ -46,10 +49,73 @@ func UserConfig(ctx context.Context, sshPath string) (UserConfigPath, error) {
 	if err != nil {
 		return UserConfigPath{}, fmt.Errorf("%w: ssh -G: %v", errUserConfig, err)
 	}
-	return userConfigFrom(sc, parseReadReport(string(e)))
+	return userConfigFrom(sc, parseReadReport(string(e)), func() (string, HowFound, error) {
+		return homeFor(ctx, sshPath)
+	})
 }
 
-func userConfigFrom(sc *scanner, rep readReport) (UserConfigPath, error) {
+// homeFor returns the home directory a client takes ~/.ssh from when no
+// user config exists yet. It prefers what the client reports (clientHome);
+// without that, the account database. On POSIX OpenSSH the two are the
+// same getpwuid value, so a difference is an error.
+func homeFor(ctx context.Context, sshPath string) (string, HowFound, error) {
+	acct, aerr := lookupAccountHome()
+	h, err := clientHome(ctx, sshPath)
+	if err != nil {
+		if aerr != nil {
+			return "", "", aerr
+		}
+		return acct, AccountDatabase, nil
+	}
+	if scanGOOS != "windows" && aerr == nil && !sameDir(h, acct) {
+		return "", "", fmt.Errorf("ssh reports home %s but the account database gives %s", h, acct)
+	}
+	return h, ClientHome, nil
+}
+
+func sameDir(a, b string) bool {
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return os.SameFile(fa, fb)
+}
+
+// clientHome asks the client which home directory it expands "~" with.
+// `ssh -F none -G` reads no config file, and its userknownhostsfile line is
+// the default "~/.ssh/known_hosts" expanded with getpwuid(getuid())->pw_dir
+// (readconf.c, ssh.c, misc.c tilde_expand; docs/FACTS.md). With -v the run
+// must report reading no file.
+func clientHome(ctx context.Context, sshPath string) (string, error) {
+	args := append([]string{"-F", "none"}, noCanonicalize...)
+	o, e, err := runSSH(ctx, sshPath, append(args, "-v", "-G", placeholderA)...)
+	if err != nil {
+		return "", fmt.Errorf("ssh -F none -G: %w", err)
+	}
+	if rep := parseReadReport(string(e)); !rep.understood || len(rep.files) > 0 {
+		return "", errors.New("ssh -F none -v -G: unexpected log")
+	}
+	kh := ParseG(string(o)).UserKnownHosts
+	if len(kh) == 0 {
+		return "", errors.New("ssh -F none -G: no userknownhostsfile line")
+	}
+	local, ok := (&scanner{sshPath: sshPath}).localPath(kh[0])
+	if !ok {
+		return "", fmt.Errorf("ssh -F none -G: cannot map %s", kh[0])
+	}
+	norm := filepath.ToSlash(local)
+	const suffix = "/.ssh/known_hosts"
+	if scanGOOS == "windows" {
+		norm = strings.ToLower(norm)
+	}
+	if !strings.HasSuffix(norm, suffix) || len(local) == len(suffix) {
+		return "", fmt.Errorf("ssh -F none -G: userknownhostsfile %s is not ~/.ssh/known_hosts", kh[0])
+	}
+	return filepath.Clean(local[:len(local)-len(suffix)]), nil
+}
+
+func userConfigFrom(sc *scanner, rep readReport, homeOf func() (string, HowFound, error)) (UserConfigPath, error) {
 	if !rep.understood {
 		return UserConfigPath{}, fmt.Errorf("%w: `ssh -v -G` printed no line pqcheck recognises", errUserConfig)
 	}
@@ -60,17 +126,17 @@ func userConfigFrom(sc *scanner, rep readReport) (UserConfigPath, error) {
 		}
 		return UserConfigPath{Path: p, How: Observed}, nil
 	}
-	home, err := lookupAccountHome()
+	home, how, err := homeOf()
 	if err != nil {
 		return UserConfigPath{}, fmt.Errorf("%w: %v", errUserConfig, err)
 	}
 	p := filepath.Join(home, ".ssh", "config")
 	if _, err := os.Stat(p); err == nil {
-		// The file exists, yet ssh did not read it first: ssh and the
-		// account database disagree.
+		// The file exists, yet ssh did not read it first: ssh and pqcheck
+		// disagree about the home directory.
 		return UserConfigPath{}, fmt.Errorf("%w: %s exists but ssh does not report reading it", errUserConfig, p)
 	}
-	return UserConfigPath{Path: p, How: AccountDatabase}, nil
+	return UserConfigPath{Path: p, How: how}, nil
 }
 
 // isUserConfigName reports whether p ends in .ssh/config, with either

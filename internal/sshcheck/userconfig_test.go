@@ -63,3 +63,44 @@ func testUserConfig(t *testing.T) {
 		t.Fatal("unreadable log: no error")
 	}
 }
+
+// Fake ssh: clientHome reads the home from `ssh -F none -G`, and
+// UserConfig uses it when no user config exists.
+func TestClientHomeFake(t *testing.T) {
+	home := t.TempDir()
+	fakeAccountHome(t, home)
+	fakeSSHRaw(t, func(args ...string) (string, string, error) {
+		if args[0] != "-F" || args[1] != "none" {
+			return mlkemG, fakeRelease, nil
+		}
+		return "userknownhostsfile " + filepath.ToSlash(home) + "/.ssh/known_hosts " + filepath.ToSlash(home) + "/.ssh/known_hosts2\n", fakeRelease, nil
+	})
+	got, err := UserConfig(context.Background(), filepath.Join(t.TempDir(), "bin", "ssh"))
+	if err != nil || got.How != ClientHome || !sameDir(filepath.Dir(filepath.Dir(got.Path)), home) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	// A reported home that is not ~/.ssh/known_hosts is not used.
+	fakeSSHRaw(t, func(args ...string) (string, string, error) {
+		return "userknownhostsfile /somewhere/known_hosts\n", fakeRelease, nil
+	})
+	if _, err := clientHome(context.Background(), "/fake/ssh"); err == nil {
+		t.Fatal("odd userknownhostsfile accepted")
+	}
+}
+
+// Real ssh: the home it reports is the account's, whatever $HOME says
+// (POSIX). On Windows it is logged only.
+func TestClientHomeRealSSH(t *testing.T) {
+	acct, err := lookupAccountHome()
+	if err != nil {
+		t.Skipf("no account entry: %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	for _, c := range realClients(t) {
+		h, err := clientHome(context.Background(), c)
+		t.Logf("%s: clientHome %q, %v; account %q", c, h, err, acct)
+		if scanGOOS != "windows" && (err != nil || !sameDir(h, acct)) {
+			t.Errorf("%s: clientHome %q, %v; want %q", c, h, err, acct)
+		}
+	}
+}
