@@ -34,7 +34,7 @@ Usage:
       Prints, as a unified diff, the change to your user SSH config that
       puts the hybrid key exchanges first. Writes nothing without --apply.
       --apply backs the file up, writes it and audits again; --undo restores
-      the latest backup byte for byte.
+      the latest backup's content byte for byte and its permission bits.
 
 audit ssh: every ssh client found (each one on PATH, plus the usual install
 places) gets its own finding with its path. pqcheck reads each client's
@@ -82,14 +82,20 @@ the built-in default of the first unprotected client (` + "`ssh -F none -G`" + `
 which reads no config), then pqcheck's table order; ssh -Q kex order is not
 used. --apply refuses a symlinked or junctioned .ssh or config, a file under
 a system ssh directory, on POSIX one you do not own, and on Windows a home in
-a system directory that is not your profile. It keeps a backup with the same
+a system directory that is not your profile or whose form pqcheck cannot
+place (a device or volume path, C:x). It keeps a backup with the same
 permission bits in .ssh/pqcheck-backup and checks the file again right
 before it replaces it, which narrows the window for a concurrent edit but
 does not close it. On POSIX it writes through a rename; on Windows it
-rewrites the file in place, which keeps its ACL but is not atomic. It rolls
-back unless every such client then reads the file and reports protected.
+rewrites the file in place, which keeps its ACL but is not atomic: a write
+that fails part way is exit 3 unless the old bytes were written back and
+read back the same. It rolls back unless every such client then reads the file and reports protected.
 --undo restores the content byte for byte and the permission bits, not ACLs
 or extended attributes, and leaves a file changed since --apply untouched.
+It checks the directories before it reads the undo record and restores only
+the file it checked. With --ssh it looks only in the home that client
+reports; if it reports none, --undo restores nothing and exits 1 (run it
+without --ssh, which looks in your account's home and each client's).
 Only SSH is changed; other items have no automatic fix. fix opens no network
 connection.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,

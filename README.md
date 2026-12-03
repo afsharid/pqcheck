@@ -263,12 +263,20 @@ What it writes, and where:
    the Windows directory, `ProgramData`, `Program Files` or
    `Program Files (x86)` (from the environment and the registry); any other
    home that is not your profile is allowed, and the plan says where it
-   comes from. A symlinked dotfiles setup is therefore not edited.
+   comes from. A home whose form pqcheck cannot place (a device or volume
+   path such as `\\?\Volume{…}\` or `\\?\GLOBALROOT\`, a drive-relative `C:x`
+   or a path without a drive) is refused when it is not your profile.
+   Windows names are compared without their `\\?\`, `\\.\` or `\??\` prefix
+   and without the trailing dots and spaces Windows drops, both as the
+   client reports the home and as Go's `filepath.EvalSymlinks` resolves it;
+   that resolution gives long names, so `C:\PROGRA~1` counts as
+   `C:\Program Files`. A symlinked dotfiles setup is therefore not edited.
 2. Copies the file to `.ssh/pqcheck-backup/config.<UTC time>.bak` with the
    same permission bits, and writes an undo record beside it, with the
    SHA-256 digest of the original and of what it writes. An existing
    `pqcheck-backup` must be a plain directory and, on POSIX, yours and not
-   writable by group or others.
+   writable by group or others. If a file with this run's backup or record
+   name exists already, `fix` writes nothing and leaves that file alone.
 3. Reads the file again right before it replaces it: if it is no longer a
    regular file with the content pqcheck read, it writes nothing, removes
    the backup and the record, and exits 1 ("changed after pqcheck read
@@ -281,8 +289,11 @@ What it writes, and where:
      of the old file are not carried over.
    - Windows: an existing file is rewritten in place (truncated and written
      through one handle), so it keeps its ACL and owner, but the write is
-     not atomic. If it fails part way pqcheck writes the old bytes back;
-     if that fails too, it exits 3 and names the backup.
+     not atomic. If it fails part way pqcheck writes the old bytes back
+     and reads them back; it exits 1 only when they read back the same.
+     If putting them back fails, or closing the file after a full write
+     fails, it exits 3 and names the backup and the record, which stay.
+   A temporary file pqcheck cannot remove is named in a `note` line.
 4. Asks every client that reads the file: it must report reading exactly
    that file, its audit must be `protected`, and every named host in the
    file whose order differed from the default must keep its order. If one
@@ -295,7 +306,15 @@ What it writes, and where:
 
 `fix --undo` finds the user config without letting ssh read it (the
 account's home and each client's `ssh -F none -G` home), so a config ssh
-now refuses can still be undone. It restores the latest backup's content
+now refuses can still be undone. A client that reports no home gets a
+`note` line. With `--ssh <path>` it looks only in the home that client
+reports; if that client reports none, it restores nothing and exits 1 with
+the reason (run `fix --undo` without `--ssh`). Before it reads an undo
+record it applies the home and directory rules of `--apply` step 1 and 2
+(not a symlink, yours on POSIX, `pqcheck-backup` not writable by group or
+others, not a Windows system directory), and it restores only the file it
+checked: the record's target must name that same file. A target with a `..`
+element is compared by the file it reaches, not as text. It restores the latest backup's content
 byte for byte and its permission bits, and removes the backup. It does not
 restore an ACL, owner or extended attribute: on POSIX the file `--apply`
 wrote is a new file and had already lost them; on Windows the file is
@@ -316,7 +335,9 @@ scan missed may run once (see "How pqcheck runs your ssh").
 `--ssh <path>` limits `fix` to the file that client reads; other found
 clients that read the same file still count.
 
-What it does not prove: the result covers the clients pqcheck found and
+What it does not prove: the Windows partial-write paths (write back, read
+back, close) are tested with injected failures on every system, not with a
+failing disk. The result covers the clients pqcheck found and
 hosts without settings of their own; `verify ssh <host>` shows what a
 server negotiates. `fix` opens no network connection.
 
