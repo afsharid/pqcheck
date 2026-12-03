@@ -63,6 +63,11 @@ jobs:
             sleep 10
           done
           exit 1
+      # The wrong-protected report on bd1f658: $HOME elsewhere or unset must
+      # not make audit read the wrong user config. Real OpenSSH, no network.
+      - name: account home repro (Docker)
+        if: runner.os == 'Linux'
+        run: scripts/account-home-repro.sh
       # Information only: the server may change. Exit 0 or 1 passes.
       - name: verify tls github.com (information)
         shell: bash
@@ -80,19 +85,29 @@ jobs:
         run: |
           Get-Command ssh -All | Format-Table -AutoSize Source, Version
           $builtin = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-          if (Test-Path $builtin) {
-            # ssh -V writes to stderr; 2>&1 keeps it in the log.
-            & $builtin -V 2>&1 | Write-Output
-            if ($LASTEXITCODE -ne 0) { Write-Output "ssh -V exit $LASTEXITCODE"; exit 1 }
-            $kex = & $builtin -Q kex
-            if ($LASTEXITCODE -ne 0 -or -not $kex) { Write-Output "ssh -Q kex exit $LASTEXITCODE or empty"; exit 1 }
-            $kex | Write-Output
-            $g = & $builtin -G pqcheck.invalid 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $g) { Write-Output "ssh -G exit $LASTEXITCODE or empty"; exit 1 }
-            $g | Select-String '^kexalgorithms '
-          } else {
-            Write-Output "no $builtin"
+          if (-not (Test-Path $builtin)) { Write-Output "no $builtin"; exit 1 }
+          # ssh -V writes to stderr; 2>&1 keeps it in the log.
+          & $builtin -V 2>&1 | Write-Output
+          if ($LASTEXITCODE -ne 0) { Write-Output "ssh -V exit $LASTEXITCODE"; exit 1 }
+          $kex = & $builtin -Q kex
+          if ($LASTEXITCODE -ne 0 -or -not $kex) { Write-Output "ssh -Q kex exit $LASTEXITCODE or empty"; exit 1 }
+          $kex | Write-Output
+          $g = & $builtin -G pqcheck.invalid 2>$null
+          if ($LASTEXITCODE -ne 0 -or -not $g) { Write-Output "ssh -G exit $LASTEXITCODE or empty"; exit 1 }
+          $line = $g | Select-String '^kexalgorithms '
+          if (-not $line) { Write-Output "no kexalgorithms line in ssh -G output"; exit 1 }
+          $line | Write-Output
+          # Evidence for docs/FACTS.md: the release line and the config
+          # files each client logs with -v, which audit relies on.
+          $git = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr\bin\ssh.exe'
+          foreach ($c in @($builtin, $git)) {
+            if (-not (Test-Path $c)) { Write-Output "no $c"; continue }
+            Write-Output "== $c -v -G"
+            & $c -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | Select-String '^debug1: (OpenSSH_|Reading configuration data )' | Write-Output
           }
+          $nss = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'etc\nsswitch.conf'
+          if (Test-Path $nss) { Write-Output "== $nss"; Get-Content $nss | Select-String '^db_home' | Write-Output }
+          Write-Output "HOME=$env:HOME USERPROFILE=$env:USERPROFILE"
           ./pqcheck-ci.exe audit --json | Tee-Object -FilePath audit-pwsh.json
           $code = $LASTEXITCODE
           Write-Output "exit code: $code"
