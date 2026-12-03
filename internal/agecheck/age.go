@@ -235,7 +235,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	var seen []string   // evidence per file read
 	var blocks []string // why a file was not judged
 	total := counts{by: map[string]int{}}
-	done := map[string]bool{}
+	done := readSet{paths: map[string]bool{}}
 	for _, l := range locations {
 		p, err := l.path(s)
 		switch {
@@ -246,10 +246,9 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 			blocks = append(blocks, l.tool+": "+err.Error())
 			continue
 		}
-		if done[p] {
+		if !done.add(s.Path(p)) {
 			continue
 		}
-		done[p] = true
 		data, err := regfile.ReadFile(s.Path(p), maxFile)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
@@ -297,6 +296,34 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	}
 	f.Detail = strings.Join(parts, "; ") + ". " + limits
 	return []finding.Finding{f}
+}
+
+// readSet holds the files already read, so a file two locations name is
+// judged once: two spellings of one path (/ and \ on Windows, a "."
+// element) or a symlink to it.
+type readSet struct {
+	infos []os.FileInfo
+	paths map[string]bool
+}
+
+// add reports whether local is a file not read yet, and records it. A file
+// that can be stat'ed (through symlinks) is compared by identity
+// (os.SameFile); any other by its cleaned path.
+func (r *readSet) add(local string) bool {
+	key := filepath.Clean(local)
+	if r.paths[key] {
+		return false
+	}
+	if fi, err := os.Stat(local); err == nil {
+		for _, o := range r.infos {
+			if os.SameFile(o, fi) {
+				return false
+			}
+		}
+		r.infos = append(r.infos, fi)
+	}
+	r.paths[key] = true
+	return true
 }
 
 // reason gives an error's cause without its text, which for an
