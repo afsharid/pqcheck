@@ -91,6 +91,7 @@ func Audit(ctx context.Context, opts Options) []finding.Finding {
 
 func auditClient(ctx context.Context, path string, opts Options) finding.Finding {
 	version, _ := Version(ctx, path)
+	opts.probes = []string{placeholderA, placeholderB}
 	f := func() finding.Finding {
 		a, err := Resolve(ctx, path, placeholderA, opts, noCanonicalize...)
 		if err != nil {
@@ -116,7 +117,7 @@ func unknownDetail(err error) string {
 	if errors.Is(err, errNoSSH) {
 		return errNoSSH.Error()
 	}
-	if errors.Is(err, errMatchExec) {
+	if errors.Is(err, errMatchExec) || errors.Is(err, errProbeMatch) || errors.Is(err, errInclude) {
 		return err.Error()
 	}
 	return "could not read the effective SSH configuration: " + err.Error()

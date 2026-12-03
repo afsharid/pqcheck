@@ -2,6 +2,7 @@ package sshcheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -44,6 +45,20 @@ var includeSpellings = map[string]string{
 	"bracket glob":        "Include {dir}/[!x]*",
 }
 
+// plainIncludes are the spellings whose Include the prescan must resolve
+// and read itself: there a refusal must be errMatchExec.
+var plainIncludes = map[string]bool{"include dquote": true, "include squote": true,
+	"windows backslash": true, "windows upper glob": true}
+
+func init() {
+	if runtime.GOOS == "windows" {
+		// {incbs} is {inc} with backslashes, {incnodrive} without "C:".
+		includeSpellings["windows backslash"] = "Include {incbs}"
+		includeSpellings["windows driveless"] = "Include {incnodrive}"
+		includeSpellings["windows upper glob"] = "Include {dir}/A*"
+	}
+}
+
 // matchExecConfigs writes one config per spelling; each would create its
 // own marker file.
 func matchExecConfigs(t *testing.T) map[string][2]string {
@@ -74,7 +89,12 @@ func matchExecConfigs(t *testing.T) map[string][2]string {
 				t.Fatal(err)
 			}
 		}
-		body := strings.NewReplacer("{inc}", inc, "{dir}", sub).Replace(tmpl) + "\n"
+		nodrive := inc
+		if len(inc) > 2 && inc[1] == ':' {
+			nodrive = inc[2:]
+		}
+		body := strings.NewReplacer("{incbs}", filepath.FromSlash(inc), "{incnodrive}", nodrive,
+			"{inc}", inc, "{dir}", sub).Replace(tmpl) + "\n"
 		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -114,8 +134,13 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 				// Strict on every system: a spelling this client runs must be
 				// refused by the prescan itself, so no other guard is needed.
 				if ran {
-					if perr := prescan(c, cfg); perr == nil {
+					perr := prescan(c, cfg)
+					switch {
+					case perr == nil:
 						t.Errorf("%s: %s runs this spelling, but prescan returned nil", name, c)
+					case plainIncludes[name] && !errors.Is(perr, errMatchExec):
+						// The prescan must have read the very file ssh read.
+						t.Errorf("%s: %s runs this spelling; prescan = %v, want errMatchExec", name, c, perr)
 					}
 				}
 			}
@@ -165,6 +190,45 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 			fs := Audit(ctx, Options{ConfigFile: plain, Clients: []string{c}})
 			if len(fs) != 1 || fs[0].Status != finding.Unprotected || !strings.HasPrefix(fs[0].Evidence, "first preference: curve25519-sha256") {
 				t.Errorf("plain config: got %+v", fs)
+			}
+		})
+	}
+}
+
+// Host or Match patterns that name the probe hosts made audit report a
+// wrong protected (found by review on 523e0ec). With each, real ssh gives
+// example.com curve25519-sha256 but the probes mlkem768x25519-sha256.
+func TestRealSSHProbePatterns(t *testing.T) {
+	tail := "\n    KexAlgorithms mlkem768x25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n"
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			run := func(head string) finding.Finding {
+				cfg := filepath.ToSlash(filepath.Join(t.TempDir(), "config"))
+				if err := os.WriteFile(cfg, []byte(head+tail), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fs := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})
+				if len(fs) != 1 {
+					t.Fatalf("%q: %d findings", head, len(fs))
+				}
+				return fs[0]
+			}
+			for _, head := range []string{
+				"Host pqcheck.invalid pqcheckdefaultprobe",
+				"Host p*",
+				"Match host=pq*",
+				"Match host \"pq*,x\"",
+			} {
+				if f := run(head); f.Status != finding.Unknown || !strings.Contains(f.Detail, "probe name") {
+					t.Errorf("%q: got %+v", head, f)
+				}
+			}
+			// Control: a block for another host leaves the default classical.
+			if f := run("Host github.com"); f.Status != finding.Unprotected ||
+				!strings.HasPrefix(f.Evidence, "first preference: curve25519-sha256") {
+				t.Errorf("control: got %+v", f)
 			}
 		})
 	}

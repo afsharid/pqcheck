@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -23,6 +24,10 @@ type Options struct {
 	Clients []string
 	// skipPrescan leaves only the environment guard in place. Tests use it.
 	skipPrescan bool
+	// probes are the placeholder names audit asks ssh -G about. The prescan
+	// then also refuses any Host or Match pattern other than "*" that
+	// matches one of them.
+	probes []string
 }
 
 // Client is what one OpenSSH client reports about its effective
@@ -107,7 +112,7 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 		return Client{}, fmt.Errorf("invalid host %q", host)
 	}
 	if !opts.skipPrescan {
-		if err := prescan(path, opts.ConfigFile); err != nil {
+		if err := prescanProbes(path, opts.ConfigFile, opts.probes); err != nil {
 			return Client{}, err
 		}
 	}
@@ -220,18 +225,33 @@ func configRoots(sshPath, configFile string) []configRoot {
 	return roots
 }
 
+// scanGOOS selects the Windows or POSIX path rules of the prescan. Tests
+// set it to run either rule set on any system.
+var scanGOOS = runtime.GOOS
+
+// errProbeMatch reports a Host or Match pattern that names audit's
+// placeholder host, so the placeholder's order is not the default.
+var errProbeMatch = errors.New("a Host or Match pattern matches pqcheck's probe name; the default cannot be observed")
+
 // prescan looks for "Match ... exec" in the files the client reads,
 // following Include. It runs nothing.
-func prescan(sshPath, configFile string) error {
+func prescan(sshPath, configFile string) error { return prescanProbes(sshPath, configFile, nil) }
+
+func prescanProbes(sshPath, configFile string, probes []string) error {
+	sc := scanner{probes: probes}
 	for _, r := range configRoots(sshPath, configFile) {
-		if err := scanFile(r.path, r.baseDir, 0); err != nil {
+		if err := sc.file(r.path, r.baseDir, 0); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func scanFile(path, baseDir string, depth int) error {
+type scanner struct {
+	probes []string
+}
+
+func (sc scanner) file(path, baseDir string, depth int) error {
 	if depth > 16 {
 		return fmt.Errorf("ssh config Include nesting deeper than 16 at %s", path)
 	}
@@ -243,20 +263,20 @@ func scanFile(path, baseDir string, depth int) error {
 		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for n := 1; sc.Scan(); n++ {
-		pats, err := scanLine(sc.Text())
+	bs := bufio.NewScanner(f)
+	bs.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for n := 1; bs.Scan(); n++ {
+		pats, err := sc.line(bs.Text())
 		if err != nil {
 			return fmt.Errorf("%w (%s line %d)", err, path, n)
 		}
 		for _, pat := range pats {
-			if err := scanInclude(pat, baseDir, depth); err != nil {
+			if err := sc.include(pat, baseDir, depth); err != nil {
 				return err
 			}
 		}
 	}
-	if err := sc.Err(); err != nil {
+	if err := bs.Err(); err != nil {
 		return fmt.Errorf("cannot read ssh config %s: %w", path, err)
 	}
 	return nil
@@ -265,7 +285,10 @@ func scanFile(path, baseDir string, depth int) error {
 // errInclude reports an Include line outside the plain form pqcheck reads.
 var errInclude = errors.New("cannot resolve an ssh config Include line without ssh's own parser")
 
-// scanLine checks one config line and returns the Include patterns on it.
+// scanLine checks one config line without probe names.
+func scanLine(raw string) ([]string, error) { return scanner{}.line(raw) }
+
+// line checks one config line and returns the Include patterns on it.
 //
 // It does not imitate OpenSSH's parser; it accepts a superset of what that
 // parser would run. In OpenSSH (V_10_5_P1) process_config_line_depth takes
@@ -277,22 +300,74 @@ var errInclude = errors.New("cannot resolve an ssh config Include line without s
 // "exec" anywhere is refused, and an Include must be in one plain form or
 // the result is unknown. A false alarm costs an unknown; a miss runs a
 // command.
-func scanLine(raw string) ([]string, error) {
+func (sc scanner) line(raw string) ([]string, error) {
 	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
 		return nil, nil
 	}
 	norm := strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
 	norm = strings.TrimLeft(norm, " \t\r=")
-	switch {
-	case strings.HasPrefix(norm, "match"):
-		if strings.Contains(norm[len("match"):], "exec") {
-			return nil, errMatchExec
+	if strings.HasPrefix(norm, "match") && strings.Contains(norm[len("match"):], "exec") {
+		return nil, errMatchExec
+	}
+	for _, kw := range []string{"host", "match"} {
+		if strings.HasPrefix(norm, kw) {
+			if err := sc.probeCheck(norm[len(kw):]); err != nil {
+				return nil, err
+			}
 		}
-		return nil, nil
-	case strings.HasPrefix(norm, "include"):
-		return plainInclude(raw)
+	}
+	if strings.HasPrefix(norm, "include") {
+		return plainInclude(raw, scanGOOS)
 	}
 	return nil, nil
+}
+
+// probeCheck applies audit's rule to the text after a "host" or "match"
+// prefix. Every line with that prefix counts, HostName and
+// HostKeyAlgorithms too (a false alarm costs an unknown). The text is cut at
+// space, tab, CR, ',' and '='; leading '!' are dropped; any part other than
+// "*" that matches a probe name the way OpenSSH's match_pattern does
+// (match.c: '*' any run, '?' one character; match_pattern_list lowercases
+// the pattern) refuses the line.
+func (sc scanner) probeCheck(rest string) error {
+	if len(sc.probes) == 0 {
+		return nil
+	}
+	parts := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\r' || r == ',' || r == '='
+	})
+	for _, p := range parts {
+		p = strings.TrimLeft(p, "!")
+		if p == "" || p == "*" {
+			continue
+		}
+		for _, name := range sc.probes {
+			if wildMatch(p, strings.ToLower(name)) {
+				return fmt.Errorf("%w (pattern %q, probe name %s)", errProbeMatch, p, name)
+			}
+		}
+	}
+	return nil
+}
+
+// wildMatch reports whether pattern, with '*' for any run and '?' for one
+// byte and every other byte literal, matches all of s.
+func wildMatch(pattern, s string) bool {
+	if pattern == "" {
+		return s == ""
+	}
+	switch pattern[0] {
+	case '*':
+		for i := 0; i <= len(s); i++ {
+			if wildMatch(pattern[1:], s[i:]) {
+				return true
+			}
+		}
+		return false
+	case '?':
+		return s != "" && wildMatch(pattern[1:], s[1:])
+	}
+	return s != "" && s[0] == pattern[0] && wildMatch(pattern[1:], s[1:])
 }
 
 // plainInclude accepts only: leading space or tab, an unquoted Include
@@ -305,8 +380,8 @@ func scanLine(raw string) ([]string, error) {
 // After these exclusions a pattern holds no '[' and, outside Windows, no
 // backslash, so its only wildcards are '*' and '?'. For those
 // filepath.Glob matches a superset of glob(3): it also matches names that
-// start with a dot.
-func plainInclude(raw string) ([]string, error) {
+// start with a dot. On Windows foldCase makes the match case-insensitive.
+func plainInclude(raw, goos string) ([]string, error) {
 	fail := func(why string) ([]string, error) {
 		return nil, fmt.Errorf("%w (%s): %q", errInclude, why, raw)
 	}
@@ -321,9 +396,11 @@ func plainInclude(raw string) ([]string, error) {
 	switch {
 	case strings.ContainsAny(raw, "[%"), strings.Contains(raw, "${"):
 		return fail("pattern, token or variable pqcheck does not expand")
-	case runtime.GOOS != "windows" && strings.Contains(raw, `\`):
+	case strings.Contains(strings.ToLower(raw), "__programdata__"):
+		return fail("Win32-OpenSSH __PROGRAMDATA__ placeholder")
+	case goos != "windows" && strings.Contains(raw, `\`):
 		return fail("backslash")
-	case runtime.GOOS == "windows" && (strings.Contains(raw, `\\`) || strings.Contains(raw, `\"`) ||
+	case goos == "windows" && (strings.Contains(raw, `\\`) || strings.Contains(raw, `\"`) ||
 		strings.Contains(raw, `\'`) || strings.Contains(raw, `\ `)):
 		return fail("backslash escape")
 	}
@@ -371,12 +448,8 @@ func plainInclude(raw string) ([]string, error) {
 				return fail("quote or '=' inside an argument")
 			}
 		}
-		if strings.Contains(arg, "~") && !strings.HasPrefix(arg, "~/") &&
-			!(runtime.GOOS == "windows" && strings.HasPrefix(arg, `~\`)) {
-			return fail("~ form")
-		}
-		if strings.HasPrefix(arg, "~") && strings.Contains(arg[1:], "~") {
-			return fail("~ form")
+		if why := includeArgProblem(arg, goos); why != "" {
+			return fail(why)
 		}
 		args = append(args, arg)
 		rest = strings.TrimLeft(rest, " \t")
@@ -387,19 +460,91 @@ func plainInclude(raw string) ([]string, error) {
 	return args, nil
 }
 
-func scanInclude(pat, baseDir string, depth int) error {
+// includeArgProblem checks one Include path. A '~' is special only as the
+// first character, as in glob(3) GLOB_TILDE (openbsd-compat/glob.c
+// globtilde); "~/" (and "~\" on Windows) means the home directory, any other
+// leading '~' form is refused, and a '~' elsewhere is an ordinary character.
+// On Windows only three forms are read: a drive path ("X:\" or "X:/"), a
+// home path, or a relative path that starts with no slash and holds no ':'.
+// A rooted path without a drive is not absolute to filepath and would be
+// joined to the wrong directory.
+func includeArgProblem(arg, goos string) string {
+	if strings.HasPrefix(arg, "~") {
+		if strings.HasPrefix(arg, "~/") || goos == "windows" && strings.HasPrefix(arg, `~\`) {
+			return ""
+		}
+		return "~ form"
+	}
+	if goos != "windows" {
+		return ""
+	}
+	if isDrivePath(arg) {
+		return ""
+	}
+	if strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, `\`) || strings.Contains(arg, ":") {
+		return "Windows path form"
+	}
+	return ""
+}
+
+func isDrivePath(p string) bool {
+	if len(p) < 3 || p[1] != ':' || (p[2] != '/' && p[2] != '\\') {
+		return false
+	}
+	c := p[0] | 0x20
+	return c >= 'a' && c <= 'z'
+}
+
+// foldCase turns every ASCII letter of each path component that holds '*'
+// or '?' into a [xX] class, so filepath.Glob matches those components
+// case-insensitively, as Windows file names compare. Components without a
+// wildcard stay literal: filepath.Glob then opens them as a path, which also
+// finds 8.3 short names such as RUNNER~1 that a directory listing would not
+// show. The input holds no '[' (plainInclude refuses it), so the classes it
+// makes are the only ones.
+func foldCase(pat string) string {
+	var b strings.Builder
+	start := 0
+	for i := 0; i <= len(pat); i++ {
+		if i < len(pat) && pat[i] != '/' && pat[i] != '\\' {
+			continue
+		}
+		comp := pat[start:i]
+		if strings.ContainsAny(comp, "*?") {
+			for _, r := range comp {
+				if lo, up := unicode.ToLower(r), unicode.ToUpper(r); r < 0x80 && lo != up {
+					b.WriteString("[" + string(lo) + string(up) + "]")
+					continue
+				}
+				b.WriteRune(r)
+			}
+		} else {
+			b.WriteString(comp)
+		}
+		if i < len(pat) {
+			b.WriteByte(pat[i])
+		}
+		start = i + 1
+	}
+	return b.String()
+}
+
+func (sc scanner) include(pat, baseDir string, depth int) error {
 	if strings.HasPrefix(pat, "~") {
 		home, _ := os.UserHomeDir()
 		pat = filepath.Join(home, pat[2:])
 	} else if !filepath.IsAbs(pat) {
 		pat = filepath.Join(baseDir, pat)
 	}
+	if scanGOOS == "windows" {
+		pat = foldCase(pat)
+	}
 	matches, err := filepath.Glob(pat)
 	if err != nil {
 		return fmt.Errorf("%w: bad pattern %q: %v", errInclude, pat, err)
 	}
 	for _, m := range matches {
-		if err := scanFile(m, baseDir, depth+1); err != nil {
+		if err := sc.file(m, baseDir, depth+1); err != nil {
 			return err
 		}
 	}
