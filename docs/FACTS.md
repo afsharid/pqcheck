@@ -824,8 +824,8 @@ Homebrew ssh is not installed on this Mac; not run.
   always have `os.ModeIrregular` set"; at `winsymlink=0` "mount points are
   treated as symlinks". Either way `Mode().Type()` of a junction is not
   `ModeDir`, which `plainDir` (`internal/sshcheck/fixwrite.go`) refuses.
-  Not yet run on Windows here: `TestFixFakeJunctionTarget` makes a real
-  junction with `mklink /J` in CI.
+  `TestFixFakeJunctionTarget` (a real `mklink /J` junction) passed on the
+  Windows runner in run 47161915989.
 
 ### CI runner, Windows (run 47147812867, 2026-12-03, commit 3c0effd)
 
@@ -952,37 +952,63 @@ https://github.com/afsharid/pqcheck/actions/runs/47155147454; logs from
   classical default from `/etc/ssh/ssh_config.d`) the step's script went
   `before: unprotected` → apply → `after apply: protected` → undo, exit 0.
 
+### CI run 47161915989 (2026-12-03, commit 6316483)
+
+https://github.com/afsharid/pqcheck/actions/runs/47161915989, all three
+jobs green; Go `go1.26.0` on every runner (`setup-go` from `go.mod`).
+
+- Windows (job 144451456603), step "Windows ssh clients":
+  - `C:\Windows\System32\OpenSSH\ssh.exe -F none -o CanonicalizeHostname=no -G pqcheck.invalid: exit 0`,
+    `kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,…`
+    (no hybrid), `userknownhostsfile C:\Users\runneradmin/.ssh/known_hosts C:\Users\runneradmin/.ssh/known_hosts2`.
+  - `C:\Program Files\Git\usr\bin\ssh.exe … : exit 0`,
+    `kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,…`,
+    `userknownhostsfile /c/Users/runneradmin/.ssh/known_hosts /c/Users/runneradmin/.ssh/known_hosts2`.
+- Windows, `go test`: `TestFixFakeJunctionTarget` PASS (a real `mklink /J`
+  junction is refused); `TestPlainDir` PASS; `TestFixFakeSymlinkTarget`
+  and `TestCoverSymlink` PASS without a skip, so `os.Symlink` works for
+  the runner account (`symlinkOrSkip` did not skip).
+  `TestClientHomeRealSSH`: Git's ssh with `HOME` under `%TEMP%` gives
+  `clientHome "", ssh -F none -G: cannot map /tmp/TestClientHomeRealSSH989871535/001/.ssh/known_hosts`,
+  as `9a13958` intends.
+- Windows, step "fix end to end (Windows, Git ssh)", `HOME=D:/a/_temp/pqfix-home`
+  exported in Git's bash, `pqcheck-ci.exe` run from that bash:
+  `ssh user config: d:/a/_temp/pqfix-home/.ssh/config (path observed)`,
+  before `unprotected`, apply, `after apply: protected (first preference:
+  mlkem768x25519-sha256; …)`, undo, `cmp` equal: "Windows Git ssh round
+  trip ok". At `6316483` `localPath` gives `d:/…` (lower-case letter,
+  forward slashes) only for a logged `/d/…` path, so Git's ssh logged its
+  user config as `/d/a/_temp/pqfix-home/.ssh/config`: it follows `HOME`
+  when a Windows program (pqcheck) starts it. In the same step Git's ssh
+  started directly from bash logged only `/etc/ssh/ssh_config` and gave
+  `userknownhostsfile /c/Users/runneradmin/…`; why (a `D:/…` value in an
+  MSYS parent's environment, not converted) was not checked.
+- macOS (job 144451456362): "before: unprotected (first preference:
+  ecdh-sha2-nistp256; …)", "after apply: protected (first preference:
+  mlkem768x25519-sha256; …)", "macOS runner round trip ok"; target
+  `/Users/runner/.ssh/config (path ssh -F none -G userknownhostsfile)`.
+
 ## Unverified
 
 Check each before relying on it.
 
-- Win32-OpenSSH: whether it accepts `-F none`, and the `kexalgorithms`
-  line of its built-in default (fix orders by it). Indirect only: in run
-  47155147454 `TestClientHomeRealSSH` logged `clientHome
-  "C:\\Users\\runneradmin", <nil>` for `C:\Windows\System32\OpenSSH\ssh.exe`,
-  which at `0ea842d` needs `-F none -v -G` to exit 0. The step "Windows
-  ssh clients" prints the exit code and both lines from the next run on.
-  Without `-F none`, pqcheck takes the home from the account database and
-  the hybrid order from its table.
-- Git for Windows' ssh with a temporary `HOME` end to end (the step "fix
-  end to end (Windows, Git ssh)"): not yet run to the end; run 47155147454
-  stopped at `go test` before it.
+- Win32-OpenSSH accepts `-F none` and gives its built-in default on the
+  Windows Server 2025 image (run 47161915989, above); other Windows builds
+  are not checked.
 - The first OpenSSH release that accepts a `^` prefix in `KexAlgorithms`
   was not looked up. `fix` writes `^…` only when the line had no prefix
   (new line) or already had `^`, and a client that refuses it fails the
   check after the write, which rolls the change back.
 
-- Windows: the path form Win32-OpenSSH and Git for Windows' ssh use in
-  `Reading configuration data` for a user config (`C:\…`, `/c/…`) and for
-  Win32's system file (`__PROGRAMDATA__` or resolved). Run 47147812867
-  showed the release line forms and Git's `/etc/ssh/ssh_config` only (see
-  "CI runner, Windows (run 47147812867…)").
-- Git for Windows' ssh: whether its user config follows `$HOME`. Its
-  `nsswitch.conf` on the runner says `db_home: env windows cygwin desc`
-  (run 47147812867), `env` takes `$HOME` first (uinfo.cc), and its
-  `userknownhostsfile` followed `HOME` in run 47155147454 (above), but no
-  run has yet shown ssh reading a config under a `$HOME` it was given;
-  pqcheck treats a user file ssh does not report reading as `unknown`.
+- Windows: the path form Win32-OpenSSH uses in `Reading configuration
+  data` for a user config (`C:\…` or `C:/…`) and for its system file
+  (`__PROGRAMDATA__` or resolved). Git's ssh logs `/d/…` (run
+  47161915989, inferred from pqcheck's mapping, above).
+- Git for Windows' ssh: why, started directly from Git's bash with
+  `HOME=D:/a/…`, it read no user config and expanded `~` to
+  `/c/Users/runneradmin` (run 47161915989), while started by pqcheck with
+  the same `HOME` it read `/d/a/…/.ssh/config`. pqcheck asks ssh, so its
+  answer follows what ssh does in either case.
 
 - Windows 11: which OpenSSH version ships in-box, and whether it offers
   `mlkem768x25519-sha256`. Microsoft does not publish the version string (no
