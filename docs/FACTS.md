@@ -1436,16 +1436,22 @@ client connecting from a home with a space.
 
 ### Host key sources pqcheck does not read (read and observed 2026-12-04)
 
-`unreadHostKeySources` (`internal/sshcheck/verify.go`) lists the `ssh -G`
-settings that let ssh refuse, or record another, host key from a source
-pqcheck does not read. With one set (not empty, not `none`) a key that
-known_hosts matches leaves the result `unknown`, never `protected`.
-pqcheck never runs a command from them and prints neither value.
+`hostKeyMatchLimits` (`internal/sshcheck/verify.go`, `unreadHostKeySources`
+before round Y) lists the `ssh -G` settings that let ssh refuse, or record
+another, host key from a source pqcheck does not read, check more than
+the host name entry, or connect from another address. With one set (the
+predicate column) a key that known_hosts matches leaves the result
+`unknown`, never `protected`; a classical result stays `unprotected`.
+pqcheck never runs a command from them and prints no value.
 
-| `ssh -G` key | Source | pqcheck's note |
-|---|---|---|
-| `revokedhostkeys` | "Keys listed in this file will be refused for host authentication" ([ssh_config.5 L1846-L1848 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1846-L1848)) | `RevokedHostKeys is set; pqcheck does not read it` |
-| `knownhostscommand` | "a command to use to obtain a list of host keys, in addition to those listed in UserKnownHostsFile and GlobalKnownHostsFile … in identical format to the usual files" ([ssh_config.5 L1338-L1349](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1338-L1349)) | `KnownHostsCommand is set; pqcheck does not run it` |
+| `ssh -G` key | Set when | Source | pqcheck's note |
+|---|---|---|---|
+| `revokedhostkeys` | not empty, not `none` | "Keys listed in this file will be refused for host authentication" ([ssh_config.5 L1846-L1848 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1846-L1848)) | `RevokedHostKeys is set; pqcheck does not read it` |
+| `knownhostscommand` | not empty, not `none` | "a command to use to obtain a list of host keys, in addition to those listed in UserKnownHostsFile and GlobalKnownHostsFile … in identical format to the usual files" ([ssh_config.5 L1338-L1349](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1338-L1349)) | `KnownHostsCommand is set; pqcheck does not run it` |
+| `gssapikeyexchange` | `yes` | Debian's GSSAPI patch: "Specifies whether key exchange based on GSSAPI may be used. … When using GSSAPI key exchange the server need not have a host key" ([Debian bookworm ssh_config(5)](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html)); its `gss-*` methods are not in `kexalgorithms` | `GSSAPIKeyExchange is yes; ssh may then run a GSSAPI key exchange, which pqcheck does not` |
+| `checkhostip` | `yes` | "ssh(1) will additionally check the host IP address in the known_hosts file" ([ssh_config.5 at d01efaa](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5), `CheckHostIP`) | `CheckHostIP is yes; ssh then also checks the server's address in known_hosts, and pqcheck does not` |
+| `bindaddress` | not empty, not `none` | "Use the specified address on the local machine as the source address of the connection" (same page, `BindAddress`) | `BindAddress is set; ssh connects from that address and pqcheck does not` |
+| `bindinterface` | not empty, not `none` | "Use the address of the specified interface on the local machine as the source address of the connection" (same page, `BindInterface`) | `BindInterface is set; ssh connects from that interface and pqcheck does not` |
 
 Observed 2026-12-04, Docker `--network none`, in
 `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
@@ -1458,11 +1464,21 @@ prints `WARNING: REVOKED HOST KEY DETECTED!` and
 `knownhostscommand` line and ssh goes on to authentication. Before round X
 (X3) pqcheck ignored `knownhostscommand` and gave `protected`.
 
-Not in the table, unverified: `CheckHostIP yes` makes ssh look up the
-server's address in known_hosts too (and run `KnownHostsCommand` once
-more, L1355-L1360 above), and pqcheck does not; whether a differing or
-revoked address entry makes ssh refuse a key the host name entry matches
-was not observed.
+`ssh -G` lines observed 2026-12-04 with the setup of "Host key order"
+below, the same in `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1
+Debian-2+deb12u10`) and `golang:1.27` (`OpenSSH_10.0p2 Debian-7+deb13u4`):
+`ssh -G -F none t` prints `checkhostip no` and `gssapikeyexchange no` and
+no `bindaddress` or `bindinterface` line; with `CheckHostIP yes`,
+`BindAddress 127.0.0.1` and `BindInterface lo` it prints `checkhostip
+yes`, `bindaddress 127.0.0.1` and `bindinterface lo`; with
+`GSSAPIKeyExchange yes` it prints `gssapikeyexchange yes`. Both are Debian
+builds; a client without the GSSAPI patch prints no `gssapikeyexchange`
+line, which pqcheck reads as not set.
+
+Unverified: whether a differing or revoked address entry makes ssh refuse
+a key the host name entry matches with `CheckHostIP yes` (which also runs
+`KnownHostsCommand` once more, L1355-L1360 above) was not observed; the
+row makes the result `unknown` either way.
 
 ### POSIX known_hosts paths on Windows (2026-12-04)
 

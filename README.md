@@ -489,7 +489,11 @@ Limits:
   With `RevokedHostKeys` set, a hybrid result is `unknown`, because pqcheck
   does not read that file; with `KnownHostsCommand` set it is `unknown` too,
   because pqcheck never runs that command, which may revoke the key or
-  record another. Rules it does not apply: `CheckHostIP`,
+  record another. It is `unknown` as well with `GSSAPIKeyExchange yes`
+  (ssh may run a GSSAPI key exchange instead), `CheckHostIP yes` (ssh also
+  checks the server's address in known_hosts) and `BindAddress` or
+  `BindInterface` set (ssh connects from another local address). A
+  classical result stays `unprotected`. A rule it does not apply:
   `VerifyHostKeyDNS`.
 - OpenSSH offers the host key algorithms of the key types known_hosts
   holds for the host first only when `HostKeyAlgorithms` is not set or

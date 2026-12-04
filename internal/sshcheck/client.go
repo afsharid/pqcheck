@@ -52,6 +52,12 @@ type Client struct {
 	KnownHostsCommand     string   // knownhostscommand, "none" or a command pqcheck never runs
 	RequiredRSASize       int      // requiredrsasize, 0 if absent
 	CASignatureAlgorithms []string // casignaturealgorithms, nil if absent
+	// Settings that keep a known_hosts match from proving the host key
+	// ssh would accept (hostKeyMatchLimits).
+	GSSAPIKeyExchange string // gssapikeyexchange, a Debian patch; "" if absent
+	CheckHostIP       string // checkhostip, "" if absent
+	BindAddress       string // bindaddress, "" if absent
+	BindInterface     string // bindinterface, "" if absent
 	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
 	// of Git for Windows' ssh (scanner.localPath).
 	sshPath string
@@ -333,6 +339,14 @@ func ParseG(out string) Client {
 			c.RevokedHostKeys = value
 		case "knownhostscommand":
 			c.KnownHostsCommand = value
+		case "gssapikeyexchange":
+			c.GSSAPIKeyExchange = value
+		case "checkhostip":
+			c.CheckHostIP = value
+		case "bindaddress":
+			c.BindAddress = value
+		case "bindinterface":
+			c.BindInterface = value
 		case "requiredrsasize":
 			c.RequiredRSASize, _ = strconv.Atoi(value)
 		case "casignaturealgorithms":

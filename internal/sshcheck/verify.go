@@ -480,28 +480,48 @@ func applyHostKeyRules(c Client, key ssh.PublicKey, hc hostCheck) hostCheck {
 		}
 	}
 	if hc.state == khMatch {
-		for _, u := range unreadHostKeySources {
-			if v := u.value(c); v != "" && !strings.EqualFold(v, "none") {
-				return hostCheck{khUnchecked, hc.note + "; " + u.note}
+		for _, l := range hostKeyMatchLimits {
+			if l.set(l.value(c)) {
+				return hostCheck{khUnchecked, hc.note + "; " + l.note}
 			}
 		}
 	}
 	return hc
 }
 
-// unreadHostKeySources are the ssh -G settings that give ssh host keys, or
-// revoke them, from a source pqcheck does not read. With one set (not
-// empty, not "none"), a key known_hosts matches is not enough for
-// protected: the source may revoke it or record another (docs/FACTS.md,
-// "Host key sources pqcheck does not read"). pqcheck never runs
-// KnownHostsCommand and prints neither value.
-var unreadHostKeySources = []struct {
+// hostKeyMatchLimits are the ssh -G settings that keep a key known_hosts
+// matches from being enough for protected: with one set, ssh may revoke
+// the key or record another from a source pqcheck does not read, check
+// more than the host name entry, or connect from another address than
+// pqcheck does (docs/FACTS.md, "Host key sources pqcheck does not read").
+// Each row is the ssh -G key, how pqcheck reads its value, when it counts
+// as set, and the note. pqcheck never runs KnownHostsCommand and prints no
+// value.
+var hostKeyMatchLimits = []struct {
+	key   string
 	value func(Client) string
+	set   func(string) bool
 	note  string
 }{
-	{func(c Client) string { return c.RevokedHostKeys }, "RevokedHostKeys is set; pqcheck does not read it"},
-	{func(c Client) string { return c.KnownHostsCommand }, "KnownHostsCommand is set; pqcheck does not run it"},
+	{"revokedhostkeys", func(c Client) string { return c.RevokedHostKeys }, notNone,
+		"RevokedHostKeys is set; pqcheck does not read it"},
+	{"knownhostscommand", func(c Client) string { return c.KnownHostsCommand }, notNone,
+		"KnownHostsCommand is set; pqcheck does not run it"},
+	{"gssapikeyexchange", func(c Client) string { return c.GSSAPIKeyExchange }, isYes,
+		"GSSAPIKeyExchange is yes; ssh may then run a GSSAPI key exchange, which pqcheck does not"},
+	{"checkhostip", func(c Client) string { return c.CheckHostIP }, isYes,
+		"CheckHostIP is yes; ssh then also checks the server's address in known_hosts, and pqcheck does not"},
+	{"bindaddress", func(c Client) string { return c.BindAddress }, notNone,
+		"BindAddress is set; ssh connects from that address and pqcheck does not"},
+	{"bindinterface", func(c Client) string { return c.BindInterface }, notNone,
+		"BindInterface is set; ssh connects from that interface and pqcheck does not"},
 }
+
+// notNone reports a value that is not empty and not "none".
+func notNone(v string) bool { return v != "" && !strings.EqualFold(v, "none") }
+
+// isYes reports the value "yes".
+func isYes(v string) bool { return strings.EqualFold(v, "yes") }
 
 // keyTypeOf maps a host key algorithm to the key type known_hosts stores.
 func keyTypeOf(algo string) string {
