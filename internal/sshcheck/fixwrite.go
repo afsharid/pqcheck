@@ -1188,8 +1188,12 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 		}
 		warns = append(warns, fmt.Sprintf("  warning: undo record %s cannot be used: it %s; pqcheck leaves it in place%s", rec, why, next))
 		if differs != "" {
-			msg := fmt.Sprintf("%s, the backup that --apply made, %s, so that --apply may have changed the file and pqcheck cannot tell what it wrote; pqcheck changes nothing. "+
-				"%s is the file as it was before that --apply: to restore it by hand, copy %s over %s", bak, differs, bak, bak, target)
+			msg := fmt.Sprintf("%s, the backup that --apply made, %s, so that --apply may have changed the file and pqcheck cannot tell what it wrote; pqcheck changes nothing. ", bak, differs)
+			if st := backupState(bak); st == "" {
+				msg += fmt.Sprintf("%s is the file as it was before that --apply: to restore it by hand, copy %s over %s", bak, bak, target)
+			} else {
+				msg += fmt.Sprintf("%s %s, so it cannot be copied back", bak, st)
+			}
 			if i > 0 {
 				msg += fmt.Sprintf(". The older undo record %s is not used: going back to it would skip the --apply of %s", filepath.Join(bdir, names[i-1]), rec)
 			}
@@ -1199,10 +1203,36 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 	newest := names[len(names)-1]
 	ts, _ := recordStamp(newest)
 	hint := "pqcheck leaves " + target + " as it is"
-	if bak := filepath.Join(bdir, "config."+ts+".bak"); fileThere(bak) {
+	bak := filepath.Join(bdir, "config."+ts+".bak")
+	switch st := backupState(bak); st {
+	case "":
 		hint += "; " + bak + " is the file as it was before the --apply of " + filepath.Join(bdir, newest) + ": to restore it by hand, copy it over " + target
+	case "does not exist":
+	default:
+		hint += "; the backup " + bak + " " + st + ", so it cannot be copied back"
 	}
 	return manifest{}, "", warns, fmt.Errorf("%w: no undo record pqcheck can use; %s", errRecord, hint)
+}
+
+// backupState returns "" when bak is a regular file pqcheck can open for
+// reading, the only kind it tells the user to copy back; otherwise its
+// condition, a phrase that follows its name.
+func backupState(bak string) string {
+	fi, err := os.Lstat(bak)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "does not exist"
+	case err != nil:
+		return "cannot be examined (" + err.Error() + ")"
+	case !fi.Mode().IsRegular():
+		return "is not a regular file"
+	}
+	f, err := os.Open(bak)
+	if err != nil {
+		return "cannot be read (" + err.Error() + ")"
+	}
+	f.Close()
+	return ""
 }
 
 // backupDiffers compares bak, the backup of an --apply whose undo record
