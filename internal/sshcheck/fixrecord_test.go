@@ -304,3 +304,26 @@ func TestFixFakeRecordCrashBeforeRename(t *testing.T) {
 		t.Fatalf("undo: exit %d, config %q\n%s", code, readStr(t, cfg), out)
 	}
 }
+
+// FAKE ssh. S7 of round S: the file is as it was and its backup is
+// already gone: --undo removes the record and does not say it removed a
+// backup.
+func TestFixFakeUndoAlreadyOriginalBackupGone(t *testing.T) {
+	_, cfg, bdir, fx, out, _ := appliedOnce(t)
+	rec, bak := onlyRecord(t, bdir)
+	writeFile(t, cfg, recOrig)
+	if err := os.Remove(bak); err != nil {
+		t.Fatal(err)
+	}
+	code := fx.Undo(context.Background())
+	t.Logf("exit %d\n%s", code, out)
+	if strings.Contains(out.String(), "removed the backup") {
+		t.Errorf("output says it removed the backup %s, which was already gone:\n%s", bak, out)
+	}
+	if code == FixExitOK && exists(rec) {
+		t.Errorf("exit 0 and the record %s is still there", rec)
+	}
+	if !strings.Contains(out.String(), "pqcheck removed the undo record") {
+		t.Errorf("output does not say the record went:\n%s", out)
+	}
+}
