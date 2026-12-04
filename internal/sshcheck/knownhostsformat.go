@@ -32,8 +32,9 @@ const khMaxPattern = 255
 var khMarkers = []string{"@cert-authority", "@revoked"}
 
 // khKeyTypes are the key types pqcheck reads in a known_hosts line: plain
-// public keys both OpenSSH 9.2p1 and 10.0p2 and x/crypto parse. ssh-dss
-// (dropped by OpenSSH 10.0) and certificates are left out.
+// public key types OpenSSH (sshkey.c) and x/crypto (keys.go parsePubKey)
+// both parse. ssh-dss, ML-DSA and certificate types are left out
+// (docs/FACTS.md "known_hosts line format").
 var khKeyTypes = []string{
 	ssh.KeyAlgoED25519,
 	ssh.KeyAlgoECDSA256,
