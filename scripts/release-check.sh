@@ -6,11 +6,12 @@
 # SHA256SUMS must hold no CR and exactly the names scripts/release-files.sh
 # prints, in that order and each once, each after a 64-digit lowercase hex
 # SHA-256 that matches the file, one line each, every line ending in a
-# newline (the last one too) and no empty line. install.sh and install.ps1 must equal the
-# checkout's copies byte for byte. With a third argument, the SHA-256 of
-# SHA256SUMS itself must equal it; the argument, when given, must be 64
-# lowercase hex digits, or the script refuses it (exit 2) before it looks
-# at anything else: an empty value is no reason to skip the comparison.
+# newline (the last one too), no empty line and no NUL byte. install.sh
+# and install.ps1 must equal the checkout's copies byte for byte. With a
+# third argument, the SHA-256 of SHA256SUMS itself must equal it; the
+# argument, when given, must be 64 lowercase hex digits, or the script
+# refuses it (exit 2) before it looks at anything else: an empty value is
+# no reason to skip the comparison.
 #
 # On success the only line on stdout is "sums=<SHA-256 of SHA256SUMS>",
 # ready for $GITHUB_OUTPUT; everything else goes to stderr. Exit codes:
@@ -47,12 +48,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 sums=$dist/SHA256SUMS
 
 [ -f "$sums" ] || die "no $sums"
+# The last byte as hex: $(tail -c 1) alone would drop a NUL as well as a
+# newline, and a tail that fails prints nothing; neither reads as 0a.
+last=$(tail -c 1 "$sums" | od -An -tx1 | tr -d ' \t\n')
+[ "$last" = 0a ] ||
+	die "SHA256SUMS is empty or its last byte is not a newline (0a): it is ${last:-missing}"
+# A NUL: the byte count with NULs removed differs. grep's handling of
+# binary input differs between implementations, so it is not used here.
+size=$(wc -c <"$sums" | tr -d ' \t')
+nonul=$(tr -d '\000' <"$sums" | wc -c | tr -d ' \t')
+[ -n "$size" ] && [ "$size" = "$nonul" ] ||
+	die "SHA256SUMS holds a NUL byte ($size bytes, ${nonul:-?} without NULs)"
 if grep -q "$(printf '\r')" "$sums"; then
 	die "SHA256SUMS holds a CR"
 fi
-# $(...) drops a trailing newline: empty means the last byte is one.
-[ -s "$sums" ] && [ -z "$(tail -c 1 "$sums")" ] ||
-	die "SHA256SUMS is empty or its last line does not end in a newline"
 if grep -Evq '^[0-9a-f]{64}  [^ /]+$' "$sums"; then
 	die "SHA256SUMS has a line that is not <64 lowercase hex digits><two spaces><name>"
 fi
