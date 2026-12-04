@@ -65,6 +65,8 @@ jobs:
           mkdir out
           sh scripts/release-build.sh "$VERSION" out/dist
           ls -l out/dist
+      - name: install.sh end to end in Docker (no network)
+        run: sh scripts/install-e2e.sh out/dist
       - name: reproducibility (two directories, then a negative control)
         env:
           VERSION: ${{ steps.mode.outputs.version }}
@@ -271,7 +273,6 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
-          HOMEBREW_NO_INSTALL_FROM_API: "1"
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_ANALYTICS: "1"
           HOMEBREW_NO_ENV_HINTS: "1"
@@ -284,7 +285,6 @@ jobs:
           sh scripts/release-packaging.sh "$VERSION" art/dist/SHA256SUMS \
             "$PQCHECK_BASE_URL/download/$VERSION" "file://$src" "$sum" "$RUNNER_TEMP/pkg"
           cat "$RUNNER_TEMP/pkg/homebrew/pqcheck.rb"
-          brew tap homebrew/core --force
           brew tap-new --no-git pqcheck-ci/local
           tap=$(brew --repository pqcheck-ci/local)
           cp "$RUNNER_TEMP/pkg/homebrew/pqcheck.rb" "$tap/Formula/pqcheck.rb"

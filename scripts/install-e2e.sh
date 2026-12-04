@@ -8,6 +8,8 @@
 #   scripts/install-e2e.sh [release dir]
 #
 # Without a release dir it builds one with scripts/release-build.sh.
+# The release dir is only read (SHA256SUMS and the one Linux binary);
+# other files in it are ignored and nothing is written there.
 # The images are a Debian one (dash, coreutils, curl) and an Alpine one
 # (BusyBox sh and sha256sum, curl), both run as an unprivileged user and
 # with the Docker host's own architecture.
@@ -24,6 +26,10 @@ die() {
 }
 
 [ $# -le 1 ] || die "usage: scripts/install-e2e.sh [release dir]"
+given=
+if [ $# -eq 1 ]; then
+	given=$(CDPATH= cd -- "$1" && pwd) || die "no release dir $1"
+fi
 cd "$(dirname "$0")/.."
 command -v docker >/dev/null 2>&1 || die "docker not found"
 arch=$(docker version -f '{{.Server.Arch}}') || die "docker is not running"
@@ -35,8 +41,8 @@ name=pqcheck_linux_$arch
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/pqcheck-e2e.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-if [ $# -eq 1 ]; then
-	rel=$1
+if [ -n "$given" ]; then
+	rel=$given
 else
 	rel=$work/release
 	sh scripts/release-build.sh v0.0.0 "$rel" >/dev/null
