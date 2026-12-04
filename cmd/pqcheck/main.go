@@ -30,8 +30,8 @@ const usage = `pqcheck — post-quantum protection check for personal computers
 
 Usage:
   pqcheck audit [--json]
-      Read-only. Reports each item as protected, unprotected or unknown.
-      Writes no file and opens no network connection.
+      Read-only. Reports each item as protected, capable, unprotected or
+      unknown. Writes no file and opens no network connection.
   pqcheck verify ssh [--json] [--ssh <path>] <host>
       Runs one real SSH key exchange with host and reports what was negotiated.
   pqcheck verify tls [--json] <host[:port]>
@@ -47,28 +47,38 @@ Usage:
       system and architecture. Also --version. Writes no file and opens no
       network connection.
 
+Statuses: protected means pqcheck observed post-quantum protection in use
+(a negotiated hybrid group, a key header, or a state that leaves no
+classical path). capable means the software can use it, or is set to offer
+it, and pqcheck observed no use of it. unprotected means it observed
+classical-only protection; unknown means it could observe neither. A
+version alone is never protected or capable.
+
 audit ssh: every ssh client found (each one on PATH, plus the usual install
 places) gets its own finding with its path. pqcheck reads each client's
 default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
 without their own settings. Use verify ssh for a host that has some. It runs
 each ssh it finds, PATH included: that client is what it audits. A result
 other than unknown needs pqcheck to have scanned every config file that ssh
--v reports reading.
+-v reports reading. A hybrid exchange first in that order is capable, not
+protected: it is what the client offers, not what a server chose. verify
+ssh proves a host.
 
 audit browsers: reads the version of each installed browser from files, the
 Windows registry, /usr/bin/plutil, /usr/bin/dpkg-query or /usr/bin/rpm,
 without starting it. Below the
 first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
 Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
-because a version is not an observation. Open
+never protected or capable, because a version is not an observation. Open
 https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
 Places under the home directory are skipped, and named, when the home is
 empty or relative.
 
 audit openssl: runs each openssl on PATH with version, list -kem-algorithms
-and list -signature-algorithms. protected when it lists a hybrid ML-KEM
+and list -signature-algorithms. capable when it lists a hybrid ML-KEM
 group (X25519MLKEM768 and the like); pure ML-KEM alone is unknown. That
-shows what the binary can do, not what a connection uses.
+shows what the binary can do, not what a connection uses, so it is never
+protected.
 
 audit files: age identities in the files SOPS and passage read by default
 (SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),
@@ -104,7 +114,7 @@ manage-bde -status (needs an administrator, else unknown), Linux
 /proc/self/mountinfo and /sys/class/block for a LUKS layer (no program runs).
 
 audit messaging: iMessage (macOS) and Signal Desktop, from version files
-and dpkg-query, without starting them. Never protected: a chat's protocol
+and dpkg-query, without starting them. Never protected or capable: a chat's protocol
 cannot be seen from outside the app. iMessage below macOS 14.4 is
 unprotected; everything else is unknown. Places under the home directory
 are skipped when the home is empty or relative.
@@ -149,7 +159,9 @@ before it replaces it (still the file it read, with the same content), which nar
 does not close it. On POSIX it writes through a rename; on Windows it
 rewrites the file in place, which keeps its ACL but is not atomic: a write
 that fails part way is exit 3 unless the old bytes were written back and
-read back the same. It rolls back unless every such client then reads the file and reports protected.
+read back the same. It rolls back unless every such client then reads the file and reports capable.
+Its goal is capable: ssh set to offer a hybrid exchange first. To prove what
+a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs
 or extended attributes. It leaves untouched a file whose content changed
 since --apply, or that was replaced after --undo read it; a file swapped in
