@@ -640,7 +640,12 @@ not documented as atomic; and a `Match exec` in a file Windows' own OpenSSH read
 scan missed may run once (see "How pqcheck runs your ssh").
 
 `--ssh <path>` limits `fix` to the file that client reads; other found
-clients that read the same file still count.
+clients that read the same file still count. After `fix --apply --ssh <path>`,
+undo with `pqcheck fix --undo --ssh <path>`. `--apply` prints that command
+with the path quoted for the shell (a path with a control character, or on
+Windows `$`, `` ` ``, `%` or `"`, is not printed). When the clients report
+more than one home, `fix`, `--apply` and `--undo` refuse; run them with
+`--ssh <path>` for one client, with `HOME` set to its home.
 
 What it does not prove: a crash at each step of a write (temporary file
 written, before the replacement, after it) is tested on every system

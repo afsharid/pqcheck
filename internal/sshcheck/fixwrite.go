@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -877,8 +878,46 @@ func (fx Fixer) Apply(ctx context.Context) int {
 	return code
 }
 
-// undoHint is the command that undoes this --apply.
-func (fx Fixer) undoHint() string { return "pqcheck fix --undo" }
+// undoHint is the command that undoes this --apply: with --ssh the same
+// --ssh, so --undo looks in the home that client reports. The path is
+// quoted for the shell of this system (shellArg); a path no quoting shows
+// safely is named, not printed.
+func (fx Fixer) undoHint() string {
+	if fx.SSH == "" {
+		return "pqcheck fix --undo"
+	}
+	arg, ok := shellArg(fx.SSH, scanGOOS)
+	if !ok {
+		arg = "<the path you gave --apply --ssh>"
+	}
+	return "pqcheck fix --undo --ssh " + arg
+}
+
+// shellArg quotes s as one argument a user can paste into the usual shell
+// of goos: POSIX sh single quotes; on Windows double quotes, which cmd and
+// PowerShell both read. ok is false when s holds a control or other
+// non-printing character, or, on Windows, a character cmd or PowerShell
+// expands inside double quotes ($, `, %, ").
+func shellArg(s, goos string) (arg string, ok bool) {
+	for _, r := range s {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return "", false
+		}
+	}
+	plain := func(r rune) bool {
+		return r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./:+,@=-", r) || goos == "windows" && r == '\\')
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
+		return s, true
+	}
+	if goos == "windows" {
+		if strings.ContainsAny(s, "$`%\"") {
+			return "", false
+		}
+		return `"` + s + `"`, true
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'", true
+}
 
 // confirmOrSignal runs confirm until it returns or a signal arrives on
 // sig. On a signal it cancels confirm, waits for it to end and returns

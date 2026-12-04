@@ -42,6 +42,10 @@ Usage:
       puts the hybrid key exchanges first. Writes nothing without --apply.
       --apply backs the file up, writes it and audits again; --undo restores
       the latest backup's content byte for byte and its permission bits.
+      After fix --apply --ssh <path>, undo with pqcheck fix --undo --ssh
+      <path>. When the clients report more than one home, fix, --apply and
+      --undo refuse; run them with --ssh <path> for one client, with HOME
+      set to its home.
   pqcheck version
       Prints the pqcheck version, the Go release it was built with and the
       system and architecture. Also --version. Writes no file and opens no
