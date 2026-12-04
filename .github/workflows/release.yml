@@ -231,7 +231,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          set -eu
+          set -euo pipefail
           echo "== curl | sh, latest"
           curl -sSf "$PQCHECK_BASE_URL/latest/download/install.sh" | PQCHECK_INSTALL_DIR="$RUNNER_TEMP/bin-pipe" sh
           echo "== sh install.sh, PQCHECK_VERSION=$VERSION"
@@ -302,11 +302,18 @@ jobs:
             "https://github.com/afsharid/pqcheck/archive/refs/tags/$VERSION.tar.gz" \
             "$(printf '%064d' 0)" "$RUNNER_TEMP/pkg"
       # winget must be present and working on this image: a missing or
-      # broken winget fails the job; it is never skipped.
+      # broken winget fails the job; it is never skipped. winget validate
+      # exits 0x8A150028 (-1978335192) for "succeeded with warnings"; only
+      # the schema header warning is accepted (see docs/FACTS.md).
       - name: winget validate and install (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          function Show-WingetLog {
+            $dir = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir'
+            $log = Get-ChildItem -Path $dir -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($log) { Write-Output "== last 80 lines of $($log.FullName)"; Get-Content -Path $log.FullName -Tail 80 } else { Write-Output "no winget log under $dir" }
+          }
           $winget = Get-Command winget -ErrorAction SilentlyContinue
           if (-not $winget) { Write-Output 'FAIL: winget is not installed on this runner image'; exit 1 }
           Write-Output "winget: $($winget.Source)"
@@ -314,12 +321,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: winget --version exit $LASTEXITCODE"; exit 1 }
           $manifest = Join-Path $env:RUNNER_TEMP 'pkg\winget'
           Get-ChildItem $manifest | ForEach-Object { Write-Output "== $($_.Name)"; Get-Content $_.FullName }
-          winget validate --manifest $manifest
-          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: winget validate exit $LASTEXITCODE"; exit 1 }
+          $out = winget validate --manifest $manifest 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) {
+            $warnings = @($out -split "`r?`n" | Where-Object { $_ -match 'Manifest Warning:' })
+            $other = @($warnings | Where-Object { $_ -notmatch '^\s*Manifest Warning: The schema header URL does not match the expected pattern\.' })
+            if ($code -eq -1978335192 -and $out -match 'Manifest validation succeeded' -and $warnings.Count -gt 0 -and $other.Count -eq 0) {
+              Write-Output "winget validate exit ${code}: succeeded with only the schema header warning, accepted"
+            } else {
+              Write-Output "FAIL: winget validate exit $code"; Show-WingetLog; exit 1
+            }
+          }
           winget settings --enable LocalManifestFiles
-          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: winget settings exit $LASTEXITCODE"; exit 1 }
-          winget install --manifest $manifest --accept-package-agreements --accept-source-agreements --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: winget install exit $LASTEXITCODE"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: winget settings exit $LASTEXITCODE"; Show-WingetLog; exit 1 }
+          winget install --manifest $manifest --accept-package-agreements --accept-source-agreements --disable-interactivity --verbose-logs
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: winget install exit $LASTEXITCODE"; Show-WingetLog; exit 1 }
           $roots = @((Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'), (Join-Path $env:ProgramFiles 'WinGet\Packages')) | Where-Object { Test-Path $_ }
           $exe = Get-ChildItem -Path $roots -Recurse -Filter 'pqcheck*.exe' -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -like '*afsharid.pqcheck*' } | Select-Object -First 1
@@ -327,12 +344,16 @@ jobs:
           Write-Output "winget installed $($exe.FullName)"
           Add-Content -Path (Join-Path $env:RUNNER_TEMP 'installed.txt') -Value $exe.FullName
           $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\pqcheck.exe'
-          if (Test-Path $link) { & $link version } else { Write-Output "no command alias at $link" }
+          if (Test-Path $link) {
+            & $link version
+            if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: $link version exit $LASTEXITCODE"; exit 1 }
+          } else { Write-Output "no command alias at $link" }
 
       # Every installed copy must be the released binary for this machine.
       # The audit output passes the key-shaped text filter from ci.yml
       # before any of it is printed, and then only id and status are shown.
       - name: run the installed pqcheck
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -eu
@@ -384,11 +405,11 @@ jobs:
       # The same six binaries and SHA256SUMS, rebuilt on Windows, must
       # match the Linux build byte for byte.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         with:
           go-version-file: go.mod
       - name: rebuild on Windows and compare
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         run: |
           set -eu
