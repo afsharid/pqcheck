@@ -34,6 +34,15 @@ func workflowFile(t *testing.T, name string) string {
 // comments (uncomment).
 func job(t *testing.T, wf, id string) string {
 	t.Helper()
+	j, ok := jobText(wf, id)
+	if !ok {
+		t.Fatalf("no job %q", id)
+	}
+	return j
+}
+
+// jobText is job without a test: ok is false when wf has no job id.
+func jobText(wf, id string) (string, bool) {
 	lines := strings.Split(uncomment(wf), "\n")
 	in, start := false, -1
 	for i, l := range lines {
@@ -51,13 +60,13 @@ func job(t *testing.T, wf, id string) string {
 			continue
 		}
 		if len(l) > 2 && l[:2] == "  " && l[2] != ' ' && l[2] != '#' {
-			return strings.Join(lines[start:i], "\n")
+			return strings.Join(lines[start:i], "\n"), true
 		}
 	}
 	if start < 0 {
-		t.Fatalf("no job %q", id)
+		return "", false
 	}
-	return strings.Join(lines[start:], "\n")
+	return strings.Join(lines[start:], "\n"), true
 }
 
 // steps returns the steps of a job, each as its own text, without
@@ -94,13 +103,21 @@ func steps(j string) []string {
 // step returns the step whose name is name.
 func step(t *testing.T, j, name string) string {
 	t.Helper()
+	s, ok := stepText(j, name)
+	if !ok {
+		t.Fatalf("no step %q", name)
+	}
+	return s
+}
+
+// stepText is step without a test: ok is false when j has no such step.
+func stepText(j, name string) (string, bool) {
 	for _, s := range steps(j) {
 		if strings.HasPrefix(s, "      - name: "+name+"\n") {
-			return s
+			return s, true
 		}
 	}
-	t.Fatalf("no step %q", name)
-	return ""
+	return "", false
 }
 
 // inOrder fails unless each of want is in s, each after the one before.

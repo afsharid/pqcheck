@@ -90,6 +90,28 @@ func TestWorkflowHelpersDropComments(t *testing.T) {
 		t.Errorf("a commented-out if: still matches: %q", got)
 	}
 
+	// A shell escape outside quotes opens no quote: the comment after
+	// don\'t still ends the line (V2 of round V).
+	w = edit(t, "          test ! -e out/dist/SHA256SUMS.sig\n", "          echo don\\'t # test ! -e out/dist/SHA256SUMS.sig\n")
+	if strings.Contains(step(t, job(t, w, "sign"), "check the build's digests"), "SHA256SUMS.sig") {
+		t.Error("a comment after \\' outside quotes still counts in step()")
+	}
+	w = edit(t, "          test ! -e out/dist/SHA256SUMS.sig\n", "          echo a\\\"b # test ! -e out/dist/SHA256SUMS.sig\n")
+	if strings.Contains(step(t, job(t, w, "sign"), "check the build's digests"), "SHA256SUMS.sig") {
+		t.Error("a comment after \\\" outside quotes still counts in step()")
+	}
+	for l, want := range map[string]string{
+		`          echo don\'t # x`:     `          echo don\'t`,
+		`          echo a\"b # x`:       `          echo a\"b`,
+		`          echo 'a\' # x`:       `          echo 'a\'`,
+		`          echo "a\" # x" # y`:  `          echo "a\" # x"`,
+		`          echo don\'t "#" # x`: `          echo don\'t "#"`,
+	} {
+		if got := uncomment(l); got != want {
+			t.Errorf("uncomment(%q) = %q, want %q", l, got, want)
+		}
+	}
+
 	// A secret through the index form is a secret reference.
 	w = edit(t, "${{ secrets.RELEASE_SIGNING_KEY }}", "${{ secrets['RELEASE_SIGNING_KEY'] }}")
 	if n := secretRefs(job(t, w, "sign")); n != 1 {

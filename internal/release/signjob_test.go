@@ -1,6 +1,7 @@
 package release
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -97,6 +98,62 @@ const (
 	releaseIf = "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
 )
 
+// signJobProblems says how the sign job of workflow text wf is looser
+// than it must be; nil when it is not.
+func signJobProblems(wf string) []string {
+	var p []string
+	bad := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }
+	sign, ok := jobText(wf, "sign")
+	if !ok {
+		return []string{"no sign job"}
+	}
+	for _, w := range []string{
+		"    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n",
+		"    needs: build\n",
+		"    environment: release\n",
+		"    permissions:\n      contents: read\n",
+	} {
+		if !strings.Contains(sign, w) {
+			bad("sign job lacks %q", w)
+		}
+	}
+	for _, no := range []string{"setup-go", "release-build.sh", "go build", "go run", "go test"} {
+		if strings.Contains(sign, no) {
+			bad("sign job holds %q", no)
+		}
+	}
+	if w, before, ok := findInOrder(sign,
+		"fetch-depth: 0",
+		`sh scripts/release-ancestor.sh "$GITHUB_SHA" origin/main`,
+		"actions/download-artifact@",
+		`sh scripts/release-check.sh out/dist . "$SUMS_SHA256"`,
+		"release/allowed_signers is not committed",
+		"RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}",
+		"umask 077",
+		`sh scripts/release-sign.sh sign "$key" out/dist`,
+		`rm -f "$key"`,
+		"      - name: remove the signing key file\n        if: always()\n        run: rm -f \"$RUNNER_TEMP/release-signing-key\"\n",
+		"sh scripts/release-sign.sh verify release/allowed_signers out/dist",
+		"actions/upload-artifact@",
+	); !ok {
+		bad("sign job: %q missing or not after %q", w, before)
+	}
+	// The secret is named once in the whole workflow, in the env of the
+	// one step that signs.
+	if n := secretRefs(uncomment(wf)); n != 1 {
+		bad("%d secret references in release.yml, want 1", n)
+	}
+	if key, ok := stepText(sign, "sign SHA256SUMS (release key)"); !ok {
+		bad("the sign job has no step \"sign SHA256SUMS (release key)\"")
+	} else if !strings.Contains(key, "        env:\n          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n") {
+		bad("the signing step does not take the key from its env:\n%s", key)
+	}
+	if n := strings.Count(wf, "environment:"); n != 1 {
+		bad("%d environment references in release.yml, want 1 (the sign job)", n)
+	}
+	return p
+}
+
 func TestReleaseWorkflowSignJob(t *testing.T) {
 	wf := workflowFile(t, "release.yml")
 	defer func() {
@@ -124,50 +181,8 @@ func TestReleaseWorkflowSignJob(t *testing.T) {
 		t.Error("the dry-run signature is not limited to the dry run")
 	}
 
-	sign := job(t, wf, "sign")
-	for _, w := range []string{
-		"    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n",
-		"    needs: build\n",
-		"    environment: release\n",
-		"    permissions:\n      contents: read\n",
-	} {
-		if !strings.Contains(sign, w) {
-			t.Errorf("sign job lacks %q", w)
-		}
-	}
-	for _, no := range []string{"setup-go", "release-build.sh", "go build", "go run", "go test"} {
-		if strings.Contains(sign, no) {
-			t.Errorf("sign job holds %q", no)
-		}
-	}
-	inOrder(t, "sign job", sign,
-		"fetch-depth: 0",
-		`sh scripts/release-ancestor.sh "$GITHUB_SHA" origin/main`,
-		"actions/download-artifact@",
-		`sh scripts/release-check.sh out/dist . "$SUMS_SHA256"`,
-		"release/allowed_signers is not committed",
-		"RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}",
-		"umask 077",
-		`sh scripts/release-sign.sh sign "$key" out/dist`,
-		`rm -f "$key"`,
-		"      - name: remove the signing key file\n        if: always()\n        run: rm -f \"$RUNNER_TEMP/release-signing-key\"\n",
-		"sh scripts/release-sign.sh verify release/allowed_signers out/dist",
-		"actions/upload-artifact@",
-	)
-	// The secret is named once in the whole workflow, in the env of the
-	// one step that signs.
-	if n := secretRefs(job(t, wf, "sign")) + secretRefs(job(t, wf, "build")) + secretRefs(job(t, wf, "install")) + secretRefs(job(t, wf, "release")) + secretRefs(job(t, wf, "ancestor-dry-run")); n != 1 {
-		t.Errorf("%d secret references in the jobs of release.yml, want 1", n)
-	}
-	if n := secretRefs(uncomment(wf)); n != 1 {
-		t.Errorf("%d secret references in release.yml, want 1", n)
-	}
-	key := step(t, sign, "sign SHA256SUMS (release key)")
-	if !strings.Contains(key, "        env:\n          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n") {
-		t.Errorf("the signing step does not take the key from its env:\n%s", key)
-	}
-	if n := strings.Count(wf, "environment:"); n != 1 {
-		t.Errorf("%d environment references in release.yml, want 1 (the sign job)", n)
+	for _, p := range signJobProblems(wf) {
+		t.Error(p)
 	}
 
 	// install and release take the signed artifact; a dry run, where sign
