@@ -137,7 +137,7 @@ func TestReleaseWorkflowSignJob(t *testing.T) {
 		"fetch-depth: 0",
 		`sh scripts/release-ancestor.sh "$GITHUB_SHA" origin/main`,
 		"actions/download-artifact@",
-		"sha256sum -c SHA256SUMS",
+		`sh scripts/release-check.sh out/dist . "$SUMS_SHA256"`,
 		"release/allowed_signers is not committed",
 		"RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}",
 		"umask 077",

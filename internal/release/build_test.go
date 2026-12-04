@@ -128,8 +128,8 @@ func TestReleaseFilesAgree(t *testing.T) {
 	if strings.Contains(wf, "cp install.sh install.ps1") {
 		t.Error("the workflow still copies the install scripts next to SHA256SUMS")
 	}
-	if s := step(t, job(t, wf, "sign"), "check the build's digests"); !strings.Contains(s, `test "$(wc -l < out/dist/SHA256SUMS)" -eq 8`) {
-		t.Error("the sign job does not expect 8 lines in SHA256SUMS")
+	if s := step(t, job(t, wf, "sign"), "check the build's digests"); !strings.Contains(s, `sh scripts/release-check.sh out/dist . "$SUMS_SHA256"`) {
+		t.Error("the sign job does not check SHA256SUMS with release-check.sh")
 	}
 	repro, err := os.ReadFile(repoFile(t, filepath.Join("scripts", "release-repro.sh")))
 	if err != nil {
