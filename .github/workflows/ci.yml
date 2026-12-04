@@ -187,6 +187,34 @@ jobs:
             echo "FAIL: $HOME/.ssh/config exists on this runner; the round trip needs a home without one"; exit 1
           fi
           had_dir=no; [ -d "$HOME/.ssh" ] && had_dir=yes
+          # Item 12 on a real home: the runner's ~/.ssh may be writable by
+          # group or others (0777 on macos-latest). fix and fix --apply must
+          # refuse it with exit 1 and write nothing; then the step tightens
+          # the directory and does the round trip.
+          if [ $had_dir = yes ] && [ -n "$(find "$HOME/.ssh" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]; then
+            ls -ld "$HOME/.ssh"
+            before=$(ls -A "$HOME/.ssh" | sort)
+            set +e
+            out=$(./pqcheck-ci fix --ssh /usr/bin/ssh 2>&1)
+            code=$?
+            set -e
+            echo "$out"; echo "fix exit code: $code"
+            test "$code" -eq 1
+            grep -qF refused <<<"$out"
+            grep -qF 'writable by group or others' <<<"$out"
+            set +e
+            out=$(./pqcheck-ci fix --apply --ssh /usr/bin/ssh 2>&1)
+            code=$?
+            set -e
+            echo "$out"; echo "fix --apply exit code: $code"
+            test "$code" -eq 1
+            grep -qF 'writable by group or others' <<<"$out"
+            test ! -e "$HOME/.ssh/config"
+            test "$(ls -A "$HOME/.ssh" | sort)" = "$before"
+            echo "loose ~/.ssh refused, nothing written"
+            chmod go-w "$HOME/.ssh"
+            ls -ld "$HOME/.ssh"
+          fi
           bash scripts/ssh-verdict.sh before unprotected ./pqcheck-ci /usr/bin/ssh
           ./pqcheck-ci fix --ssh /usr/bin/ssh
           ./pqcheck-ci fix --apply --ssh /usr/bin/ssh
