@@ -259,9 +259,15 @@ func knownHostsList(value string) []string {
 }
 
 // rawValue returns the value of an `ssh -G` line as printed: after the
-// key and one space, with only a CR at the end removed.
+// key and one space. Only on Windows, where ssh ends its lines with CRLF,
+// is a CR at the end removed. Elsewhere a file name may end in a CR, which
+// ssh -G prints as it is; it stays in the value, and loadKnownHosts
+// refuses it as white space other than one space.
 func rawValue(line string) string {
-	_, v, _ := strings.Cut(strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t"), " ")
+	if scanGOOS == "windows" {
+		line = strings.TrimSuffix(line, "\r")
+	}
+	_, v, _ := strings.Cut(strings.TrimLeft(line, " \t"), " ")
 	return v
 }
 

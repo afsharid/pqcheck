@@ -1390,6 +1390,22 @@ pqcheck's rule (round W, W2; `knownHostsFiles` and `knownHostsEntry`,
   ([readconf.c L1472-L1479 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L1472-L1479)).
   A `none` part beside another part in `ssh -G` output is therefore part
   of a path with a space, and the result is `unknown` (round S, S2).
+- A file name may end in a CR outside Windows, and `ssh -G` prints it as
+  it is (round X, X1). Observed 2026-12-04, Docker `--network none`, in
+  `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
+  (`OpenSSH_10.0p2`), the server a one-connection x/crypto SSH server run
+  as `ProxyCommand` on stdin and stdout: with
+  `UserKnownHostsFile /tmp/kh "/tmp/rev<CR>"`, `ssh -G` ends the line
+  `/tmp/rev\r\n` (`od -c`); with the server's key in `/tmp/kh` and an
+  `@revoked` line for it in `/tmp/rev<CR>`, ssh prints
+  `WARNING: REVOKED HOST KEY DETECTED!` and `Host key verification failed.`,
+  and with that file removed it goes on to authentication. pqcheck removes
+  the CR of a CRLF line only on Windows, where ssh ends its lines so; a CR
+  elsewhere stays in the value and is white space other than one space, so
+  the result is `unknown` before any connection (`rawValue`,
+  `internal/sshcheck/client.go`). Before round X the CR was removed on
+  every system, `/tmp/rev` was skipped as missing and the result was
+  `protected`.
 
 With the default pair and no `known_hosts2`, a home with a space therefore
 reads `known_hosts` and goes on; with neither file there is no known_hosts
