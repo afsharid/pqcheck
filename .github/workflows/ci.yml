@@ -70,21 +70,22 @@ jobs:
           if m:
               sys.exit("key-shaped text in audit.json at offset %d" % m.start())
           PY
-          # Phase 4: valid JSON, every status is one of three, protected
-          # carries evidence and every audit area reports something.
+          # Phase 4: valid JSON, every status is one of four, protected and
+          # capable carry evidence and every audit area reports something.
           PYTHONIOENCODING=utf-8 "$py" - <<'PY'
           import json
           d = json.load(open("audit.json", encoding="utf-8"))
           assert isinstance(d, list) and d, "audit.json is not a non-empty list"
           for f in d:
               print(f"{f['status']:12} {f['id']:20} {f.get('evidence', '')[:150]}")
-          bad = [f["id"] for f in d if f["status"] not in ("protected", "unprotected", "unknown")]
+          bad = [f["id"] for f in d if f["status"] not in ("protected", "capable", "unprotected", "unknown")]
           assert not bad, f"bad status: {bad}"
-          empty = [f["id"] for f in d if f["status"] == "protected" and not f.get("evidence")]
-          assert not empty, f"protected without evidence: {empty}"
+          empty = [f["id"] for f in d if f["status"] in ("protected", "capable") and not f.get("evidence")]
+          assert not empty, f"protected or capable without evidence: {empty}"
           for p in ("ssh.", "browser.", "openssl.", "files.age", "files.gnupg", "vpn.", "messaging.", "disk."):
               assert any(f["id"].startswith(p) for f in d), f"no {p}* finding"
-          assert not [f for f in d if f["id"].startswith("messaging.") and f["status"] == "protected"], "messaging finding is protected"
+          assert not [f for f in d if f["id"].startswith(("messaging.", "browser.")) and f["status"] in ("protected", "capable")], "messaging or browser finding is protected or capable"
+          assert not [f for f in d if f["id"] in ("ssh.kex", "openssl.mlkem") and f["status"] == "protected"], "ssh.kex or openssl.mlkem is protected; audit sees what they can do, not a connection"
           PY
           cat audit.json
           # The runner images ship browsers; at least one version must be read.
@@ -153,7 +154,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: scripts/account-home-repro.sh golang:1.27 buildpack-deps:bookworm-scm
       # PLAN Phase 3 "Done when", with the real client and a real (container)
-      # home: unprotected -> fix --apply -> protected -> fix --undo -> cmp.
+      # home: unprotected -> fix --apply -> capable -> fix --undo -> cmp.
       - name: fix end to end (Docker)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: scripts/fix-e2e.sh golang:1.27 buildpack-deps:bookworm-scm
@@ -176,7 +177,7 @@ jobs:
           ./pqcheck-ci fix --ssh /usr/bin/ssh
           ./pqcheck-ci fix --apply --ssh /usr/bin/ssh
           cat "$HOME/.ssh/config"
-          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci /usr/bin/ssh
+          bash scripts/ssh-verdict.sh "after apply" capable ./pqcheck-ci /usr/bin/ssh
           ./pqcheck-ci fix --undo --ssh /usr/bin/ssh
           test ! -e "$HOME/.ssh/config"
           if [ $had_dir = no ]; then test ! -e "$HOME/.ssh"; fi
@@ -242,7 +243,7 @@ jobs:
           $d = Get-Content audit-pwsh.json -Raw | ConvertFrom-Json
           # Expected on this image: the built-in client classical, Git's
           # hybrid. An unknown for either means a check misread it.
-          $want = @{ $builtin = 'unprotected'; $git = 'protected' }
+          $want = @{ $builtin = 'unprotected'; $git = 'capable' }
           foreach ($c in $want.Keys) {
             $f = $d | Where-Object { $_.id -eq 'ssh.kex' -and $_.client -ieq $c }
             if (-not $f) { Write-Output "no ssh.kex finding for $c"; exit 1 }
@@ -274,7 +275,7 @@ jobs:
           cmp orig-config "$home_u/.ssh/config"
           ./pqcheck-ci.exe fix --apply --ssh "$git_ssh"
           od -c "$home_u/.ssh/config" | head -5
-          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci.exe "$git_ssh"
+          bash scripts/ssh-verdict.sh "after apply" capable ./pqcheck-ci.exe "$git_ssh"
           ./pqcheck-ci.exe fix --undo --ssh "$git_ssh"
           cmp orig-config "$home_u/.ssh/config"
           echo "Windows Git ssh round trip ok"
