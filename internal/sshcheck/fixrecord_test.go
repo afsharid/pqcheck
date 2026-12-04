@@ -379,3 +379,39 @@ func TestFixFakeUndoOnlyRecordPartialBackupUnusable(t *testing.T) {
 		})
 	}
 }
+
+// FAKE ssh. D2 of round S, the accepted record: the config is gone or
+// changed and the backup is gone too. --undo does not tell the user to
+// copy the backup; it says it does not exist.
+func TestFixFakeUndoBackupGoneNoCopyHint(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		config func(t *testing.T, cfg string)
+		hint   string
+	}{
+		{"config missing", func(t *testing.T, cfg string) { os.Remove(cfg) }, "copy "},
+		{"config changed", func(t *testing.T, cfg string) { writeFile(t, cfg, "Host x\n") }, "copy the backup over it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, cfg, bdir, fx, out, _ := appliedOnce(t)
+			_, bak := onlyRecord(t, bdir)
+			c.config(t, cfg)
+			if err := os.Remove(bak); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			if code := fx.Undo(context.Background()); code != FixExitNotDone {
+				t.Errorf("exit %d", code)
+			}
+			if strings.Contains(out.String(), c.hint) {
+				t.Errorf("output holds %q though %s is gone", c.hint, bak)
+			}
+			if !strings.Contains(out.String(), bak+" does not exist") {
+				t.Errorf("output lacks %q", bak+" does not exist")
+			}
+			if t.Failed() {
+				t.Logf("output:\n%s", out)
+			}
+		})
+	}
+}
