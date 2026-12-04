@@ -126,7 +126,8 @@ jobs:
         shell: bash
         run: |
           test -x /usr/bin/ssh
-          other=$(mktemp -d)
+          other=$(TMPDIR=/tmp mktemp -d)
+          trap 'rm -rf "$other"' EXIT
           real_home=$(cd "$HOME" && pwd -P)
           real_other=$(cd "$other" && pwd -P)
           for o in "$other" "$real_other"; do
