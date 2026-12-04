@@ -1303,38 +1303,67 @@ Docker `golang:1.27` (`--network none`): `UserKnownHostsFile "/x/a  b/k"
 `userknownhostsfile /x/a  b/k /m rel` and `globalknownhostsfile /g<TAB>t/ssh_known_hosts`
 (`od -c`): the run of spaces and the tab are printed as they are.
 
-pqcheck's rule (`knownHostsList`, `internal/sshcheck/client.go`;
-`knownHostsEntry` and `defaultSecondKnownHosts`,
-`internal/sshcheck/verify.go`):
+Observed 2026-12-04 with `OpenSSH_9.2p1` in Docker
+`buildpack-deps:bookworm-scm` (`--network none`), for a user whose home is
+`/home/Jane Doe`: `ssh -F none -G t` prints
 
-- The value is split at each single space, and a part that does not start
-  a path (`~`, a `%` token, `none`, `/`; on Windows also a drive path,
-  `\`, `__PROGRAMDATA__`) is joined to the one before it with one space.
-  Each entry keeps the white space `ssh -G` printed.
-- An entry with white space other than one space between parts (a tab, a
-  run of spaces, a space at either end) makes the result `unknown` before
-  any connection: `"/d/a  b/revoked"` read as `/d/a b/revoked` would skip
-  a real `@revoked` file.
-- A path that is not absolute after `~` expansion and, on Windows,
-  `localPath` mapping is never opened, read or `Lstat`ed, and makes the
-  result `unknown` before any connection.
-- A rejoined path that exists is read only when no shorter absolute join
-  of its parts exists, the same `Lstat` look as for a missing one (round
-  V, V6): in a home with a space, a file or directory beside it named as
-  the part before the space makes the result `unknown`, since ssh may read
-  that file and a relative rest, and an `@revoked` line there would refuse
-  a key pqcheck accepts. It must also be a regular file pqcheck can open;
-  otherwise `unknown`.
-- A rejoined path that does not exist counts as a missing file only when
-  no shorter absolute join of its parts exists (`/home/a` for
-  `/home/a b/...`; pqcheck only `Lstat`s those) and it is the entry before
-  it plus `2`, that entry is a regular file pqcheck read, and that entry's
-  last element is `known_hosts` in the user list or `ssh_known_hosts` in
-  the global list: OpenSSH's default second file. Any other missing
-  rejoined path makes the result `unknown`: `<kh> /missing rel` may be
-  `<kh>`, `/missing` and `rel`, where ssh reads `rel` from its working
-  directory (round U, U1 (a); S1 of round S had taken any missing join
-  with no shorter join as missing).
+```
+globalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2
+userknownhostsfile /home/Jane Doe/.ssh/known_hosts /home/Jane Doe/.ssh/known_hosts2
+```
+
+and a config holding
+`UserKnownHostsFile "/home/Jane Doe/.ssh/known_hosts" /home/Jane Doe/.ssh/known_hosts2`
+prints the same `userknownhostsfile` line byte for byte, though ssh then
+reads `/home/Jane Doe/.ssh/known_hosts`, `/home/Jane` and the relative
+`Doe/.ssh/known_hosts2`. `UserKnownHostsFile /tmp/kh "/tmp/d/a /revoked"`
+prints `userknownhostsfile /tmp/kh /tmp/d/a /revoked`. The printed value
+alone therefore cannot tell the default pair from a config line that
+imitates it, nor one path with a space from two paths.
+
+pqcheck's rule (round W, W2; `knownHostsFiles` and `knownHostsEntry`,
+`internal/sshcheck/verify.go`; the scan in `scanner.file`,
+`internal/sshcheck/client.go`), for the user and the global list apart:
+
+- Proven default. `Resolve`'s scan reads every config file ssh reads (the
+  roots, their `Include` files and any file `cover` finds in `ssh -v`).
+  When no line in them has a normalized form starting with
+  `userknownhostsfile` (`globalknownhostsfile`), with the normalization of
+  `scanner.line` (every quote and backslash deleted, lowercased, leading
+  space, tab, CR and `=` trimmed; a `#` line does not count; any line in
+  any `Host` or `Match` block or `Include` file counts), and pqcheck
+  passes no such option itself, the printed value is OpenSSH's built-in
+  default. If it is then exactly `P P2` with the last element of `P`
+  `known_hosts` (`ssh_known_hosts`), the files are `P` and `P2`; nothing
+  is `Lstat`ed to guess. Without the scan (`skipPrescan`) there is no
+  proof.
+- Otherwise the value is split at each single space. Every part must start
+  a path (`~`, `/`; on Windows also a drive path, `\`, `__PROGRAMDATA__`)
+  and map to an absolute path, there must be at most 64 parts, and every
+  join of two or more adjacent parts must `Lstat` as not existing. A join
+  that exists, that `Lstat` fails on with another error, or that cannot
+  be mapped makes the result `unknown` before any connection, as does a
+  part that does not start a path. The parts are then the files.
+- In both cases a file that is not there is skipped, as ssh skips it, and
+  one that is there must be a regular file pqcheck can open; otherwise
+  `unknown`. A relative path is never opened, read or `Lstat`ed. White
+  space other than one space between parts, `~user` and a path pqcheck
+  cannot map make the result `unknown`.
+- Cost: a path with a space set in a config file is `unknown` even when it
+  is one existing file, since `"<d>/a b/known_hosts"` prints as `<d>/a` and
+  `b/known_hosts` do. On Windows the join of two drive paths holds a `:`
+  inside a name; `Lstat` is expected to fail on it with an error other
+  than not-found, which makes an explicit list of two or more drive paths
+  `unknown` (not run on a Windows runner).
+- Limit: the scan sees config files only. An `-o UserKnownHostsFile=...`
+  that a wrapper adds itself (the program given with `--ssh`, or one found
+  on `PATH`) is not seen; if it imitates the default pair, pqcheck takes
+  the pair.
+- Before round W, a part that did not start a path was joined to the one
+  before it, a joined path that existed was read when no shorter join
+  existed (round V, V6), and a missing one counted as missing as the
+  default second file (round U, U1). That read the config-set cases above
+  as `protected`.
 - A `%` anywhere in either value makes the result `unknown` before any
   connection (round W, W1; before, an entry with a `%` was skipped, so a
   revoking `<d>/100%/revoked` beside the server's `<kh>` gave `protected`).
@@ -1362,13 +1391,14 @@ pqcheck's rule (`knownHostsList`, `internal/sshcheck/client.go`;
   A `none` part beside another part in `ssh -G` output is therefore part
   of a path with a space, and the result is `unknown` (round S, S2).
 
-With the default form and no `known_hosts2`, a home with a space
-therefore reads `known_hosts` and goes on; with neither file, the result
-is `unknown`. Checked by `TestParseGKnownHostsRejoinsSpaces` (string
-forms above), `TestDefaultSecondKnownHosts` (Linux, macOS and Windows
-forms, simulated GOOS) and the loopback tests in
-`internal/sshcheck/knownhostspath_test.go`; not observed with a real
-client on a home with a space.
+With the default pair and no `known_hosts2`, a home with a space therefore
+reads `known_hosts` and goes on; with neither file there is no known_hosts
+file, pqcheck connects and the result is `unknown`. Checked by
+`TestDefaultKnownHostsPair` (Linux, macOS and Windows forms, simulated
+GOOS), the loopback tests in `internal/sshcheck/knownhostspath_test.go`
+and, through `Resolve` with a fake ssh, in
+`internal/sshcheck/knownhostslist_test.go`; not observed with a real
+client connecting from a home with a space.
 
 ### OpenSSL (read and observed 2026-12-03)
 

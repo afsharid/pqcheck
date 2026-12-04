@@ -135,7 +135,7 @@ func TestVerifyDefaultPairWithSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = khList(t, s, "userknownhostsfile", pair, "", false)
-	if r.dials != 1 || r.f.Status != finding.Unknown || !strings.Contains(r.f.Detail, "no known_hosts file found") {
+	if r.dials != 1 || r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "no known_hosts file found") {
 		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want one connection, unknown, no known_hosts file",
 			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 	}
@@ -189,14 +189,13 @@ func TestVerifyKnownHostsNoneBesidePathIsUnknown(t *testing.T) {
 	}
 }
 
-// U1 of round U. ssh -G prints the known_hosts paths unquoted and joined
-// by one space, so "A B" may be one path or two. pqcheck reads a rejoined
-// path only when that leaves one reading: a missing rejoined path counts
-// as missing only as OpenSSH's default second file, the entry before it
-// plus "2", after a known_hosts (user list) or ssh_known_hosts (global
-// list) pqcheck read. Whitespace other than single spaces between parts,
-// or any other missing rejoined path, makes the result unknown before any
-// connection. The server's key is in the first file each time.
+// U1 of round U, W2 of round W. ssh -G prints the known_hosts paths
+// unquoted and joined by one space, so "A B" may be one path or two.
+// Without the scan's proof that the list is OpenSSH's default (a Client
+// built here has none), a part that does not start a path, white space
+// other than single spaces between parts, or a join of parts on disk makes
+// the result unknown before any connection. The server's key is in the
+// first file each time.
 func TestVerifyKnownHostsAmbiguousJoinIsUnknown(t *testing.T) {
 	s := startServer(t, hybrid)
 	kh := filepath.ToSlash(knownHostsFile(t, s.line()))
@@ -270,9 +269,10 @@ func TestVerifyDefaultPairsWithSpaceStillVerify(t *testing.T) {
 	}
 }
 
-// U1 of round U: the default second file rule on each platform's path
-// forms (simulated GOOS), with the forms of TestParseGKnownHostsRejoinsSpaces.
-func TestDefaultSecondKnownHosts(t *testing.T) {
+// W2 of round W (U1 of round U before): the shape of OpenSSH's default
+// pair on each platform's path forms (simulated GOOS), with the forms of
+// TestParseGKnownHostsRejoinsSpaces.
+func TestDefaultKnownHostsPair(t *testing.T) {
 	old := scanGOOS
 	t.Cleanup(func() { scanGOOS = old })
 	for _, tc := range []struct {
@@ -287,6 +287,7 @@ func TestDefaultSecondKnownHosts(t *testing.T) {
 		{"linux", "/home/a b/.ssh/known_hosts", "/home/a b/.ssh/known_hosts3", false, false},
 		{"linux", "/home/a b/.ssh/known_hosts", "/home/a b/.ssh/other known_hosts2", false, false},
 		{"linux", "/home/a b/x/known_hosts", "/home/a b/y/known_hosts2", false, false},
+		{"linux", "/home/a/.ssh/known_hosts", "/home/a/.ssh/known_hosts2", false, true},
 		{"darwin", "/Users/a b/.ssh/known_hosts", "/Users/a b/.ssh/known_hosts2", false, true},
 		{"windows", `C:\Users\a b/.ssh/known_hosts`, `C:\Users\a b/.ssh/known_hosts2`, false, true},
 		{"windows", `C:\Users\a b\.ssh\known_hosts`, `C:\Users\a b\.ssh\known_hosts2`, false, true},
@@ -296,8 +297,14 @@ func TestDefaultSecondKnownHosts(t *testing.T) {
 		{"windows", `C:\Users\a b/.ssh/hosts`, `C:\Users\a b/.ssh/hosts2`, false, false},
 	} {
 		scanGOOS = tc.goos
-		if got := defaultSecondKnownHosts(tc.prev, tc.p, tc.global); got != tc.want {
-			t.Errorf("%s %q then %q (global %v): %v, want %v", tc.goos, tc.prev, tc.p, tc.global, got, tc.want)
+		p, got := defaultKnownHostsPair(tc.prev+" "+tc.p, tc.global)
+		if got != tc.want || got && p != tc.prev {
+			t.Errorf("%s %q then %q (global %v): %q %v, want %v", tc.goos, tc.prev, tc.p, tc.global, p, got, tc.want)
+		}
+	}
+	for _, v := range []string{"", "a", "/k /k2 ", "/x/known_hosts  /x/known_hosts2", "/x/known_hosts /x/known_hosts2 /y"} {
+		if p, ok := defaultKnownHostsPair(v, false); ok {
+			t.Errorf("%q: %q, want no pair", v, p)
 		}
 	}
 }

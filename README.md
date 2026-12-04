@@ -497,22 +497,22 @@ Limits:
   period). Without such a line the identity is not checked and a hybrid result
   stays `unknown`.
 - `ssh -G` prints the known_hosts paths joined by spaces, unquoted, so one
-  path with a space cannot be told from two paths. pqcheck joins a part that
-  does not start a path to the one before it. When that join exists on
-  disk, pqcheck reads it only when no shorter join exists, and it must be
-  a regular file pqcheck can open: in a home with a space, a file or
-  directory beside it named as the part before the space makes the result
-  `unknown`.
-  When it does not exist, it counts as a missing file only as OpenSSH's
-  default second file (`known_hosts2` after a `known_hosts` pqcheck read, or
-  `ssh_known_hosts2` after `ssh_known_hosts`) with no shorter join on disk;
-  any other missing join makes the result `unknown` before any connection,
-  because ssh could be reading another file, such as a relative path in its
-  working directory. A tab or a run of spaces in a known_hosts value, a `%`
-  in it (a literal one in a path ssh reads, or a token pqcheck cannot
-  expand), a path that is not absolute, and a `none` beside another path
-  (OpenSSH accepts `none` only as the whole value) also make the result
-  `unknown` before any connection. A relative path is never opened.
+  path with a space cannot be told from two paths. pqcheck reads a list in
+  two cases only. When no line in any config file ssh reads sets
+  `UserKnownHostsFile` (or `GlobalKnownHostsFile`), the value is OpenSSH's
+  default, and `P P2` with `P` ending in `known_hosts` (`ssh_known_hosts`)
+  is read as the files `P` and `P2`, even with a space in the home.
+  Otherwise every part between single spaces must start an absolute path
+  and no join of adjacent parts may exist on disk; then each part is one
+  file. Anything else makes the result `unknown` before any connection:
+  a part that does not start a path, a join that exists or cannot be
+  looked at, more than 64 parts, a tab or a run of spaces, a `%` (a
+  literal one in a path ssh reads, or a token pqcheck cannot expand), and
+  a `none` beside another path (OpenSSH accepts `none` only as the whole
+  value). A relative path is never opened. The cost: a path with a space
+  set in a config file is `unknown` even when it is one existing file. The
+  limit: pqcheck sees config files, not an `-o UserKnownHostsFile=...` that
+  a wrapper ssh (given with `--ssh` or found on `PATH`) adds itself.
 - known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
   lines it cannot parse. A skipped line (for example an `@revoked` entry in a
   form it does not read) plays no part in the check. A file with no line it

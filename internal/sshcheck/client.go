@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,13 @@ type Client struct {
 	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
 	// of Git for Windows' ssh (scanner.localPath).
 	sshPath string
+	// khSet names, for the user [0] and global [1] known_hosts lists, the
+	// first config line Resolve's scan saw setting the list ("" if none).
+	// khProven says the scan covered every config file ssh read, saw no
+	// such line, and pqcheck passed no such option, so ssh -G printed
+	// OpenSSH's built-in default (loadKnownHosts).
+	khSet    [2]string
+	khProven [2]bool
 }
 
 var (
@@ -215,6 +223,11 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 	}
 	c := ParseG(string(o))
 	c.sshPath = path
+	c.khSet = sc.khSet
+	passed := slices.ContainsFunc(extra, func(a string) bool { return strings.Contains(strings.ToLower(a), "knownhostsfile") })
+	for i := range c.khProven {
+		c.khProven[i] = !opts.skipPrescan && !passed && sc.khSet[i] == ""
+	}
 	if len(c.Kex) == 0 {
 		return c, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
@@ -425,6 +438,9 @@ type scanner struct {
 	sshPath string
 	// scanned holds every file opened, for cover and unchanged.
 	scanned []scannedFile
+	// khSet is the first line seen setting UserKnownHostsFile [0] and
+	// GlobalKnownHostsFile [1], as "path" line n.
+	khSet [2]string
 }
 
 // scannedFile is one file as the prescan read it.
@@ -475,6 +491,9 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 		if err != nil {
 			return fmt.Errorf("%w (%s line %d)", err, path, n)
 		}
+		if i := knownHostsKeyword(bs.Text()); i >= 0 && sc.khSet[i] == "" {
+			sc.khSet[i] = fmt.Sprintf("%q line %d", path, n)
+		}
 		if depth < 0 {
 			// cover scans a file ssh reported; the files its Include lines
 			// opened are reported, and so checked, on their own.
@@ -511,11 +530,10 @@ func scanLine(raw string) ([]string, error) { return (&scanner{}).line(raw) }
 // the result is unknown. A false alarm costs an unknown; a miss runs a
 // command.
 func (sc *scanner) line(raw string) ([]string, error) {
-	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
+	norm, ok := configNorm(raw)
+	if !ok {
 		return nil, nil
 	}
-	norm := strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
-	norm = strings.TrimLeft(norm, " \t\r=")
 	if strings.HasPrefix(norm, "match") && strings.Contains(norm[len("match"):], "exec") {
 		return nil, errMatchExec
 	}
@@ -535,6 +553,34 @@ func (sc *scanner) line(raw string) ([]string, error) {
 		return plainInclude(raw, scanGOOS)
 	}
 	return nil, nil
+}
+
+// configNorm returns raw as scanner.line compares it: every quote and
+// backslash deleted, lowercased, the leading space, tab, CR and '='
+// trimmed. ok is false for a comment line.
+func configNorm(raw string) (norm string, ok bool) {
+	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
+		return "", false
+	}
+	norm = strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
+	return strings.TrimLeft(norm, " \t\r="), true
+}
+
+// knownHostsKeyword returns 0 for a line that may set UserKnownHostsFile,
+// 1 for one that may set GlobalKnownHostsFile, and -1 otherwise. Like
+// scanner.line it takes a superset: any line whose normalized form starts
+// with the keyword, in any Host or Match block. A false match costs only
+// the proof that the list is OpenSSH's default.
+func knownHostsKeyword(raw string) int {
+	norm, ok := configNorm(raw)
+	switch {
+	case !ok:
+	case strings.HasPrefix(norm, "userknownhostsfile"):
+		return 0
+	case strings.HasPrefix(norm, "globalknownhostsfile"):
+		return 1
+	}
+	return -1
 }
 
 // probeCheck applies audit's rule to the text after a "host" or "match"

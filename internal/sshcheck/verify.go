@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -163,32 +162,21 @@ func knownHostsPath(c Client, p string) (string, bool) {
 	return p, filepath.IsAbs(p)
 }
 
-// joinedPrefixExists reports the first shorter join of p's space-separated
-// parts that is not known to be absent: one that exists, or that pqcheck
-// cannot map to an absolute path or Lstat. Nothing is opened.
-func joinedPrefixExists(c Client, p string) (string, bool) {
-	parts := strings.Split(p, " ")
-	for k := 1; k < len(parts); k++ {
-		q := strings.Join(parts[:k], " ")
-		local, ok := knownHostsPath(c, q)
-		if !ok {
-			return q, true
-		}
-		if _, err := os.Lstat(local); !errors.Is(err, fs.ErrNotExist) {
-			return q, true
-		}
-	}
-	return "", false
-}
+// maxKnownHostsParts bounds the single-space parts of one known_hosts
+// value pqcheck looks at; every join of adjacent parts is looked at.
+const maxKnownHostsParts = 64
 
-// defaultSecondKnownHosts reports whether p is OpenSSH's default second
-// known_hosts file after prev: prev plus "2", where the last element of
-// prev is known_hosts in the user list and ssh_known_hosts in the global
-// list (docs/FACTS.md, "A home path with a space"). On Windows both
-// slashes end an element.
-func defaultSecondKnownHosts(prev, p string, global bool) bool {
-	if p != prev+"2" {
-		return false
+// defaultKnownHostsPair returns P when v is "P P2" and the last element of
+// P is known_hosts (the user list) or ssh_known_hosts (the global list):
+// the shape of OpenSSH's built-in default (docs/FACTS.md, "A home path
+// with a space"). On Windows both slashes end an element.
+func defaultKnownHostsPair(v string, global bool) (string, bool) {
+	if len(v) < 4 || len(v)%2 != 0 {
+		return "", false
+	}
+	p := v[:(len(v)-2)/2]
+	if v != p+" "+p+"2" {
+		return "", false
 	}
 	seps := "/"
 	if scanGOOS == "windows" {
@@ -198,7 +186,86 @@ func defaultSecondKnownHosts(prev, p string, global bool) bool {
 	if global {
 		want = "ssh_known_hosts"
 	}
-	return prev[strings.LastIndexAny(prev, seps)+1:] == want
+	return p, p[strings.LastIndexAny(p, seps)+1:] == want
+}
+
+// knownHostsSetBy says what pqcheck knows of where list i (0 user, 1
+// global) comes from.
+func knownHostsSetBy(c Client, i int) string {
+	switch {
+	case c.khSet[i] != "":
+		return "the config line at " + c.khSet[i] + " sets the list"
+	case c.khProven[i]:
+		return "no config line pqcheck scanned sets the list and it is not OpenSSH's default pair, so an option on ssh's command line may set it"
+	}
+	return "pqcheck has not scanned the config files ssh reads, so it has no proof that the list is OpenSSH's default"
+}
+
+// knownHostsFiles returns the paths of known_hosts list i (0 user, 1
+// global) whose value as ssh -G prints it is v, or why pqcheck cannot tell
+// them. ssh -G prints the paths unquoted, joined by one space, so "A B"
+// is one path with a space or two paths. pqcheck takes one reading only
+// when it is proven:
+//   - no line in a config file ssh reads sets the list (Resolve's scan,
+//     Client.khProven), so v is OpenSSH's built-in default, and v is
+//     "P P2" (defaultKnownHostsPair): the files are P and P2;
+//   - otherwise every single-space part must start a path (startsPath) and
+//     map to an absolute one, and no join of two or more adjacent parts
+//     may be on disk: a join that exists, that Lstat fails on with another
+//     error, or that pqcheck cannot map makes the result unknown.
+//
+// A "%" (a literal one in a path ssh reads, or a token pqcheck cannot
+// expand), white space other than one space between parts, and "none"
+// beside a path (OpenSSH accepts it only alone, readconf.c) are refused
+// first. Nothing relative is looked at.
+func knownHostsFiles(c Client, i int, v string) ([]string, string) {
+	const tail = "ssh -G prints the list unquoted, the paths joined by one space, so pqcheck cannot tell a path with a single space from two paths"
+	switch {
+	case v == "" || strings.EqualFold(v, "none"):
+		return nil, ""
+	case strings.Contains(v, "%"):
+		// ssh -G prints UserKnownHostsFile with its % tokens expanded and
+		// "%%" as one "%", and GlobalKnownHostsFile as written
+		// (docs/FACTS.md); pqcheck does not guess which a "%" is.
+		return nil, fmt.Sprintf("the known_hosts value %q holds a %%, which is a literal %% in a path ssh reads or a %%-token pqcheck cannot expand; pqcheck does not guess which", v)
+	case strings.Join(strings.Fields(v), " ") != v:
+		return nil, fmt.Sprintf("the known_hosts value %q has white space other than one space between its parts; %s", v, tail)
+	}
+	parts := strings.Split(v, " ")
+	if slices.ContainsFunc(parts, func(p string) bool { return strings.EqualFold(p, "none") }) {
+		return nil, fmt.Sprintf("the known_hosts value %q has \"none\" beside a path, which OpenSSH accepts only alone, so it is a path with a space pqcheck cannot place", v)
+	}
+	if c.khProven[i] {
+		if p, ok := defaultKnownHostsPair(v, i == 1); ok {
+			return []string{p, p + "2"}, ""
+		}
+	}
+	if len(parts) > maxKnownHostsParts {
+		return nil, fmt.Sprintf("the known_hosts value %q has more than %d parts; %s, and %s", v, maxKnownHostsParts, knownHostsSetBy(c, i), tail)
+	}
+	for _, p := range parts {
+		if !startsPath(p) {
+			return nil, fmt.Sprintf("the known_hosts value %q has the part %q, which does not start an absolute path; %s, and %s", v, p, knownHostsSetBy(c, i), tail)
+		}
+		if _, ok := knownHostsPath(c, p); !ok {
+			return nil, fmt.Sprintf("the known_hosts path %q is not an absolute path pqcheck can map, so pqcheck does not open it", p)
+		}
+	}
+	for a := range parts {
+		for b := a + 2; b <= len(parts); b++ {
+			q := strings.Join(parts[a:b], " ")
+			local, ok := knownHostsPath(c, q)
+			if !ok {
+				return nil, fmt.Sprintf("the known_hosts value %q may hold the path %q, which pqcheck cannot map; %s, and %s", v, q, knownHostsSetBy(c, i), tail)
+			}
+			if _, err := os.Lstat(local); err == nil {
+				return nil, fmt.Sprintf("the known_hosts value %q may hold the path %q, which exists; %s, and %s", v, q, knownHostsSetBy(c, i), tail)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Sprintf("the known_hosts value %q may hold the path %q, which pqcheck cannot look at (%v); %s, and %s", v, q, err, knownHostsSetBy(c, i), tail)
+			}
+		}
+	}
+	return parts, ""
 }
 
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
@@ -207,28 +274,15 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		// OpenSSH looks the alias up without the port.
 		kh.name = net.JoinHostPort(c.HostKeyAlias, "22")
 	}
-	// OpenSSH takes "none" only as the whole value (readconf.c,
-	// docs/FACTS.md); beside another part it is part of a path with a
-	// space that pqcheck cannot place. ssh -G prints UserKnownHostsFile
-	// with its % tokens expanded and "%%" as one "%", and
-	// GlobalKnownHostsFile as written (docs/FACTS.md), so a "%" in either
-	// value is a literal one in a path ssh reads or a token pqcheck cannot
-	// expand; pqcheck does not guess which.
-	for _, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
-		if v := strings.Join(l, " "); strings.Contains(v, "%") {
-			kh.fail = fmt.Sprintf("the known_hosts value %q holds a %%, which is a literal %% in a path ssh reads or a %%-token pqcheck cannot expand; pqcheck does not guess which", v)
-			return kh
-		}
-		if len(l) > 1 && slices.ContainsFunc(l, func(p string) bool { return strings.EqualFold(p, "none") }) {
-			kh.fail = fmt.Sprintf("the known_hosts value %q has \"none\" beside a path, which OpenSSH accepts only alone, so it is a path with a space pqcheck cannot place", strings.Join(l, " "))
-			return kh
-		}
-	}
 	var files []string
 	for i, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
-		prev, prevRead := "", false
-		for _, p := range l {
-			local, read, fail := knownHostsEntry(c, p, prev, prevRead, i == 1)
+		list, fail := knownHostsFiles(c, i, strings.Join(l, " "))
+		if fail != "" {
+			kh.fail = fail
+			return kh
+		}
+		for _, p := range list {
+			local, read, fail := knownHostsEntry(c, p)
 			if fail != "" {
 				kh.fail = fail
 				return kh
@@ -236,7 +290,6 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 			if read {
 				files = append(files, local)
 			}
-			prev, prevRead = p, read
 		}
 	}
 	if len(files) == 0 {
@@ -252,66 +305,33 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	return kh
 }
 
-// knownHostsEntry looks at one known_hosts path p of a list, prev being
-// the entry before it and prevRead whether pqcheck read prev. It returns
-// the local path and true when pqcheck reads p, or the reason the result
-// must be unknown. ssh -G prints the paths unquoted and joined by one
-// space (knownHostsList), so a path with a space in it is one reading of
-// several; pqcheck takes it only when that is the one reading:
-//   - white space other than one space between parts (a tab, a run of
-//     spaces, a space at either end) is refused;
-//   - a rejoined path that exists is read only when no shorter join of its
-//     parts exists (joinedPrefixExists), and it must be a regular file
-//     pqcheck can open;
-//   - a rejoined path that does not exist is a missing file only when no
-//     shorter join of its parts exists and it is OpenSSH's default second
-//     file after an entry pqcheck read (defaultSecondKnownHosts).
-//
-// A relative path is never opened, read or looked at (knownHostsPath).
-func knownHostsEntry(c Client, p, prev string, prevRead, global bool) (string, bool, string) {
-	if strings.ContainsFunc(p, unicode.IsSpace) && strings.Join(strings.Fields(p), " ") != p {
-		return "", false, fmt.Sprintf("the known_hosts path %q has white space other than one space between its parts; ssh -G prints the paths unquoted, joined by one space, so pqcheck cannot tell which files ssh reads", p)
-	}
-	if strings.EqualFold(p, "none") {
-		return "", false, ""
-	}
+// knownHostsEntry looks at one known_hosts path p of a list
+// knownHostsFiles returned. It returns the local path and true when
+// pqcheck reads p, or the reason the result must be unknown. A file that
+// is not there is skipped, as ssh skips it; one that is there must be a
+// regular file pqcheck can open. A relative path is never opened, read or
+// looked at (knownHostsPath).
+func knownHostsEntry(c Client, p string) (string, bool, string) {
 	local, ok := knownHostsPath(c, p)
 	if !ok {
 		return "", false, fmt.Sprintf("the known_hosts path %q is not an absolute path pqcheck can map, so pqcheck does not open it", p)
 	}
 	fi, err := os.Stat(local)
-	joined := strings.Contains(p, " ")
-	if joined && errors.Is(err, fs.ErrNotExist) {
-		// Only absolute joins are looked at, by Lstat.
-		if q, ok := joinedPrefixExists(c, p); ok {
-			return "", false, fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, does not exist, but %q does, so pqcheck cannot tell which file ssh reads", p, q)
-		}
-		if !prevRead || !defaultSecondKnownHosts(prev, p, global) {
-			return "", false, fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, does not exist and is not OpenSSH's default second file after a known_hosts file pqcheck read, so pqcheck cannot tell which files ssh reads", p)
-		}
+	if err != nil {
 		return "", false, ""
 	}
-	if joined {
-		// ssh may read the shorter join and a relative rest instead: a
-		// revocation there is one pqcheck would not see.
-		if q, ok := joinedPrefixExists(c, p); ok {
-			return "", false, fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, exists, but so does %q, so pqcheck cannot tell which files ssh reads", p, q)
-		}
-		// It must be a file pqcheck can open, or the join was a guess.
-		if err == nil && !fi.Mode().IsRegular() {
-			err = errors.New("not a regular file")
-		}
-		if err == nil {
-			var fh *os.File
-			if fh, err = os.Open(local); err == nil {
-				fh.Close()
-			}
-		}
-		if err != nil {
-			return "", false, fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, cannot be read (%v)", p, err)
+	if !fi.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	} else {
+		var fh *os.File
+		if fh, err = os.Open(local); err == nil {
+			fh.Close()
 		}
 	}
-	return local, err == nil, ""
+	if err != nil {
+		return "", false, fmt.Sprintf("the known_hosts path %q cannot be read (%v)", p, err)
+	}
+	return local, true, ""
 }
 
 // knownTypes returns the key types known_hosts holds for the host. It asks
