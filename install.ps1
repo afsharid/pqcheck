@@ -138,8 +138,11 @@ function Install-Pqcheck {
         }
 
         # Decoded from the bytes, so a byte order mark stays in the text,
-        # and split on spaces and tabs only, so a CR stays in the name:
-        # like install.sh's awk, a BOM or CRLF file then matches no line.
+        # and split on spaces and tabs only, so a CR stays in the name,
+        # as with install.sh's awk. In a CRLF file no line then names
+        # this binary. A BOM stays in the first line's digest only: if
+        # that line names this binary its digest is not a SHA-256; a
+        # later line is read as usual.
         # Count every two-field line naming this binary, then check that
         # the one digest is lowercase hex.
         $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $tmp 'SHA256SUMS')))
