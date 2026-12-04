@@ -48,6 +48,9 @@ var (
 	// errChanged: the file is not what pqcheck last read or wrote; it was
 	// left alone.
 	errChanged = errors.New("changed")
+	// errUnread: after a failed write the file could not be read to check
+	// it; pqcheck did not write it and left it alone.
+	errUnread = errors.New("pqcheck could not read the file to check it")
 	// errAppeared: a file pqcheck was about to create exists; it was left
 	// alone.
 	errAppeared = errors.New("appeared")
@@ -416,7 +419,8 @@ func spareName(dir string) (string, error) {
 // documented error but ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: "the replaced
 // and replacement files will retain their original file names",
 // docs/FACTS.md), the replacement tmp is still at its name and nothing is
-// at old: whatever is at path now, pqcheck did not write it (errChanged).
+// at old: whatever is at path now, pqcheck did not write it (errChanged,
+// or errUnread when path cannot be read, with the read error).
 // When path is gone and the old file is at old
 // (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), it is put back only if it has the
 // sha256 want, by a link (linkNew), which fails rather than replace a file
@@ -433,12 +437,15 @@ func putBackOld(path, want, tmp, old string, rerr error) (string, error) {
 		}
 		return strings.Join(l, " and ")
 	}
-	if b, err := os.ReadFile(path); err == nil && sum(b) == want {
+	cur, rdErr := os.ReadFile(path)
+	if rdErr == nil && sum(cur) == want {
 		return left(), fmt.Errorf("%v; the file is as it was", rerr)
 	}
 	_, lerr := os.Lstat(path)
 	oldThere := fileThere(old)
 	switch {
+	case lerr == nil && !oldThere && fileThere(tmp) && rdErr != nil:
+		return left(), fmt.Errorf("%v; %w: %s (%v); ReplaceFileW left it and pqcheck's new file at their names, so pqcheck did not write it", rerr, errUnread, path, rdErr)
 	case lerr == nil && !oldThere && fileThere(tmp):
 		return left(), fmt.Errorf("%v; %s is not the file pqcheck read, and ReplaceFileW left it and pqcheck's new file at their names, so pqcheck did not write it (%w)", rerr, path, errChanged)
 	case errors.Is(lerr, os.ErrNotExist) && oldThere:
@@ -663,6 +670,8 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 		leftover = recLeft
 	}
 	switch {
+	case errors.Is(err, errUnread):
+		err = fmt.Errorf("%w: %v", errUnsafe, err)
 	case errors.Is(err, errChanged):
 		err = fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
 	case errors.Is(err, errAppeared):
@@ -1453,7 +1462,7 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			fx.say("  not restored: %s changed after pqcheck wrote it, so pqcheck leaves it alone; %s\n", path, where)
 			worse(FixExitNotDone)
 			continue
-		case errors.Is(err, errRecord), errors.Is(err, errUnsafe):
+		case errors.Is(err, errRecord), errors.Is(err, errUnsafe), errors.Is(err, errUnread):
 			fx.say("  not restored: %v; the undo record is %s\n", err, rec)
 			worse(FixExitNotDone)
 			continue

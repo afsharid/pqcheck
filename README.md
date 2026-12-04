@@ -636,7 +636,9 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
      backup), so a failed replacement leaves it at the config's name or
      at that name. When nothing is at the backup name and the new file
      is still at its temporary name, the config was not written (exit 1),
-     even if another program changed it meanwhile. When the old file is
+     even if another program changed it meanwhile; if pqcheck cannot read
+     the config then, it says so with the `ReplaceFileW` error and the
+     read error instead of calling it changed. When the old file is
      at the backup name with the bytes pqcheck read, pqcheck puts it back
      (by a hard link, or a rename where hard links fail) and exits 1.
      Otherwise pqcheck puts nothing back, leaves every file where it is
