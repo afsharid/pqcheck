@@ -119,6 +119,7 @@ const (
 	khMatch
 	khConflict // a different key of the same type, or a revoked key
 	khRefused  // OpenSSH would refuse the key under the user's config
+	khLimited  // the key matches, but a hostKeyMatchLimits setting is set
 )
 
 type hostCheck struct {
@@ -495,7 +496,7 @@ func applyHostKeyRules(c Client, key ssh.PublicKey, hc hostCheck) hostCheck {
 	if hc.state == khMatch {
 		for _, l := range hostKeyMatchLimits {
 			if l.set(l.value(c)) {
-				return hostCheck{khUnchecked, hc.note + "; " + l.note}
+				return hostCheck{khLimited, hc.note + "; " + l.note}
 			}
 		}
 	}
@@ -788,6 +789,9 @@ func judge(x string, skipped []string, hc hostCheck) (finding.Status, string) {
 	}
 	switch KindOf(x) {
 	case Hybrid:
+		if hc.state == khLimited {
+			return finding.Unknown, "the hybrid exchange completed and the host key matches known_hosts, but with this setting known_hosts alone does not show what ssh accepts (see the evidence)"
+		}
 		if hc.state != khMatch {
 			return finding.Unknown, "the hybrid exchange completed, but the peer identity was not checked against known_hosts"
 		}
