@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -222,13 +224,33 @@ func TestReadmeInstallScriptCheck(t *testing.T) {
 	}
 }
 
+// sshFingerprint is an OpenSSH SHA-256 fingerprint: unpadded base64 of
+// 32 bytes.
+var sshFingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}`)
+
 // readmeFingerprintProblems says where README's install section names a
-// signing key fingerprint other than fp, or names none.
+// signing key fingerprint other than fp, or names none. The install
+// section runs from "## Install" to the next "## " heading; host key
+// fingerprints in later sample output are not the signing key's.
 func readmeFingerprintProblems(readme, fp string) []string {
-	if !strings.Contains(readme, fp) {
-		return []string{"README lacks the signing key fingerprint " + fp}
+	_, sec, ok := strings.Cut(readme, "\n## Install\n")
+	if !ok {
+		return []string{"README has no \"## Install\" section"}
 	}
-	return nil
+	if i := strings.Index(sec, "\n## "); i >= 0 {
+		sec = sec[:i]
+	}
+	var p []string
+	got := sshFingerprint.FindAllString(sec, -1)
+	for i, g := range got {
+		if g != fp {
+			p = append(p, fmt.Sprintf("README's install section: fingerprint %d of %d is %s, want %s", i+1, len(got), g, fp))
+		}
+	}
+	if len(got) == 0 {
+		p = append(p, "README's install section lacks the signing key fingerprint "+fp)
+	}
+	return p
 }
 
 // T7 of round T: every fingerprint the install section gives is the one
