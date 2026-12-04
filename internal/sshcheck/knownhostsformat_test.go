@@ -212,14 +212,17 @@ func (fx khFixture) probeCases(cs *khCases) {
 
 }
 
-// upperCRCases: an upper-case letter in a host field (round Y), which
-// pqcheck refused without evidence.
+// upperCRCases: an upper-case letter in a host field and a CR at the start
+// of a line (rounds Y and Z), which pqcheck refused without evidence.
 func (fx khFixture) upperCRCases(cs *khCases) {
 	h := "[*]:" + fx.port
 	ok := h + " " + fx.key + "\n"
 	add := cs.add
 	add("U", "upper-case negation", "# A Comment\n\n"+ok+h+",![LocalHost]:"+fx.port+" "+fx.key+"\n", 4)
 	add("U", "upper case after a marker", "# A Comment\n\n"+ok+"@revoked [Localhost]:"+fx.port+" "+fx.key+"\n", 4)
+	add("CR", "CR then #, upper-case negation", "# comment\n\r#,![LocalHost]:"+fx.port+",[*]:"+fx.port+" "+fx.key+"\n", 2)
+	add("CR", "space, CR then #, upper-case negation", "# comment\n \r#,![LocalHost]:"+fx.port+",[*]:"+fx.port+" "+fx.key+"\n", 2)
+	add("CR", "CR then |1|, upper-case negation", "# comment\n\r|1|x,![LocalHost]:"+fx.port+",[*]:"+fx.port+" "+fx.key+"\n", 2)
 }
 
 // writeCase writes c to a new file named known_hosts.
