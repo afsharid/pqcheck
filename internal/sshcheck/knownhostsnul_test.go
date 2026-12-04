@@ -63,3 +63,34 @@ func TestVerifyKnownHostsNoNULStillProtected(t *testing.T) {
 			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 	}
 }
+
+// The NUL cases round N1 did not test: a NUL at byte 0 of line 1 and a
+// NUL in a "#" comment line, which ssh skips. Both are unknown before
+// connecting, and neither is Absent: the file is there.
+func TestVerifyKnownHostsNULFirstByteAndComment(t *testing.T) {
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, s.hostKey), "x ")
+	clean := "[*]:" + port + " " + key
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		line  int
+	}{
+		{"at byte 0 of line 1", []string{"\x00" + clean}, 1},
+		{"in a comment line", []string{"# com\x00ment", clean}, 1},
+		{"in a comment line after a good line", []string{clean, "#\x00"}, 2},
+	} {
+		kh := knownHostsFile(t, tc.lines...)
+		c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
+		before := s.accepted.Load()
+		r := caseRun(t, s, c)
+		wantNoConnection(t, tc.name, s, before, r)
+		if want := fmt.Sprintf("%q line %d holds a NUL byte", kh, tc.line); !strings.Contains(r.f.Evidence, want) {
+			t.Errorf("%s: evidence %q does not say %s", tc.name, r.f.Evidence, want)
+		}
+		if r.f.Absent {
+			t.Errorf("%s: absent is set; the file is there", tc.name)
+		}
+	}
+}
