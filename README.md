@@ -596,11 +596,17 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
      (a DACL it cannot carry over is a failure, not a silent loss). The
      old file goes to a second temporary name first (`ReplaceFileW`'s
      backup), so a failed replacement leaves it at the config's name or
-     at that name; pqcheck then puts it back (exit 1) or names where it
-     is (`CHECK`, exit 3). There is no fallback: when `ReplaceFileW`
-     fails, the file is not written. A config with the read-only attribute
-     is not written (exit 1), nor is one another program holds open
-     without delete sharing. The result is a new file (the replacement's
+     at that name. When nothing is at the backup name and the new file
+     is still at its temporary name, the config was not written (exit 1),
+     even if another program changed it meanwhile. When the old file is
+     at the backup name with the bytes pqcheck read, pqcheck puts it back
+     (by a hard link, or a rename where hard links fail) and exits 1.
+     Otherwise pqcheck puts nothing back, leaves every file where it is
+     and names only the files that are there (`CHECK`, exit 3); if the
+     file put back reads differently right after, it stays too. There is
+     no fallback: when `ReplaceFileW` fails, the file is not written. A
+     config with the read-only attribute is not written (exit 1), nor is
+     one another program holds open without delete sharing. The result is a new file (the replacement's
      file ID); its owner is you, as the creator of the temporary file.
      Microsoft does not document `ReplaceFileW` as atomic.
    A temporary file pqcheck cannot remove is named in a `note` line.

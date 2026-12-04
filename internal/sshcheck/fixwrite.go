@@ -408,10 +408,17 @@ func spareName(dir string) (string, error) {
 }
 
 // putBackOld handles a failed ReplaceFileW. When path still has the
-// sha256 want, it is as it was. When path is gone and the old file is at
-// old (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), a hard link puts it back,
-// which fails rather than replace a file that appeared at path. Anything
-// else is errPartial, naming where the old file may be.
+// sha256 want, it is as it was. When ReplaceFileW kept both names (every
+// documented error but ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: "the replaced
+// and replacement files will retain their original file names",
+// docs/FACTS.md), the replacement tmp is still at its name and nothing is
+// at old: whatever is at path now, pqcheck did not write it (errChanged).
+// When path is gone and the old file is at old
+// (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), it is put back only if it has the
+// sha256 want, by a link (linkNew), which fails rather than replace a file
+// that appeared at path. If path then reads differently, something else
+// wrote it: pqcheck leaves it and says so. Anything else is errPartial,
+// naming only files that are there.
 func putBackOld(path, want, tmp, old string, rerr error) (string, error) {
 	left := func() string {
 		var l []string
@@ -425,15 +432,33 @@ func putBackOld(path, want, tmp, old string, rerr error) (string, error) {
 	if b, err := os.ReadFile(path); err == nil && sum(b) == want {
 		return left(), fmt.Errorf("%v; the file is as it was", rerr)
 	}
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && fileThere(old) {
-		if err := os.Link(old, path); err == nil {
-			if b, err := os.ReadFile(path); err == nil && sum(b) == want {
-				return left(), fmt.Errorf("%v; pqcheck put the file back as it was", rerr)
-			}
+	_, lerr := os.Lstat(path)
+	oldThere := fileThere(old)
+	switch {
+	case lerr == nil && !oldThere && fileThere(tmp):
+		return left(), fmt.Errorf("%v; %s is not the file pqcheck read, and ReplaceFileW left it and pqcheck's new file at their names, so pqcheck did not write it (%w)", rerr, path, errChanged)
+	case errors.Is(lerr, os.ErrNotExist) && oldThere:
+		if b, err := os.ReadFile(old); err != nil || sum(b) != want {
+			return dropTemp(tmp), fmt.Errorf("%w: %v; %s does not exist, and %s, where ReplaceFileW moved it, does not hold the file as it was, so pqcheck put nothing back and left %s as it is", errPartial, rerr, path, old, old)
 		}
-		return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not back: the file as it was is %s; move it back by hand", errPartial, rerr, path, old)
+		if err := linkNew(old, path); err != nil {
+			return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not back (%v): the file as it was is %s; move it back by hand", errPartial, rerr, path, err, old)
+		}
+		if b, err := os.ReadFile(path); err == nil && sum(b) == want {
+			return left(), fmt.Errorf("%v; pqcheck put the file back as it was", rerr)
+		}
+		// Something wrote path after the put-back. Removing it could
+		// remove the only copy (after a rename) or another program's
+		// file, so it stays, and so does old if it is still there.
+		also := ""
+		if fileThere(old) {
+			also = fmt.Sprintf("; %s is also still there", old)
+		}
+		return dropTemp(tmp), fmt.Errorf("%w: %v; pqcheck put the file as it was back at %s, but it then no longer read as that file, so something else changed it; pqcheck leaves it as it is%s", errPartial, rerr, path, also)
+	case oldThere:
+		return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not as it was; the file as it was may be %s", errPartial, rerr, path, old)
 	}
-	return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not as it was; the file as it was may be %s", errPartial, rerr, path, old)
+	return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not as it was, and ReplaceFileW left no file at its backup name", errPartial, rerr, path)
 }
 
 // createExcl writes a new file that must not exist yet. If it fails after
