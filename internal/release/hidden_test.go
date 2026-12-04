@@ -3,6 +3,7 @@ package release
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,13 +55,36 @@ func TestHiddenIn(t *testing.T) {
 }
 
 // trackedFiles returns the files of the tree at root, relative and
-// slash-separated.
+// slash-separated. In a checkout they are the files git tracks, so build
+// output is not scanned. A copy without .git, such as git archive gives
+// and the release source tarball is, holds only tracked files: there, or
+// when git cannot list them, the tree is walked, every directory named
+// .git skipped and only regular files listed.
 func trackedFiles(root string) ([]string, error) {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
-	if err != nil {
-		return nil, fmt.Errorf("git ls-files: %v", err)
+	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil {
+		if out, err := exec.Command("git", "-C", root, "ls-files", "-z").Output(); err == nil {
+			return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+		}
 	}
-	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+	var names []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		names = append(names, filepath.ToSlash(rel))
+		return nil
+	})
+	return names, err
 }
 
 // H1 of round T: a source copy without .git, such as git archive gives,
