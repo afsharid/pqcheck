@@ -5,7 +5,8 @@
 #
 # SHA256SUMS must hold no CR and exactly the names scripts/release-files.sh
 # prints, in that order and each once, each after a 64-digit lowercase hex
-# SHA-256 that matches the file. install.sh and install.ps1 must equal the
+# SHA-256 that matches the file, one line each, every line ending in a
+# newline (the last one too) and no empty line. install.sh and install.ps1 must equal the
 # checkout's copies byte for byte. With a third argument, the SHA-256 of
 # SHA256SUMS itself must equal it; the argument, when given, must be 64
 # lowercase hex digits, or the script refuses it (exit 2) before it looks
@@ -49,6 +50,9 @@ sums=$dist/SHA256SUMS
 if grep -q "$(printf '\r')" "$sums"; then
 	die "SHA256SUMS holds a CR"
 fi
+# $(...) drops a trailing newline: empty means the last byte is one.
+[ -s "$sums" ] && [ -z "$(tail -c 1 "$sums")" ] ||
+	die "SHA256SUMS is empty or its last line does not end in a newline"
 if grep -Evq '^[0-9a-f]{64}  [^ /]+$' "$sums"; then
 	die "SHA256SUMS has a line that is not <64 lowercase hex digits><two spaces><name>"
 fi
