@@ -2129,6 +2129,20 @@ place that was skipped.
   uppercase digest gave `is not a SHA-256`, a second line with a bad
   digest gave `no single line`, a missing binary gave `HTTP 404`; each
   refusal said `nothing installed` and left the install directory empty.
+- A `SHA256SUMS` with CRLF line ends or a UTF-8 byte order mark, at
+  the code of commit e1b3162 (install.ps1 under PowerShell 7.7.0 in `pq-pwsh`, a
+  linux/arm64 image, with the Windows check patched out; install.sh
+  under `buildpack-deps:bookworm-scm`, curl 7.88.1, linux/arm64, user
+  1000:1000; both `--network none`; and the Go tests for install.sh on
+  this Mac under `C` and `en_US.UTF-8`):
+  - CRLF: the CR stays in the name field, no line names the binary, and
+    both scripts refuse with `no single line ... nothing installed`.
+  - BOM: it stays in the first line's digest only. With the binary's
+    line first, both refuse with `is not a SHA-256; nothing installed`.
+    With the binary's line second, after a BOM-carrying first line for
+    another file, both install, matching the clean second line. In a
+    real `SHA256SUMS` the first line is `pqcheck_darwin_amd64`, so a BOM
+    blocks only that binary.
 
 ### Packaging (read and observed 2026-12-04)
 
