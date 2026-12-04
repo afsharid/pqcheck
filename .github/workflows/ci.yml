@@ -229,7 +229,8 @@ jobs:
           mkdir -p "$home_u/.ssh"
           printf 'Host *\r\n    KexAlgorithms curve25519-sha256\r\n' > "$home_u/.ssh/config"
           cp "$home_u/.ssh/config" orig-config
-          export HOME="$(cygpath -m "$home_u")"
+          HOME="$(cygpath -m "$home_u")"
+          export HOME
           echo "HOME=$HOME"
           echo "== how Git's ssh writes the user config path"
           "$git_ssh" -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | grep -E '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' || true
