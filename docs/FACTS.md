@@ -2658,6 +2658,142 @@ the real call and elsewhere the stand-in of `replace_other.go`. The
 `this_system` subtests are unchanged; on Windows they now run the same
 style as `windows`.
 
+### GitHub Actions environments and plans (read 2026-12-04)
+
+Primary sources: `docs.github.com` (backing `github/docs` commit
+`c6821311120f69980bf7a6964d116d7bb11eb68d`), `cli.github.com`, and `cli/cli`
+tag `v2.106.1` (commit `9171e63e7e6028db976bd064d9f65ce62c93d2ff`).
+
+- Public vs. private repository plan gating for personal accounts (and
+  organizations where noted):
+  - "Environments, environment secrets, and deployment protection rules are
+    available in public repositories for all current GitHub plans." "For access
+    to environments, environment secrets, and deployment branches in private or
+    internal repositories, you must use GitHub Pro, GitHub Team, or GitHub
+    Enterprise."
+    https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/gated-features/environments.md#L1)
+  - "Users with GitHub Free plans can only configure environments for public
+    repositories. If you convert a repository from public to private, any
+    configured protection rules or environment secrets will be ignored, and you
+    will not be able to configure any environments." "Creation of an
+    environment in a private repository is available to organizations with
+    GitHub Team and users with GitHub Pro."
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments.md#L32-L48)
+  - Environment secrets: "If you are using GitHub Free, environment secrets are
+    only available in public repositories. For access to environment secrets in
+    private or internal repositories, you must use GitHub Pro, GitHub Team, or
+    GitHub Enterprise."
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#environment-secrets
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L108)
+  - Deployment branches and tags: "Deployment branches and tags are available
+    for all public repositories. For users on GitHub Pro or GitHub Team plans,
+    deployment branches and tags are also available for private repositories."
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L69)
+  - Required reviewers (and its `Prevent self-review` sub-option), wait timers,
+    allowing administrators to bypass protection rules, and custom deployment
+    protection rules are documented as public-only on GitHub Free, GitHub Pro,
+    and GitHub Team:
+    - "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, required
+      reviewers are only available for public repositories." (L35)
+    - "You also have the option to prevent self-reviews for deployments to
+      protected environments." (L28, under Required reviewers)
+    - "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, wait
+      timers are only available for public repositories." (L46)
+    - "Allowing administrators to bypass protection rules is only available for
+      public repositories for users on GitHub Free, GitHub Pro, and GitHub Team
+      plans." (L82)
+    - "Custom deployment protection rules are only available for public
+      repositories for users on GitHub Free, GitHub Pro, and GitHub Team
+      plans." (L97)
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L24-L99)
+- Deployment branch and tag pattern matching:
+  - "The deployment branch or tag rule is matched against the `GITHUB_REF` of
+    the workflow run." "Wildcard characters will not match `/`, to match
+    branches or tags that begin with `release/` and contain an additional
+    single slash, use `release/*/*`. For more information about syntax options
+    for deployment branches, see the Ruby `File.fnmatch` documentation."
+    "Name patterns must be configured for branches or tags individually."
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L62-L64
+    and
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/actions/branch-and-tag-deployment-rules-configuration.md#L1-L2)
+- Auto-creation of a referenced environment:
+  - "Running a workflow that references an environment that does not exist will
+    create an environment with the referenced name. If the environment is
+    created from running implicit page builds (for example, from a branch or
+    folder source), the source branch will be added as a protection rule to the
+    environment. Otherwise, the newly created environment will not have any
+    protection rules or secrets configured. Anyone that can edit workflows in
+    the repository can create environments via a workflow file, but only
+    repository admins can configure the environment."
+    "To configure an environment in a personal account repository, you must be
+    the repository owner. To configure an environment in an organization
+    repository, you must have `admin` access."
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments.md#L95
+    and
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/actions/permissions-statement-environment.md#L1)
+- Secrets access and precedence with `environment:`:
+  - A workflow can access up to 100 repository secrets (read when the workflow
+    run is queued) and, for jobs referencing an environment, up to 100
+    environment secrets (read when the job referencing the environment starts).
+  - "If a secret with the same name exists at multiple levels, the secret at
+    the lowest level takes precedence. For example, if an organization-level
+    secret has the same name as a repository-level secret, then the
+    repository-level secret takes precedence. Similarly, if an organization,
+    repository, and environment all have a secret with the same name, the
+    environment-level secret takes precedence."
+    https://docs.github.com/en/actions/reference/security/secrets
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/security/secrets.md#L25-L41
+    and
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/codespaces/secret-precedence.md#L1)
+- REST API endpoints and `gh secret set --env` (read 2026-12-04):
+  - `PUT /repos/{owner}/{repo}/environments/{environment_name}` accepts
+    `wait_timer`, `prevent_self_review` (`boolean`), `reviewers` (array of
+    `{type: "User"|"Team", id: integer}` or `null`), and
+    `deployment_branch_policy` (`{protected_branches, custom_branch_policies}`
+    with opposite booleans, or `null`). Requires `repo` scope (classic PAT /
+    OAuth) or `"Administration"` repository permissions (`access: write`).
+    https://docs.github.com/en/rest/deployments/environments#create-or-update-an-environment
+  - `POST /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies`
+    requires `deployment_branch_policy.custom_branch_policies: true` on the
+    environment; accepts `name` (`string`, required; wildcards do not match
+    `/`) and `type` (`"branch"` or `"tag"`). Requires `repo` scope (classic PAT
+    / OAuth) or `"Administration"` repository permissions (`access: write`).
+    https://docs.github.com/en/rest/deployments/branch-policies#create-a-deployment-branch-policy
+  - `gh secret set <secret-name> --env <environment>` sets a deployment
+    environment secret. `cli/cli` tag `v2.106.1` (commit
+    `9171e63e7e6028db976bd064d9f65ce62c93d2ff`), `pkg/cmd/secret/set/set.go`
+    L190:
+    ``cmd.Flags().StringVarP(&opts.EnvName, "env", "e", "", "Set deployment `environment` secret")``
+    https://cli.github.com/manual/gh_secret_set
+    (source:
+    https://github.com/cli/cli/blob/9171e63e7e6028db976bd064d9f65ce62c93d2ff/pkg/cmd/secret/set/set.go#L190).
+    The backing REST endpoint
+    `PUT /repos/{owner}/{repo}/environments/{environment_name}/secrets/{secret_name}`
+    requires collaborator access plus `repo` scope (classic PAT / OAuth) or
+    `"Environments"` repository permissions (`access: write`).
+    https://docs.github.com/en/rest/actions/secrets#create-or-update-an-environment-secret
+  - Fine-grained PAT permission mappings above verified in `github/docs` commit
+    `c6821311120f69980bf7a6964d116d7bb11eb68d`,
+    `src/github-apps/data/fpt-2026-03-10/fine-grained-pat-permissions.json`
+    (`administration`: `put /repos/{owner}/{repo}/environments/{environment_name}`
+    and
+    `post /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies`
+    with `access: write`; `environments`:
+    `put /repos/{owner}/{repo}/environments/{environment_name}/secrets/{secret_name}`
+    with `access: write`):
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/src/github-apps/data/fpt-2026-03-10/fine-grained-pat-permissions.json
+
 ## Unverified
 
 Check each before relying on it.
@@ -2898,3 +3034,19 @@ Check each before relying on it.
 - The SHA-256 of GitHub's source tarball for a tag is known only once the
   repository is public; the Homebrew formula for a real release is filled
   then (docs/RELEASING.md).
+- Runtime behavior of a GitHub Actions job referencing `environment:` in a
+  private repository on a plan without private-repository environments (such as
+  GitHub Free): `docs.github.com` (read 2026-12-04) states that GitHub Free
+  users can only configure environments for public repositories and that
+  converting a public repository to private causes configured protection rules
+  and environment secrets to be ignored, but does not explicitly state whether
+  a workflow job with `environment:` in a GitHub Free private repository runs
+  (ignoring environment features) or fails with an error.
+- Whether a tag deployment policy (`type: tag`) with a pattern such as `v*` is
+  matched against the short tag name or the full `refs/tags/...` ref:
+  `docs.github.com` (read 2026-12-04) states that rules are matched against
+  `GITHUB_REF`, while its examples (`releases/*`) omit the `refs/heads/` or
+  `refs/tags/` prefix; exact tag-pattern matching was not tested against live
+  GitHub.
+- The owning account's GitHub plan is unknown; on 2026-12-04,
+  `gh api user --jq .plan` returned `null` with the token in use.
