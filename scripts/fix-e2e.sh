@@ -1,7 +1,7 @@
 #!/bin/sh
 # End to end with the real OpenSSH client of each image, as a normal user
 # in a container without network: audit unprotected -> fix (writes
-# nothing) -> fix --apply -> audit protected -> fix --undo -> the user
+# nothing) -> fix --apply -> audit capable -> fix --undo -> the user
 # config byte for byte as before (cmp), for an existing config, a CRLF
 # config, and no config at all (the classical default then comes from a
 # file in the container's /etc/ssh/ssh_config.d, which fix must not touch).
@@ -69,7 +69,7 @@ roundtrip() { # roundtrip <label> <printf body or empty for none> [HOME override
 	check "$label: written line starts with $want_first" yes "$r"
 	tr -d "\r" < /home/u/.ssh/config | sed "s/^[[:space:]]*//" | grep -qxF "KexAlgorithms $line" && r=yes || r=no
 	check "$label: that line is in the file" yes "$r"
-	check "$label: audit after apply" "[protected]" "$(verdict "$envs")"
+	check "$label: audit after apply" "[capable]" "$(verdict "$envs")"
 	if [ -n "$body" ]; then
 		check "$label: mode kept" 640 "$(stat -c %a /home/u/.ssh/config)"
 		check "$label: backup mode" 640 "$(stat -c %a /home/u/.ssh/pqcheck-backup/*.bak)"

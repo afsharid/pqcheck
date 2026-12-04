@@ -8,7 +8,8 @@
 # (bash --noprofile --norc -e -o pipefail) do not stop before the line.
 #
 # Usage: scripts/ssh-verdict.sh LABEL WANT PQCHECK SSH-CLIENT
-#   WANT: protected, unprotected or unknown
+#   WANT: capable, unprotected or unknown (audit never gives ssh.kex
+#   protected: a preference is not a negotiated exchange)
 set -euo pipefail
 [ $# -eq 4 ] || { echo "usage: $0 LABEL WANT PQCHECK SSH-CLIENT" >&2; exit 2; }
 label=$1 want=$2 bin=$3 client=$4
