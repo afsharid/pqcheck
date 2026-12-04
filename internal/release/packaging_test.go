@@ -122,6 +122,9 @@ func TestPackagingRefusesBadInput(t *testing.T) {
 		{"version with slash", func(_ string, a []string) { a[0] = "v1.2.3/x" }},
 		{"version with two dots", func(_ string, a []string) { a[0] = "v1..2.3" }},
 		{"http download url", func(_ string, a []string) { a[2] = "http://example.com/dl" }},
+		{"localhost port followed by a host", func(_ string, a []string) { a[2] = "http://localhost:8.evil.example/dl" }},
+		{"127.0.0.1 port with a letter", func(_ string, a []string) { a[2] = "http://127.0.0.1:1x/dl" }},
+		{"localhost as a subdomain", func(_ string, a []string) { a[2] = "http://localhost.evil.example/dl" }},
 		{"file download url", func(_ string, a []string) { a[2] = "file:///tmp/dl" }},
 		{"download url with ampersand", func(_ string, a []string) { a[2] = "https://example.com/a&b" }},
 		{"download url with pipe", func(_ string, a []string) { a[2] = "https://example.com/a|b" }},
@@ -167,5 +170,12 @@ func TestPackagingLocalDryRun(t *testing.T) {
 	args[3] = "file:///tmp/pqcheck-0.0.0.tar.gz"
 	if out, err := runPackaging(t, "en_US.UTF-8", args); err != nil {
 		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, dl := range []string{"http://localhost/download/v0.0.0", "http://localhost:8000/download/v0.0.0"} {
+		_, args := packagingArgs(t)
+		args[0], args[2] = "v0.0.0", dl
+		if out, err := runPackaging(t, "C", args); err != nil {
+			t.Errorf("%s refused: %v\n%s", dl, err, out)
+		}
 	}
 }

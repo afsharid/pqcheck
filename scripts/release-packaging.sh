@@ -52,7 +52,21 @@ url() {
 	case $2 in
 	*[!0-9A-Za-z._~:/%+-]*) die "$1 holds a character this script does not accept: $2" ;;
 	https://?*) ;;
-	http://127.0.0.1/* | http://127.0.0.1:[0-9]*/* | http://localhost/* | http://localhost:[0-9]*/*) ;;
+	http://*)
+		# Host and port as install.sh splits them: the port is digits only,
+		# so http://localhost:8.evil.example/ is not local.
+		hostport=${2#http://}
+		hostport=${hostport%%/*}
+		case $hostport in
+		127.0.0.1 | localhost) ;;
+		127.0.0.1:* | localhost:*)
+			case ${hostport#*:} in
+			"" | *[!0-9]*) die "$1 has an unusable port: $2" ;;
+			esac
+			;;
+		*) die "$1 must be https (http only for 127.0.0.1 and localhost): $2" ;;
+		esac
+		;;
 	file:///?*) [ "$3" = yes ] || die "$1 must be https: $2" ;;
 	*) die "$1 must be https (http only for 127.0.0.1 and localhost): $2" ;;
 	esac
