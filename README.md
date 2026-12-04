@@ -621,8 +621,11 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
 3. Reads the file again right before it replaces it: if it is no longer
    the file pqcheck read (the same file, not a hard link or symlink to
    another one with the same bytes) with the content pqcheck read, it
-   writes nothing, removes the backup and the record, and exits 1
-   ("changed after pqcheck read it"). pqcheck takes the file's identity
+   writes nothing, removes the backup and the record, and exits 1. The
+   message names what it found: the file "was removed", pqcheck "cannot
+   read" it (with the system's error), it "is not a regular file now", or
+   it "changed after pqcheck read it" (other content or another file).
+   pqcheck takes the file's identity
    from an open handle when it reads the file: on Windows Go's `os.Lstat`
    keeps only the path, and comparing it later would look at whatever is
    there then. A new file is created with a hard link that fails when the
@@ -704,7 +707,9 @@ had already lost them; on Windows the file is replaced through
 `ReplaceFileW` both ways and keeps its DACL; a file `--apply` created is removed, with a `.ssh` it
 created when that is empty. A file that changed since `--apply` wrote it,
 or that was replaced by another file since `--undo` read it, is left
-alone; `fix --undo` names the backup instead and exits 1. The file's
+alone; `fix --undo` names the backup instead and exits 1. A file it cannot
+read, one that is no longer a regular file and one removed right before
+the write are named as such, not as changed. The file's
 identity is taken when `--undo` (or the rollback of step 4) reads it, not
 when `--apply` wrote it: a file swapped in between with the bytes pqcheck
 wrote is not told apart.

@@ -51,6 +51,9 @@ var (
 	// errUnread: after a failed write the file could not be read to check
 	// it; pqcheck did not write it and left it alone.
 	errUnread = errors.New("pqcheck could not read the file to check it")
+	// errNotRegular: the path holds no regular file (a directory, a link,
+	// a device); it was left alone.
+	errNotRegular = errors.New("not a regular file")
 	// errAppeared: a file pqcheck was about to create exists; it was left
 	// alone.
 	errAppeared = errors.New("appeared")
@@ -271,22 +274,74 @@ func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 
 // expect checks that path is a regular file, the same file as id (unless
 // id is nil), with the sha256 want. id must come from pinFile: os.SameFile
-// then compares the file pqcheck read with the one at path now.
+// then compares the file pqcheck read with the one at path now. The error
+// says what it found: errMissing, a readErr, errNotRegular, or errChanged
+// for another file or other content.
 func expect(path, want string, id os.FileInfo) error {
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || (id != nil && !os.SameFile(id, fi)) {
+	switch {
+	case err != nil:
+		return readFail(err)
+	case !fi.Mode().IsRegular():
+		return errNotRegular
+	case id != nil && !os.SameFile(id, fi):
 		return errChanged
 	}
-	if cur, err := os.ReadFile(path); err != nil || sum(cur) != want {
+	cur, err := os.ReadFile(path)
+	if err != nil {
+		return readFail(err)
+	}
+	if sum(cur) != want {
 		return errChanged
 	}
 	return nil
 }
 
+// readErr: pqcheck could not open, examine or read a file (permission,
+// I/O, a Windows sharing violation); err says why. The file was left
+// alone.
+type readErr struct{ err error }
+
+func (e readErr) Error() string { return "cannot read: " + e.err.Error() }
+func (e readErr) Unwrap() error { return e.err }
+
+// readFail sorts the error of a look at a file: a file that does not
+// exist is errMissing (still os.ErrNotExist), any other is a readErr.
+func readFail(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w (%w)", errMissing, err)
+	}
+	return readErr{err}
+}
+
+// leftAlone reports whether err is one of the reasons pqcheck leaves a
+// file alone: missing, unreadable, not a regular file, or changed.
+func leftAlone(err error) bool {
+	var re readErr
+	return errors.Is(err, errMissing) || errors.As(err, &re) || errors.Is(err, errNotRegular) || errors.Is(err, errChanged)
+}
+
+// why states such a reason for path; when ends the sentence, as in "after
+// pqcheck read it". Only other content or another file is "changed" on
+// its own.
+func why(err error, path, when string) string {
+	var re readErr
+	switch {
+	case errors.Is(err, errMissing):
+		return path + " was removed " + when
+	case errors.As(err, &re):
+		return "pqcheck cannot read " + path + " (" + re.err.Error() + ")"
+	case errors.Is(err, errNotRegular):
+		return path + " is not a regular file now; it changed " + when
+	}
+	return path + " changed " + when
+}
+
 // pinFile returns the FileInfo and the bytes of the regular file at path,
 // both from one read-only handle, after os.Lstat saw a regular file there
 // and os.SameFile tied the two (a symlink swapped in between is refused
-// as errChanged). A FileInfo from a handle carries the file's identity at
+// as errChanged). A path that holds no regular file is errNotRegular; a
+// failed look is sorted by readFail. A FileInfo from a handle carries the file's identity at
 // once. One from os.Lstat on Windows keeps only the path, and os.SameFile
 // later opens whatever is at that path then (os/stat_windows.go,
 // os/types_windows.go; docs/FACTS.md), so it cannot tell that the file
@@ -295,26 +350,26 @@ func expect(path, want string, id os.FileInfo) error {
 func pinFile(path string) (os.FileInfo, []byte, error) {
 	lfi, err := os.Lstat(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, readFail(err)
 	}
 	if !lfi.Mode().IsRegular() {
-		return nil, nil, errChanged
+		return nil, nil, errNotRegular
 	}
 	f, err := pinOpen(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, readFail(err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, readFail(err)
 	}
 	if !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
 		return nil, nil, errChanged
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, readFail(err)
 	}
 	return fi, data, nil
 }
@@ -627,7 +682,9 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 	// later writes only if that same file is still at the path.
 	id, cur, err := pinFile(p.Target)
 	switch {
-	case p.exists && (err != nil || !bytes.Equal(cur, p.old)):
+	case p.exists && err != nil:
+		return m, "", "", fmt.Errorf("%w: %s", errUnsafe, why(err, p.Target, "after pqcheck read it"))
+	case p.exists && !bytes.Equal(cur, p.old):
 		return m, "", "", fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
 	case !p.exists && !errors.Is(err, os.ErrNotExist):
 		return m, "", "", fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
@@ -672,10 +729,10 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 	switch {
 	case errors.Is(err, errUnread):
 		err = fmt.Errorf("%w: %v", errUnsafe, err)
-	case errors.Is(err, errChanged):
-		err = fmt.Errorf("%w: %s changed after pqcheck read it", errUnsafe, p.Target)
 	case errors.Is(err, errAppeared):
 		err = fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
+	case leftAlone(err):
+		err = fmt.Errorf("%w: %s", errUnsafe, why(err, p.Target, "after pqcheck read it"))
 	}
 	return m, recPath, leftover, err
 }
@@ -791,10 +848,8 @@ func restore(m manifest, target, recPath string) (leftover, done string, err err
 	case errors.Is(err, os.ErrNotExist) && !m.Existed:
 		done = fmt.Sprintf("already undone: %s does not exist, as before --apply created it; pqcheck removed the undo record", target)
 		return "", done, finish(m, sshDir, "", recPath)
-	case errors.Is(err, os.ErrNotExist):
-		return "", "", errMissing
 	case err != nil:
-		return "", "", errChanged
+		return "", "", err
 	case m.Existed && sum(cur) == m.Original:
 		bak := filepath.Join(bdir, m.Backup)
 		done = fmt.Sprintf("already undone: %s has the content it had before --apply; pqcheck removed the backup and the undo record", target)
@@ -997,12 +1052,15 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			if left != "" {
 				outcome = append(outcome, leftNote(left))
 			}
-			if errors.Is(rerr, errChanged) || errors.Is(rerr, errMissing) {
+			if leftAlone(rerr) {
 				where := "pqcheck had created it, so there is no backup"
 				if m.Existed {
 					where = "backup: " + filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup)
 				}
-				outcome = append(outcome, fmt.Sprintf("  CHECK %s changed while pqcheck was confirming; %s; the line pqcheck wrote may still be in it; pqcheck left the file alone", p.Target, where))
+				if !errors.Is(rerr, errMissing) {
+					where += "; the line pqcheck wrote may still be in it"
+				}
+				outcome = append(outcome, fmt.Sprintf("  CHECK %s; %s; pqcheck left the file alone", why(rerr, p.Target, "while pqcheck was confirming"), where))
 				worse(FixExitFileOp)
 			} else if rerr != nil {
 				outcome = append(outcome, fmt.Sprintf("  CHECK %s: the rollback failed: %v; the undo record is %s", p.Target, rerr, recPath))
@@ -1482,20 +1540,22 @@ func (fx Fixer) Undo(ctx context.Context) int {
 		switch {
 		case errors.Is(err, errMissing):
 			how := fmt.Sprintf("to have the file as it was before --apply, copy %s to %s by hand", bak, path)
-			if st := backupState(bak); st != "" {
+			if !m.Existed {
+				how = "pqcheck had created it, so there is no backup to copy back"
+			} else if st := backupState(bak); st != "" {
 				how = fmt.Sprintf("the backup %s %s, so it cannot be copied back", bak, st)
 			}
 			fx.say("  not restored: %s is missing; pqcheck creates nothing; %s; the undo record is %s\n", path, how, rec)
 			worse(FixExitNotDone)
 			continue
-		case errors.Is(err, errChanged):
+		case leftAlone(err):
 			where := "pqcheck had created it, so there is no backup; to undo by hand, remove the line pqcheck wrote"
 			if st := backupState(bak); m.Existed && st == "" {
 				where = "the backup is " + bak + "; to restore it by hand, copy the backup over it"
 			} else if m.Existed {
 				where = "the backup " + bak + " " + st + ", so it cannot be copied back"
 			}
-			fx.say("  not restored: %s changed after pqcheck wrote it, so pqcheck leaves it alone; %s\n", path, where)
+			fx.say("  not restored: %s, so pqcheck leaves it alone; %s\n", why(err, path, "after pqcheck wrote it"), where)
 			worse(FixExitNotDone)
 			continue
 		case errors.Is(err, errRecord), errors.Is(err, errUnsafe), errors.Is(err, errUnread):
