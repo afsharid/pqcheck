@@ -1481,13 +1481,19 @@ func (fx Fixer) Undo(ctx context.Context) int {
 		bak := filepath.Join(bdir, m.Backup)
 		switch {
 		case errors.Is(err, errMissing):
-			fx.say("  not restored: %s is missing; pqcheck creates nothing; to have the file as it was before --apply, copy %s to %s by hand; the undo record is %s\n", path, bak, path, rec)
+			how := fmt.Sprintf("to have the file as it was before --apply, copy %s to %s by hand", bak, path)
+			if st := backupState(bak); st != "" {
+				how = fmt.Sprintf("the backup %s %s, so it cannot be copied back", bak, st)
+			}
+			fx.say("  not restored: %s is missing; pqcheck creates nothing; %s; the undo record is %s\n", path, how, rec)
 			worse(FixExitNotDone)
 			continue
 		case errors.Is(err, errChanged):
 			where := "pqcheck had created it, so there is no backup; to undo by hand, remove the line pqcheck wrote"
-			if m.Existed {
+			if st := backupState(bak); m.Existed && st == "" {
 				where = "the backup is " + bak + "; to restore it by hand, copy the backup over it"
+			} else if m.Existed {
+				where = "the backup " + bak + " " + st + ", so it cannot be copied back"
 			}
 			fx.say("  not restored: %s changed after pqcheck wrote it, so pqcheck leaves it alone; %s\n", path, where)
 			worse(FixExitNotDone)
