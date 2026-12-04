@@ -99,7 +99,7 @@ make check
 
 | Command | What it does |
 |---|---|
-| `pqcheck audit [--json]` | Read-only. Reports each item as `protected`, `unprotected` or `unknown`. Writes no file, opens no connection. |
+| `pqcheck audit [--json]` | Read-only. Reports each item as `protected`, `capable`, `unprotected` or `unknown` (see "Statuses"). Writes no file, opens no connection. |
 | `pqcheck verify ssh [--json] [--ssh <path>] <host>` | Runs one real SSH key exchange with one host and reports what was negotiated. |
 | `pqcheck verify tls [--json] <host[:port]>` | Runs one real TLS handshake with one server (port 443 by default) and reports the negotiated key exchange group. |
 | `pqcheck fix [--apply \| --undo] [--ssh <path>]` | Prints the SSH config change as a unified diff and writes nothing. `--apply` backs up, writes, and audits again; `--undo` restores the latest backup's content and permission bits. See "`fix`". |
@@ -112,6 +112,27 @@ back (or no backup to undo), 2 usage error or output that could not be
 written, 3 a file operation failed part way (the message names the file).
 Output that could not be written turns `fix`'s 0 into 2; 1 and 3 stay, as
 they say more. `--help` after any command prints the usage and exits 0.
+
+## Statuses
+
+Every finding has one of four statuses, and each rests on an observed
+value, printed as its evidence:
+
+- `protected`: pqcheck observed post-quantum protection in use: a hybrid
+  exchange negotiated in a real handshake (`verify`), a key whose header
+  is hybrid with no classical key beside it (age, GnuPG), or a state that
+  leaves no classical-only path (a WireGuard preshared key on every peer,
+  a fully encrypted disk).
+- `capable`: pqcheck observed that the software can use post-quantum
+  protection, or is set to offer it, but observed no use of it. An ssh
+  client whose first key exchange preference is a hybrid is `capable`: a
+  server may still choose a classical exchange. `pqcheck verify ssh <host>`
+  shows what one host really negotiates.
+- `unprotected`: pqcheck observed classical-only protection.
+- `unknown`: pqcheck could not observe either. A missing tool, a failed
+  command or output it could not read all give `unknown`.
+
+A version number alone never gives `protected` or `capable`.
 
 ## `audit` for SSH
 
@@ -131,12 +152,15 @@ they say more. `--help` after any command prints the usage and exits 0.
   get different orders. For a host with its own settings use `verify ssh`.
 - Each `ssh -G` runs with `-v`, and ssh then logs every configuration file
   it opened, after its release line (`debug1: OpenSSH_…` from 10.0, plain
-  `OpenSSH_…` before). pqcheck gives `protected` or `unprotected` only when it has
+  `OpenSSH_…` before). pqcheck gives `capable` or `unprotected` only when it has
   scanned each of those files (compared as files, so a symlink such as
   macOS's `/etc/ssh/crypto.conf` counts as its target). A logged file it had
   not scanned is scanned then; one it cannot open, a path ssh cut to 200
   bytes, a log without ssh's `OpenSSH_…` release line, or a user config
   pqcheck found but ssh did not read gives `unknown`, naming the file.
+- A hybrid first preference is `capable`, a classical one `unprotected`, a
+  name outside pqcheck's table `unknown`. `audit` never gives `protected`
+  for SSH: a preference is not a negotiated exchange.
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;
   when it lists none, pqcheck suggests no `KexAlgorithms` line.
@@ -177,8 +201,8 @@ The verdict comes from a table with one sourced threshold per browser
 the browser is `unprotected`. At or above it the result is `unknown`: a
 version number is not an observation, and a policy, preference or flag may
 turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
-and Vivaldi are listed with their version and `unknown`. To see what a
-browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
+and Vivaldi are listed with their version and `unknown`. A browser is
+never `protected` or `capable`. To see what a browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
 
 ## `audit` for OpenSSL, files, VPN, disk and messaging
 
@@ -186,13 +210,13 @@ Each finding below without an automatic fix links its guide in
 [docs/guides](docs/guides).
 
 - `openssl.mlkem`: each `openssl` on PATH, run with `version`,
-  `list -kem-algorithms` and `list -signature-algorithms`. `protected` when
+  `list -kem-algorithms` and `list -signature-algorithms`. `capable` when
   the list has a hybrid ML-KEM entry (`X25519MLKEM768`, `X448MLKEM1024`,
   `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), `unprotected` when it was read
   without any ML-KEM entry, `unknown` when it lists pure ML-KEM only or
   could not be read (LibreSSL, macOS's `/usr/bin/openssl`, has no such
   list). It shows what the binary can do, not what a connection
-  uses. [Guide](docs/guides/openssl.md).
+  uses, so it is never `protected`. [Guide](docs/guides/openssl.md).
 - `files.age`: the age identities in the files SOPS and passage read by
   default (`SOPS_AGE_KEY_FILE`, `sops/age/keys.txt` in the user
   configuration directory, `~/.passage/identities` or
@@ -241,7 +265,7 @@ Each finding below without an automatic fix links its guide in
 - `messaging.imessage` (macOS) and `messaging.signal`: the macOS version
   and Signal Desktop's version, read from files (binary property lists
   through `plutil -extract … raw -o -`) or `dpkg-query` without starting
-  either app. Never `protected`. iMessage below macOS 14.4, where
+  either app. Never `protected` or `capable`. iMessage below macOS 14.4, where
   PQ3 starts, is `unprotected`; everything else, Signal included, is
   `unknown`. [Guide](docs/guides/messaging.md).
 
@@ -368,8 +392,11 @@ Limits:
 
 `fix` changes one thing: the user SSH config of each ssh client it finds,
 so that the hybrid key exchanges come first for hosts without settings of
-their own. That is exactly what `audit` measures. Browsers and every other
-item have no automatic fix; `fix` says so.
+their own. That is exactly what `audit` measures, and its goal is
+`capable`: the client is set to offer a hybrid first. Whether a server
+then agrees shows only in a handshake, so after a write `fix` prints
+`pqcheck verify ssh <host>` to prove it. Browsers and every other item have
+no automatic fix; `fix` says so.
 
 What it writes, and where:
 
@@ -401,7 +428,7 @@ What it writes, and where:
   which client lacks one. An ssh program pqcheck did not find that reads
   the same file must know these names too.
 - Their order: first those in the built-in default of the first client
-  that is not yet protected, in that order (`ssh -F none -o
+  that is not yet `capable`, in that order (`ssh -F none -o
   CanonicalizeHostname=no -G pqcheck.invalid`, which reads no config file
   and opens no connection), then the rest in the order of pqcheck's table
   (`internal/sshcheck/algos.go`). The order `ssh -Q kex` lists names in is
@@ -464,7 +491,7 @@ What it writes, and where:
      fails, it exits 3 and names the backup and the record, which stay.
    A temporary file pqcheck cannot remove is named in a `note` line.
 4. Asks every client that reads the file: it must report reading exactly
-   that file, its audit must be `protected`, and every named host in the
+   that file, its audit must be `capable`, and every named host in the
    file whose order differed from the default must keep its order. If one
    check fails, the old file is put back (or the new one and a `.ssh`
    `fix` created are removed), the line to add by hand is printed, and the
@@ -593,11 +620,13 @@ The release itself is protected differently:
 - pqcheck implements no cryptography. It inspects and configures the tools
   already on your machine, and every handshake in `verify` comes from the Go
   standard library and `golang.org/x/crypto`.
-- A `protected` result covers the item checked and nothing else. An item
+- A `protected` or `capable` result covers the item checked and nothing
+  else. `capable` says what the software can do or is set to offer, not
+  that a connection used it. An item
   pqcheck does not know is not reported at all.
 - `unknown` is a common and valid answer: pqcheck says it whenever it
   cannot observe the protection. A version number alone never gives
-  `protected`.
+  `protected` or `capable`.
 - `audit` sees this machine's settings. Whether a server you connect to
   offers post-quantum key exchange shows only in `verify`, which contacts
   one host you name.
