@@ -237,7 +237,7 @@ func TestSignalLinux(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var calls []string
-			s := newSys(t, "linux", nil, c.r, &calls)
+			s := newSys(t, "linux", map[string]string{"PATH": "/usr/bin"}, c.r, &calls)
 			if c.dpkg {
 				write(t, s.Path(dpkgQuery), "")
 			}
@@ -257,6 +257,29 @@ func TestSignalLinux(t *testing.T) {
 			}
 			if len(calls) != want || (want == 1 && calls[0] != dpkgQuery+" -W -f=${db:Status-Abbrev} ${Version} signal-desktop") {
 				t.Fatalf("calls %v", calls)
+			}
+		})
+	}
+	// No dpkg-query, snap or Flatpak: absent only when PATH is searchable
+	// and no entry has signal-desktop.
+	for _, c := range []struct {
+		name, path, bin string
+		absent          bool
+	}{
+		{"PATH clean", "/usr/bin:/usr/local/bin", "", true},
+		{"signal-desktop on PATH", "/usr/bin:/usr/local/bin", "/usr/local/bin/signal-desktop", false},
+		{"relative PATH entry", "/usr/bin:bin", "", false},
+		{"no PATH", "", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls []string
+			s := newSys(t, "linux", map[string]string{"PATH": c.path}, nil, &calls)
+			if c.bin != "" {
+				write(t, s.Path(c.bin), "")
+			}
+			fs := byID(Audit(context.Background(), s), IDSignal)
+			if len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Absent != c.absent || len(calls) != 0 {
+				t.Fatalf("absent want %v: %+v, ran %q", c.absent, fs, calls)
 			}
 		})
 	}

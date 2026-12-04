@@ -160,6 +160,9 @@ func signalLinux(ctx context.Context, s machine.System) ([]install, []string, bo
 			out = append(out, install{client: dir, from: "Flatpak directory present; version not read"})
 		}
 	}
+	// A signal-desktop in a PATH entry (the .deb puts one in /usr/bin) is
+	// no clean negative either, nor is a PATH that cannot be searched.
+	all = all && machine.AbsentOnPath(s, "signal-desktop")
 	return out, looked, all
 }
 
