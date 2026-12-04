@@ -942,9 +942,9 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			worse(FixExitNotDone)
 			break
 		}
-		m, recPath, left, err := fx.write(p)
-		fx.leftover(left)
+		m, recPath, written, err := fx.write(p)
 		if errors.Is(err, errPartial) {
+			fx.leftover(written)
 			fx.say("  CHECK %s: %v; backup: %s; the undo record is %s\n", p.Target, err, filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup), recPath)
 			worse(FixExitFileOp)
 			continue
@@ -953,6 +953,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			// write returns an error other than errPartial only while the
 			// target is as it was (replaceFile), so the backup and record
 			// this run made can go.
+			fx.leftover(written)
 			fx.say("  not written: %v\n", err)
 			if rerr := discard(m, p.Target, recPath); rerr != nil {
 				fx.say("  CHECK %s: removing the backup or undo record failed: %v\n", filepath.Dir(p.Target), rerr)
@@ -965,13 +966,17 @@ func (fx Fixer) Apply(ctx context.Context) int {
 		if got != nil {
 			cerr = fmt.Errorf("interrupted (%v) before the clients confirmed the change", got)
 		}
-		// The file becomes final here, before anything is printed.
+		// The file becomes final here, before anything is printed; the
+		// note about a temporary file the write left waits for it too.
 		var outcome []string
+		if written != "" {
+			outcome = append(outcome, leftNote(written))
+		}
 		if cerr != nil {
 			outcome = append(outcome, fmt.Sprintf("  rolled back: %v", cerr))
 			left, _, rerr := restore(m, p.Target, recPath)
 			if left != "" {
-				outcome = append(outcome, fmt.Sprintf("  note: pqcheck could not remove its temporary file %s; delete it by hand", left))
+				outcome = append(outcome, leftNote(left))
 			}
 			if errors.Is(rerr, errChanged) || errors.Is(rerr, errMissing) {
 				where := "pqcheck had created it, so there is no backup"
@@ -1105,8 +1110,12 @@ func (fx Fixer) confirmOrSignal(ctx context.Context, p FixPlan, sig <-chan os.Si
 // stands: the file it wrote or kept is complete without it.
 func (fx Fixer) leftover(path string) {
 	if path != "" {
-		fx.say("  note: pqcheck could not remove its temporary file %s; delete it by hand\n", path)
+		fx.say("%s\n", leftNote(path))
 	}
+}
+
+func leftNote(path string) string {
+	return fmt.Sprintf("  note: pqcheck could not remove its temporary file %s; delete it by hand", path)
 }
 
 // latestRecord returns the newest undo record for target that pqcheck
