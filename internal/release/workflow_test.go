@@ -1,0 +1,138 @@
+package release
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The workflow tests read .github/workflows/*.yml as text. They split a
+// workflow into jobs and a job into steps by indentation, as the files are
+// written: a job id at two spaces under "jobs:", a step at "      - ".
+
+// workflowFile returns one workflow's text.
+func workflowFile(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(repoFile(t, filepath.Join(".github", "workflows", name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// job returns the lines of job id in wf, its header included.
+func job(t *testing.T, wf, id string) string {
+	t.Helper()
+	lines := strings.Split(wf, "\n")
+	in, start := false, -1
+	for i, l := range lines {
+		if l == "jobs:" {
+			in = true
+			continue
+		}
+		if !in {
+			continue
+		}
+		if start < 0 {
+			if l == "  "+id+":" {
+				start = i
+			}
+			continue
+		}
+		if len(l) > 2 && l[:2] == "  " && l[2] != ' ' && l[2] != '#' {
+			return strings.Join(lines[start:i], "\n")
+		}
+	}
+	if start < 0 {
+		t.Fatalf("no job %q", id)
+	}
+	return strings.Join(lines[start:], "\n")
+}
+
+// steps returns the steps of a job, each as its own text.
+func steps(j string) []string {
+	var out []string
+	var cur []string
+	in := false
+	for _, l := range strings.Split(j, "\n") {
+		if l == "    steps:" {
+			in = true
+			continue
+		}
+		if !in {
+			continue
+		}
+		if strings.HasPrefix(l, "      - ") {
+			if cur != nil {
+				out = append(out, strings.Join(cur, "\n"))
+			}
+			cur = []string{l}
+			continue
+		}
+		if cur != nil {
+			cur = append(cur, l)
+		}
+	}
+	if cur != nil {
+		out = append(out, strings.Join(cur, "\n"))
+	}
+	return out
+}
+
+// step returns the step whose name is name.
+func step(t *testing.T, j, name string) string {
+	t.Helper()
+	for _, s := range steps(j) {
+		if strings.HasPrefix(s, "      - name: "+name+"\n") {
+			return s
+		}
+	}
+	t.Fatalf("no step %q", name)
+	return ""
+}
+
+// inOrder fails unless each of want is in s, each after the one before.
+func inOrder(t *testing.T, what, s string, want ...string) {
+	t.Helper()
+	at := 0
+	for _, w := range want {
+		i := strings.Index(s[at:], w)
+		if i < 0 {
+			t.Errorf("%s: %q missing or not after %q", what, w, s[:at])
+			return
+		}
+		at += i + len(w)
+	}
+}
+
+// A2 of round 3: the macOS runner's ~/.ssh is writable by group or others.
+// The step first shows that fix refuses it and writes nothing (item 12 on
+// a real home), then tightens the directory and does the round trip.
+func TestCIMacOSRunnerHomeLooseSSHDir(t *testing.T) {
+	s := step(t, job(t, workflowFile(t, "ci.yml"), "check"), "fix end to end (macOS runner home)")
+	for _, w := range []string{
+		`if [ "${GITHUB_ACTIONS:-}" != true ]; then`,
+		`had_dir=no; [ -d "$HOME/.ssh" ] && had_dir=yes`,
+		`if [ $had_dir = no ]; then test ! -e "$HOME/.ssh"; fi`,
+	} {
+		if !strings.Contains(s, w) {
+			t.Errorf("step lacks %q", w)
+		}
+	}
+	inOrder(t, "loose ~/.ssh", s,
+		`-perm -020 -o -perm -002`,
+		`./pqcheck-ci fix --ssh /usr/bin/ssh`,
+		`test "$code" -eq 1`,
+		`grep -qF refused`,
+		`grep -qF 'writable by group or others'`,
+		`./pqcheck-ci fix --apply --ssh /usr/bin/ssh`,
+		`test "$code" -eq 1`,
+		`test "$(ls -A "$HOME/.ssh" | sort)" = "$before"`,
+		`chmod go-w "$HOME/.ssh"`,
+		`bash scripts/ssh-verdict.sh before unprotected`,
+	)
+	if t.Failed() {
+		t.Logf("step:\n%s", s)
+	}
+}
