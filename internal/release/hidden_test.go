@@ -89,31 +89,47 @@ func trackedFiles(root string) ([]string, error) {
 
 // H1 of round T: a source copy without .git, such as git archive gives,
 // still lists its files. A .git directory that git cannot read is skipped
-// like any other .git.
+// like any other .git. V5 of round V: so is a .git file (a worktree whose
+// git directory is gone), and the walk skips the build output that a
+// checkout's .gitignore keeps out of git: the root's /bin/ and /dist/
+// entries, and out/.
 func TestTrackedFilesWithoutGit(t *testing.T) {
-	for _, dotgit := range []bool{false, true} {
+	for _, dotgit := range []string{"none", "directory", "file"} {
 		root := t.TempDir()
-		files := []string{"a.txt", "sub/b.txt", "sub/.git/HEAD"}
-		if dotgit {
-			files = append(files, ".git/config")
+		files := map[string]string{
+			"a.txt":         "x\n",
+			"sub/b.txt":     "x\n",
+			"sub/.git/HEAD": "x\n",
+			"sub/bin/c.txt": "x\n",
+			"other/.git":    "gitdir: /nonexistent/pqcheck-test\n",
+			"bin/x":         "x\n",
+			"dist/y":        "x\n",
+			"out/dist/z":    "x\n",
+			".gitignore":    "/bin/\n/dist/\n*.test\n",
 		}
-		for _, f := range files {
+		switch dotgit {
+		case "directory":
+			files[".git/config"] = "x\n"
+		case "file":
+			files[".git"] = "gitdir: /nonexistent/pqcheck-test\n"
+		}
+		for f, body := range files {
 			p := filepath.Join(root, filepath.FromSlash(f))
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
 		got, err := trackedFiles(root)
 		if err != nil {
-			t.Errorf(".git %v: %v", dotgit, err)
+			t.Errorf(".git %s: %v", dotgit, err)
 			continue
 		}
 		sort.Strings(got)
-		if want := []string{"a.txt", "sub/b.txt"}; strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf(".git %v: trackedFiles = %q, want %q", dotgit, got, want)
+		if want := []string{".gitignore", "a.txt", "sub/b.txt", "sub/bin/c.txt"}; strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf(".git %s: trackedFiles = %q, want %q", dotgit, got, want)
 		}
 	}
 }
