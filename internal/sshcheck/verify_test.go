@@ -388,6 +388,7 @@ func TestVerifyUsesSSHGHostPortAndKnownHosts(t *testing.T) {
 	s := startServer(t, hybrid)
 	host, port, _ := net.SplitHostPort(s.addr)
 	kh := knownHostsFile(t, s.line())
+	absent := filepath.Join(t.TempDir(), "x")
 	fakeSSH(t, func(args ...string) (string, string, error) {
 		if args[0] == "-V" {
 			return "", "OpenSSH_test\n", nil
@@ -396,7 +397,7 @@ func TestVerifyUsesSSHGHostPortAndKnownHosts(t *testing.T) {
 			t.Errorf("ssh -G args = %q", args)
 		}
 		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid +
-			"\nuserknownhostsfile " + filepath.ToSlash(kh) + "\nglobalknownhostsfile /nonexistent/x\nproxyjump bastion\n", "", nil
+			"\nuserknownhostsfile " + filepath.ToSlash(kh) + "\nglobalknownhostsfile " + filepath.ToSlash(absent) + "\nproxyjump bastion\n", "", nil
 	})
 	self, _ := os.Executable()
 	opts := fakeOpts(t)
