@@ -347,7 +347,7 @@ func TestApplySignalDuringConfirm(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := cmd.Wait()
+			err := waitBounded(t, cmd, sigs[0])
 			code := exitOf(t, err, cmd.ProcessState, stderr.String())
 			if got, _ := os.ReadFile(c.cfg); !bytes.Equal(got, c.old) {
 				t.Fatalf("config not restored (exit %d):\n%s\nstdout:\n%s", code, got, stdout.String())
@@ -365,8 +365,31 @@ func TestApplySignalDuringConfirm(t *testing.T) {
 	}
 }
 
-// Item 1c: a signal before the first backup changes no file. This is a
-// guard: pqcheck has nothing to roll back yet, so it may die of the signal.
+// signalWait bounds a wait for a child after a signal. The FAKE ssh waits
+// up to a minute; a child that ignores the signal is still running then.
+const signalWait = 20 * time.Second
+
+// waitBounded waits for cmd at most signalWait. A child still running then
+// is killed and the test fails: it did not end on the signal.
+func waitBounded(t *testing.T, cmd *exec.Cmd, s os.Signal) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(signalWait):
+		cmd.Process.Kill()
+		<-done
+		t.Fatalf("pqcheck still ran %v after %v; it did not act on it", signalWait, s)
+		return nil
+	}
+}
+
+// Item 1c: a signal before the first backup changes no file. pqcheck has
+// nothing to roll back yet and has not asked for the signal, so it dies of
+// it: the test checks that it did, which shows that the signal arrived
+// with its default action and was not ignored.
 func TestApplySignalBeforeWrite(t *testing.T) {
 	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(s.String(), func(t *testing.T) {
@@ -381,7 +404,11 @@ func TestApplySignalBeforeWrite(t *testing.T) {
 			if err := cmd.Process.Signal(s); err != nil {
 				t.Fatal(err)
 			}
-			cmd.Wait()
+			waitBounded(t, cmd, s)
+			ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != s {
+				t.Errorf("pqcheck ended with %v, not by %v; output:\n%s", cmd.ProcessState, s, out.String())
+			}
 			if got, _ := os.ReadFile(c.cfg); !bytes.Equal(got, c.old) {
 				t.Fatalf("config changed:\n%s", got)
 			}
