@@ -95,6 +95,7 @@ On macOS use `shasum -a 256 -c` in place of `sha256sum -c`. On Windows,
 in PowerShell, after the same `ssh-keygen` check through `cmd`:
 
 ```powershell
+Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 https://github.com/afsharid/pqcheck/releases/download/v0.1.0/install.ps1
 Get-FileHash install.ps1 -Algorithm SHA256
 Select-String ' install.ps1$' SHA256SUMS
 $env:PQCHECK_VERSION = 'v0.1.0'; Get-Content -Raw install.ps1 | Invoke-Expression
