@@ -860,7 +860,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			} else {
 				outcome = append(outcome, fmt.Sprintf("  written; pqcheck created %s (no backup: there was no file)", p.Target))
 			}
-			outcome = append(outcome, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: pqcheck fix --undo")
+			outcome = append(outcome, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: "+fx.undoHint())
 		}
 		for _, f := range after {
 			fmt.Fprintf(fx.Out, "  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
@@ -876,6 +876,9 @@ func (fx Fixer) Apply(ctx context.Context) int {
 	fx.footer()
 	return code
 }
+
+// undoHint is the command that undoes this --apply.
+func (fx Fixer) undoHint() string { return "pqcheck fix --undo" }
 
 // confirmOrSignal runs confirm until it returns or a signal arrives on
 // sig. On a signal it cancels confirm, waits for it to end and returns

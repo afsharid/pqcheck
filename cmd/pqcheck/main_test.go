@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -279,6 +281,28 @@ func TestFixArgsAndExitCodes(t *testing.T) {
 			if code := run(args, failWriter{}, io.Discard); code != c.want || *ran == "" {
 				t.Errorf("%v, unwritable output, fix returned %d: exit %d, want %d", args, c.base, code, c.want)
 			}
+		}
+	}
+}
+
+// Item 11 of review 1: --help and README give the same undo command after
+// --apply --ssh, and the same way out when the clients report several
+// homes.
+func TestUndoSSHDocumented(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	norm := func(s string) string { return strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ") }
+	for _, want := range []string{
+		"After fix --apply --ssh <path>, undo with pqcheck fix --undo --ssh <path>.",
+		"When the clients report more than one home, fix, --apply and --undo refuse; run them with --ssh <path> for one client, with HOME set to its home.",
+	} {
+		if !strings.Contains(norm(usage), want) {
+			t.Errorf("--help lacks %q", want)
+		}
+		if !strings.Contains(norm(string(readme)), want) {
+			t.Errorf("README lacks %q", want)
 		}
 	}
 }
