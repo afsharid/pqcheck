@@ -105,8 +105,17 @@ make check
 | `pqcheck fix [--apply \| --undo] [--ssh <path>]` | Prints the SSH config change as a unified diff and writes nothing. `--apply` backs up, writes, and audits again; `--undo` restores the latest backup's content and permission bits. See "`fix`". |
 | `pqcheck version` | Prints the version, the Go release it was built with, and the system and architecture, such as `pqcheck v0.1.0 (go1.27.4 linux/amd64)`. Writes no file, opens no connection. |
 
-Exit codes: 0 every item protected, 1 some item unprotected or unknown,
-2 usage error or output that could not be written. `fix` has its own:
+Exit codes of `audit` and `verify`:
+
+| Code | Meaning |
+|---|---|
+| 0 | no item `unprotected` and no counted item `unknown` |
+| 1 | some item `unprotected`; 1 outranks 4 |
+| 4 | no item `unprotected`, but some counted item `unknown`; also when there is no item at all, since nothing was observed |
+| 2 | usage error, or output that could not be written |
+
+An item `audit` observed as not installed is `unknown` and absent, and is
+not counted (see "Statuses"). `fix` has its own:
 0 done or nothing to change, 1 some config not changed, refused or rolled
 back (or no backup to undo), 2 usage error or output that could not be
 written, 3 a file operation failed part way (the message names the file).
@@ -133,6 +142,18 @@ value, printed as its evidence:
   command or output it could not read all give `unknown`.
 
 A version number alone never gives `protected` or `capable`.
+
+An `unknown` item that `audit` positively observed as not installed is
+also absent: `"absent": true` in `--json`, and in text an
+`absent:   not installed; not counted in the exit code` line under the
+`[unknown]` line. Absent needs that observation: a program or file that is
+there but could not be read, a place that was not looked in, or a `PATH`
+with a relative entry stays a counted `unknown`. Each check below says when
+it sets absent; the disk checks and `verify` never do.
+
+`--json` prints an array with one object per finding: `id`, `title`,
+`status`, `evidence` (always present, empty when nothing was observed) and,
+when set, `version`, `client`, `detail`, `fix` and `absent`.
 
 ## `audit` for SSH
 
@@ -161,6 +182,10 @@ A version number alone never gives `protected` or `capable`.
 - A hybrid first preference is `capable`, a classical one `unprotected`, a
   name outside pqcheck's table `unknown`. `audit` never gives `protected`
   for SSH: a preference is not a negotiated exchange.
+- With no ssh client found there is one `unknown` finding. It is absent
+  when `PATH` is set, every entry is an absolute directory with no `ssh`
+  in it, and no usual place has one (on Windows `SystemRoot` and
+  `ProgramFiles` must be set, or those places are not known).
 - The evidence holds the first preference and the whole effective order.
   The suggested fix names only hybrid exchanges that client already lists;
   when it lists none, pqcheck suggests no `KexAlgorithms` line.
@@ -202,7 +227,11 @@ the browser is `unprotected`. At or above it the result is `unknown`: a
 version number is not an observation, and a policy, preference or flag may
 turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
 and Vivaldi are listed with their version and `unknown`. A browser is
-never `protected` or `capable`. To see what a browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
+never `protected` or `capable`. With no browser found there is one
+`browser.none` finding, `unknown`; it is absent on Linux when no place was
+skipped, and on Windows when the registry was read and `ProgramFiles`,
+`ProgramFiles(x86)` and `LOCALAPPDATA` are all set. On macOS it is never
+absent: Safari comes with the system. To see what a browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
 
 ## `audit` for OpenSSL, files, VPN, disk and messaging
 
@@ -216,7 +245,9 @@ Each finding below without an automatic fix links its guide in
   without any ML-KEM entry, `unknown` when it lists pure ML-KEM only or
   could not be read (LibreSSL, macOS's `/usr/bin/openssl`, has no such
   list). It shows what the binary can do, not what a connection
-  uses, so it is never `protected`. [Guide](docs/guides/openssl.md).
+  uses, so it is never `protected`. No `openssl` on `PATH` is absent when
+  every `PATH` entry is absolute and none has a file of that name.
+  [Guide](docs/guides/openssl.md).
 - `files.age`: the age identities in the files SOPS and passage read by
   default (`SOPS_AGE_KEY_FILE`, `sops/age/keys.txt` in the user
   configuration directory, `~/.passage/identities` or
@@ -225,7 +256,8 @@ Each finding below without an automatic fix links its guide in
   `protected` needs every identity to be hybrid (`AGE-SECRET-KEY-PQ-1`)
   and every file readable; plugin identities, encrypted identity files
   and a default under an empty or relative home directory are `unknown`.
-  `age` itself runs only with `--version`.
+  `age` itself runs only with `--version`. Absent when no `PATH` entry
+  has an `age` (every entry absolute) and no location has a file.
   [Guide](docs/guides/age.md).
 - `files.gnupg`: the first `gpg` on PATH lists the public keys of
   `$GNUPGHOME` or `~/.gnupg` with options observed to write no file and
@@ -241,7 +273,8 @@ Each finding below without an automatic fix links its guide in
   2.5 Kyber). Keys that may be kept by keyboxd (`use-keyboxd`, an
   unreadable `common.conf`, or `public-keys.d/pubring.db`), a `gpg` whose
   version line is not exactly `gpg (GnuPG) X.Y.Z`, and an empty or
-  relative home directory are `unknown`. [Guide](docs/guides/gnupg.md).
+  relative home directory are `unknown`. No `gpg` is absent when every
+  `PATH` entry is absolute and none has one. [Guide](docs/guides/gnupg.md).
 - `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
   `WG_HIDE_KEYS=always`, so keys print as `(hidden)`, and as
   `wg show interfaces`. Only interface names
@@ -252,7 +285,10 @@ Each finding below without an automatic fix links its guide in
   interface `wg show interfaces` lists but `wg show` left out is
   `unknown`. `wg` is not run when the account can write to
   `/var/run/wireguard` or `/run/wireguard`, where it deletes stale sockets.
-  [Guide](docs/guides/wireguard.md).
+  No `wg` is absent when every `PATH` entry is absolute and none has one,
+  and the app that brings no `wg` to `PATH` is not there either
+  (`/Applications/WireGuard.app` on macOS, `%ProgramFiles%\WireGuard` on
+  Windows). [Guide](docs/guides/wireguard.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
@@ -260,14 +296,17 @@ Each finding below without an automatic fix links its guide in
   `/sys/class/block` (Linux, no program runs; a btrfs root counts only if
   every member device listed in `/sys/fs/btrfs/<uuid>/devices` is LUKS). Other volumes, the cipher,
   key storage and recovery escrow are not inspected. A device that a
-  running `btrfs replace` is copying to was not observed.
-  [Guide](docs/guides/disk.md).
+  running `btrfs replace` is copying to was not observed. Never absent: a
+  missing tool says nothing about the disk. [Guide](docs/guides/disk.md).
 - `messaging.imessage` (macOS) and `messaging.signal`: the macOS version
   and Signal Desktop's version, read from files (binary property lists
   through `plutil -extract … raw -o -`) or `dpkg-query` without starting
   either app. Never `protected` or `capable`. iMessage below macOS 14.4, where
   PQ3 starts, is `unprotected`; everything else, Signal included, is
-  `unknown`. [Guide](docs/guides/messaging.md).
+  `unknown`. iMessage is absent when `/System/Applications/Messages.app`
+  does not exist; Signal when every place was looked in and has nothing
+  (no `dpkg-query`, or one that exits 1 for the package; no snap; no
+  Flatpak; an absolute home). [Guide](docs/guides/messaging.md).
 
 Each program runs by absolute path (`openssl`, `age`, `gpg` and `wg`: found
 on PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB
@@ -625,7 +664,8 @@ The release itself is protected differently:
   that a connection used it. An item
   pqcheck does not know is not reported at all.
 - `unknown` is a common and valid answer: pqcheck says it whenever it
-  cannot observe the protection. A version number alone never gives
+  cannot observe the protection, and exits 4 when nothing is
+  `unprotected`. A version number alone never gives
   `protected` or `capable`.
 - `audit` sees this machine's settings. Whether a server you connect to
   offers post-quantum key exchange shows only in `verify`, which contacts
