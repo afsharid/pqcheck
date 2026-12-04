@@ -13,6 +13,7 @@ import (
 // config in a temporary <dir>/.ssh/config passed with -F. With -F, OpenSSH
 // reads that file only, so no system config takes part (on macOS the
 // crypto.conf line is absent) and the real home is never read or written.
+// HOME is set to the temporary directory: fix refuses a config outside it.
 // The file always sets a classical default, so audit starts unprotected.
 // A client that lists no hybrid (Windows' own 9.5p2) is skipped and logged.
 func TestFixRealSSHRoundTrip(t *testing.T) {
@@ -34,6 +35,7 @@ func TestFixRealSSHRoundTrip(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					dir := t.TempDir()
 					cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), body)
+					setEnvHome(t, dir)
 					out := &strings.Builder{}
 					fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
 					roundtrip(t, dir, fx, out)
@@ -49,6 +51,7 @@ func TestFixRealSSHRoundTrip(t *testing.T) {
 			t.Run("rollback", func(t *testing.T) {
 				dir := t.TempDir()
 				cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), "Match all\n    KexAlgorithms curve25519-sha256\n")
+				setEnvHome(t, dir)
 				before := tree(t, dir)
 				out := &strings.Builder{}
 				fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
@@ -70,6 +73,7 @@ func TestFixRealSSHNamedHost(t *testing.T) {
 			}
 			dir := t.TempDir()
 			cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), "Host pqcheck-named.example\n    KexAlgorithms ecdh-sha2-nistp256\n\nHost *\n    KexAlgorithms curve25519-sha256\n")
+			setEnvHome(t, dir)
 			opts := Options{ConfigFile: cfg}
 			before, err := Resolve(ctx, c, "pqcheck-named.example", opts, noCanonicalize...)
 			if err != nil {

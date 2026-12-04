@@ -688,6 +688,10 @@ func (fx Fixer) Apply(ctx context.Context) int {
 		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", err)
 		return FixExitNotDone
 	}
+	if msg := homeMismatch(planTargets(plans)); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", msg)
+		return FixExitNotDone
+	}
 	code := FixExitOK
 	worse := func(c int) {
 		if c > code {
@@ -949,6 +953,10 @@ func (fx Fixer) Undo(ctx context.Context) int {
 	}
 	if err != nil {
 		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", err)
+		return FixExitNotDone
+	}
+	if msg := homeMismatch(paths); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
 		return FixExitNotDone
 	}
 	code, found := FixExitOK, false

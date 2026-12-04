@@ -466,6 +466,14 @@ func (fx Fixer) printPlan(p FixPlan) {
 	}
 }
 
+func planTargets(plans []FixPlan) []string {
+	var out []string
+	for _, p := range plans {
+		out = append(out, p.Target)
+	}
+	return out
+}
+
 func firstNonEmpty(a, b string) string {
 	if a != "" {
 		return a
@@ -482,6 +490,10 @@ func (fx Fixer) Show(ctx context.Context) int {
 	plans, err := fx.Plan(ctx)
 	if err != nil {
 		fmt.Fprintln(fx.Out, "pqcheck fix:", err)
+		return FixExitNotDone
+	}
+	if msg := homeMismatch(planTargets(plans)); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix:", msg)
 		return FixExitNotDone
 	}
 	code := FixExitOK

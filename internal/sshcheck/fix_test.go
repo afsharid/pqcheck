@@ -143,8 +143,7 @@ func fakeHome(t *testing.T, clients map[string]*fakeClient) string {
 	t.Helper()
 	home := t.TempDir()
 	fakeAccountHome(t, home)
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	setEnvHome(t, home)
 	for _, fc := range clients {
 		fc.home = home
 	}
@@ -159,6 +158,14 @@ func fakeHome(t *testing.T, clients map[string]*fakeClient) string {
 	}
 	t.Cleanup(func() { runSSH = old })
 	return home
+}
+
+// setEnvHome points HOME and USERPROFILE at dir: fix refuses to show,
+// write or restore a user config outside the environment home.
+func setEnvHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 }
 
 func oneFake(t *testing.T) (home string, fx Fixer, out *strings.Builder) {
@@ -593,6 +600,7 @@ func TestFixFakeObservedConfigOutsideHomes(t *testing.T) {
 	fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
 	home := fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
 	fc.cfg = cfg
+	setEnvHome(t, third) // past the environment home check, to checkTarget
 	out := &strings.Builder{}
 	fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Out: out}
 	beforeHome, beforeThird := tree(t, home), tree(t, third)

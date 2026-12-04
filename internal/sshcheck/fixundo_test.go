@@ -369,6 +369,7 @@ func TestFixFakeUndoHomeInSystemTree(t *testing.T) {
 			fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
 			fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
 			fc.home, fc.cfg = home, filepath.Join(home, ".ssh", "config")
+			setEnvHome(t, home)
 			out := &strings.Builder{}
 			fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Out: out}
 			if code := fx.Apply(context.Background()); code != FixExitOK {
@@ -377,6 +378,10 @@ func TestFixFakeUndoHomeInSystemTree(t *testing.T) {
 			setRoots(t, sys)
 			before := tree(t, sys)
 			out.Reset()
+			// --ssh: only the client's home is a target. Without it the
+			// account database's home, which is not HOME, is one too, and
+			// the environment home check would refuse first.
+			fx.SSH = "/fake/bin/ssh"
 			if code := fx.Undo(context.Background()); code != FixExitNotDone {
 				t.Fatalf("undo exit %d\n%s", code, out)
 			}

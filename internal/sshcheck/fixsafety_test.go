@@ -341,6 +341,7 @@ func TestFixFakeHomeInSystemTree(t *testing.T) {
 	fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
 	fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
 	fc.home, fc.cfg = sys, cfg
+	setEnvHome(t, sys)
 	old := systemRoots
 	systemRoots = func() []string { return []string{sys} }
 	t.Cleanup(func() { systemRoots = old })
@@ -379,6 +380,7 @@ func TestFixFakeSystemRootHomeWindows(t *testing.T) {
 	fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
 	fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
 	fc.home = root
+	setEnvHome(t, root) // past the environment home check, to systemHome
 	out := &strings.Builder{}
 	fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Out: out}
 	code := fx.Apply(context.Background())

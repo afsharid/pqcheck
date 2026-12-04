@@ -1,0 +1,73 @@
+package sshcheck
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// envHome returns the home directory the environment names and the name of
+// the variable it came from: $HOME when it is non-empty; on Windows,
+// %USERPROFILE% when HOME is empty. The name is "" when neither is set.
+func envHome() (home, name string) {
+	if h := os.Getenv("HOME"); h != "" {
+		return h, "HOME"
+	}
+	if scanGOOS == "windows" {
+		if h := os.Getenv("USERPROFILE"); h != "" {
+			return h, "USERPROFILE"
+		}
+	}
+	return "", ""
+}
+
+// homeMismatch returns a message when fix must not show, write or restore
+// the user configs at paths: the environment home is empty or relative, or
+// it is not the directory above .ssh of every one of them. ssh takes the
+// user config from the account database, not from $HOME, so a user who
+// moved $HOME (to test, say) would otherwise see pqcheck change the real
+// file (docs/FACTS.md). The message names both homes and what to do.
+func homeMismatch(paths []string) string {
+	env, name := envHome()
+	vars, unset := "HOME", "HOME is not set"
+	if scanGOOS == "windows" {
+		vars, unset = "HOME and USERPROFILE", "neither HOME nor USERPROFILE is set"
+	}
+	var homes []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		h := filepath.Dir(filepath.Dir(p))
+		if env == "" || !filepath.IsAbs(env) || !sameDir(env, h) {
+			homes = append(homes, h)
+		}
+	}
+	var what string
+	switch {
+	case env == "":
+		what = unset
+	case !filepath.IsAbs(env):
+		what = fmt.Sprintf("%s is the relative path %s", name, env)
+	case len(homes) > 0:
+		what = fmt.Sprintf("%s is %s", name, env)
+	default:
+		return ""
+	}
+	msg := "refused: " + what
+	if len(homes) > 0 {
+		var files []string
+		for _, h := range homes {
+			files = append(files, filepath.Join(h, ".ssh", "config"))
+		}
+		msg += fmt.Sprintf(", but ssh reports the home %s (user config %s)", strings.Join(homes, ", "), strings.Join(files, ", "))
+	}
+	target := "the home ssh reports"
+	if len(homes) == 1 {
+		target = homes[0]
+	}
+	return msg + "; ssh takes its home from the account database, not from " + vars + ". " +
+		"pqcheck shows, writes and restores nothing while the two differ. " +
+		"To let pqcheck change that file, run it again with HOME set to " + target + "; to leave the file alone, do nothing."
+}
