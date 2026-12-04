@@ -3,7 +3,6 @@ package sshcheck
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -397,40 +396,11 @@ func TestWriteStyle(t *testing.T) {
 		exists bool
 		want   string
 	}{
-		{"windows", true, "replace"}, {"windows", false, styleCreate},
+		{"windows", true, styleReplace}, {"windows", false, styleCreate},
 		{"linux", true, styleRename}, {"darwin", true, styleRename}, {"linux", false, styleCreate},
 	} {
 		if got := writeStyle(c.goos, c.exists); got != c.want {
 			t.Errorf("writeStyle(%s, %v) = %s, want %s", c.goos, c.exists, got, c.want)
 		}
-	}
-}
-
-// B7. Every system: writeInPlace keeps the file (a hard link sees the new
-// bytes) and refuses a file whose sha256 differs.
-func TestWriteInPlace(t *testing.T) {
-	dir := t.TempDir()
-	p := writeFile(t, filepath.Join(dir, "config"), "old\n")
-	link := filepath.Join(dir, "link")
-	if err := os.Link(p, link); err != nil {
-		t.Skipf("no hard link: %v", err)
-	}
-	if err := writeInPlace(p, sum([]byte("other\n")), nil, []byte("new\n")); !errors.Is(err, errChanged) {
-		t.Fatalf("sha mismatch: %v", err)
-	}
-	if got, _ := os.ReadFile(p); string(got) != "old\n" {
-		t.Fatalf("written after a mismatch: %q", got)
-	}
-	if err := writeInPlace(p, sum([]byte("old\n")), nil, []byte("new, longer\n")); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(link); string(got) != "new, longer\n" {
-		t.Fatalf("the link reads %q: not the same file", got)
-	}
-	if err := writeInPlace(p, sum([]byte("new, longer\n")), nil, []byte("x\n")); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(p); string(got) != "x\n" {
-		t.Fatalf("not truncated: %q", got)
 	}
 }

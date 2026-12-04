@@ -543,12 +543,19 @@ What it writes, and where:
      rename, so an interrupted write leaves the old file whole. The result
      is a new file: extended attributes, a POSIX ACL and other hard links
      of the old file are not carried over.
-   - Windows: an existing file is rewritten in place (truncated and written
-     through one handle), so it keeps its ACL and owner, but the write is
-     not atomic. If it fails part way pqcheck writes the old bytes back
-     and reads them back; it exits 1 only when they read back the same.
-     If putting them back fails, or closing the file after a full write
-     fails, it exits 3 and names the backup and the record, which stay.
+   - Windows: the new content goes to a temporary file in `.ssh`, which
+     replaces the config through `ReplaceFileW` with no flags, so the
+     config keeps its DACL, creation time, short name and named streams
+     (a DACL it cannot carry over is a failure, not a silent loss). The
+     old file goes to a second temporary name first (`ReplaceFileW`'s
+     backup), so a failed replacement leaves it at the config's name or
+     at that name; pqcheck then puts it back (exit 1) or names where it
+     is (`CHECK`, exit 3). There is no fallback: when `ReplaceFileW`
+     fails, the file is not written. A config with the read-only attribute
+     is not written (exit 1), nor is one another program holds open
+     without delete sharing. The result is a new file (the replacement's
+     file ID); its owner is you, as the creator of the temporary file.
+     Microsoft does not document `ReplaceFileW` as atomic.
    A temporary file pqcheck cannot remove is named in a `note` line.
 4. Asks every client that reads the file: it must report reading exactly
    that file, its audit must be `capable`, and every named host in the
@@ -595,8 +602,8 @@ element before it as text, so there it is `<home>\.ssh\config`. It
 restores the latest backup's content byte for byte and its permission
 bits, and removes the backup. It does not restore an ACL, owner or
 extended attribute: on POSIX the file `--apply` wrote is a new file and
-had already lost them; on Windows the file is written in place both ways
-and keeps its ACL; a file `--apply` created is removed, with a `.ssh` it
+had already lost them; on Windows the file is replaced through
+`ReplaceFileW` both ways and keeps its DACL; a file `--apply` created is removed, with a `.ssh` it
 created when that is empty. A file that changed since `--apply` wrote it,
 or that was replaced by another file since `--undo` read it, is left
 alone; `fix --undo` names the backup instead and exits 1. The file's
@@ -628,16 +635,20 @@ is gone. A file `--apply` changed that is gone is not created again:
 exits 1. Run it again to undo an earlier `--apply`.
 
 Windows limits: pqcheck reads no ACL, so ownership of `.ssh`, `config`,
-`pqcheck-backup` and the backup is not checked there; the write is not
-atomic; and a `Match exec` in a file Windows' own OpenSSH reads but the
+`pqcheck-backup` and the backup is not checked there; `ReplaceFileW` is
+not documented as atomic; and a `Match exec` in a file Windows' own OpenSSH reads but the
 scan missed may run once (see "How pqcheck runs your ssh").
 
 `--ssh <path>` limits `fix` to the file that client reads; other found
 clients that read the same file still count.
 
-What it does not prove: the Windows partial-write paths (write back, read
-back, close) are tested with injected failures on every system, not with a
-failing disk. That a hard link swapped in before the replacement is seen on
+What it does not prove: a crash at each step of a write (temporary file
+written, before the replacement, after it) is tested on every system
+through a hook, not with a killed process or a power loss; on POSIX the
+Windows style runs with a stand-in for `ReplaceFileW` (a hard link and a
+rename), so only the Windows CI job runs the real call. Its failure paths
+(the file put back, or left at the backup name) are tested with injected
+failures, not with a failing disk. That a hard link swapped in before the replacement is seen on
 Windows is shown by the Windows CI job only; on POSIX `os.Lstat` already
 gives the inode. The result covers the clients pqcheck found and
 hosts without settings of their own; `verify ssh <host>` shows what a

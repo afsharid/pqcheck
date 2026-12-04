@@ -57,7 +57,7 @@ func TestFixFakeCrashEveryStep(t *testing.T) {
 		for _, phase := range []string{"apply", "undo"} {
 			t.Run(style+"/"+phase, func(t *testing.T) {
 				if style == "windows" {
-					inPlaceEverywhere(t)
+					windowsStyle(t)
 				}
 				// One run without a crash lists the steps and gives the
 				// new bytes.

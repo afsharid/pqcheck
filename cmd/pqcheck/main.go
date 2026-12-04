@@ -159,10 +159,11 @@ a system directory that is not your profile or whose form pqcheck cannot
 place (a device or volume path, C:x). It keeps a backup with the same
 permission bits in .ssh/pqcheck-backup and checks the file again right
 before it replaces it (still the file it read, with the same content), which narrows the window for a concurrent edit but
-does not close it. On POSIX it writes through a rename; on Windows it
-rewrites the file in place, which keeps its ACL but is not atomic: a write
-that fails part way is exit 3 unless the old bytes were written back and
-read back the same. It rolls back unless every such client then reads the file and reports capable.
+does not close it. It writes a complete temporary file first, then renames
+it over the config on POSIX, or replaces the config with ReplaceFileW on
+Windows, which keeps its DACL; if ReplaceFileW fails, the file is not
+written (exit 1, or 3 when pqcheck could not put the old file back at its
+name). A Windows config with the read-only attribute is not written. It rolls back unless every such client then reads the file and reports capable.
 Its goal is capable: ssh set to offer a hybrid exchange first. To prove what
 a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs

@@ -2582,9 +2582,62 @@ Per check:
   the ssh pqcheck starts; one caught with `signal.Notify` is reset. pqcheck
   uses Notify for SIGPIPE.
 
+### `ReplaceFileW` (read 2026-12-04)
+
+Microsoft, "ReplaceFileW function (winbase.h)",
+https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew
+(`ms.date` 2018-12-05, `updated_at` 2025-07-01; accessed 2026-12-04).
+`internal/sshcheck/replace_windows.go` calls it with a backup name and
+`dwReplaceFlags` 0.
+
+- Replaced file: "This file is opened with the GENERIC_READ, DELETE, and
+  SYNCHRONIZE access rights. The sharing mode is FILE_SHARE_READ |
+  FILE_SHARE_WRITE | FILE_SHARE_DELETE." "The caller must have write
+  access to the file to be replaced."
+- Flags: `REPLACEFILE_WRITE_THROUGH` "This value is not supported."
+  `REPLACEFILE_IGNORE_MERGE_ERRORS` and `REPLACEFILE_IGNORE_ACL_ERRORS`:
+  with them and without `WRITE_DAC` access "the function succeeds but the
+  ACLs are not preserved". pqcheck sets neither.
+- `ERROR_UNABLE_TO_MOVE_REPLACEMENT` (1176): "If lpBackupFileName was
+  specified, the replaced and replacement files retain their original file
+  names. Otherwise, the replaced file no longer exists". So pqcheck always
+  passes a backup name.
+- `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` (1177): "The file to be replaced
+  still exists with a different name. If lpBackupFileName is specified, it
+  will be the name of the replaced file." pqcheck links it back to the
+  config's name (`putBackOld`).
+- `ERROR_UNABLE_TO_REMOVE_REPLACED` (1175): "The replaced and replacement
+  files retain their original file names." Any other error: "the replaced
+  and replacement files will retain their original file names".
+- Preserved from the original: "Creation time", "Short file name",
+  "Object identifier", "DACLs", "Security resource attributes",
+  "Encryption", "Compression", "Named streams not already in the
+  replacement file". The owner is not in the list.
+- "The resulting file has the same file ID as the replacement file." "The
+  backup file, replaced file, and replacement file must all reside on the
+  same volume." The page does not say the replacement is atomic.
+
+The `in_place/symlink` and `in_place/hard_link` subtests of
+`TestFixFakeSwapBeforeReplace` and `TestFixFakeUndoSwapBeforeReplace`
+(CI job 144532355144, above) are now `windows/symlink` and
+`windows/hard_link`: they run the `ReplaceFileW` write style, on Windows
+the real call and elsewhere the stand-in of `replace_other.go`. The
+`this_system` subtests are unchanged; on Windows they now run the same
+style as `windows`.
+
 ## Unverified
 
 Check each before relying on it.
+
+- `ReplaceFileW` on a config with the read-only attribute, and on one
+  another process holds open without `FILE_SHARE_DELETE`: expected to
+  fail (the page asks for write access and opens the file with delete
+  sharing), not yet run. pqcheck refuses a read-only config before the
+  call, and `TestFixFakeReadOnlyWindows` and
+  `TestFixFakeTargetOpenWindows` expect "not written"; they run on the
+  Windows CI job only.
+- Whether `ReplaceFileW` can leave the config half written when the
+  machine loses power: not documented either way.
 
 - Win32-OpenSSH accepts `-F none` and gives its built-in default on the
   Windows Server 2025 image (run 47161915989, above); other Windows builds

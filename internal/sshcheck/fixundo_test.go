@@ -20,34 +20,13 @@ func setRoots(t *testing.T, roots ...string) {
 	t.Cleanup(func() { systemRoots = old })
 }
 
-// inPlaceEverywhere makes replaceFile take the Windows write styles on
-// this system.
-func inPlaceEverywhere(t *testing.T) {
+// windowsStyle makes replaceFile take the Windows write styles on this
+// system (replace_other.go stands in for ReplaceFileW).
+func windowsStyle(t *testing.T) {
 	t.Helper()
 	old := styleFor
 	styleFor = func(exists bool) string { return writeStyle("windows", exists) }
 	t.Cleanup(func() { styleFor = old })
-}
-
-// onInPlace replaces the steps of writeInPlace for one test.
-func onInPlace(t *testing.T, overwrite func(n int, f *os.File, data []byte) error, close func(f *os.File) error) {
-	t.Helper()
-	old := inPlaceOps
-	n := 0
-	if overwrite != nil {
-		inPlaceOps.overwrite = func(f *os.File, data []byte) error { n++; return overwrite(n, f, data) }
-	}
-	if close != nil {
-		inPlaceOps.close = close
-	}
-	t.Cleanup(func() { inPlaceOps = old })
-}
-
-// halfWrite truncates f and writes half of data, as a failing disk might.
-func halfWrite(f *os.File, data []byte) error {
-	f.Truncate(0)
-	f.WriteAt(data[:len(data)/2], 0)
-	return errors.New("injected write failure")
 }
 
 // rewriteRecord applies edit to the only undo record under home.
@@ -191,80 +170,6 @@ func TestSamePathDotDot(t *testing.T) {
 	}
 	if !samePath(filepath.Join(home, ".ssh")+sep+".."+sep+filepath.Join(".ssh", "config"), direct) {
 		t.Error(".. through a plain directory: not the same")
-	}
-}
-
-// Y2. FAKE ssh, every system, the Windows in-place write. Each failure
-// after the truncation: --apply keeps the backup and record unless the old
-// bytes were put back and read back.
-func TestFixFakeInPlaceFailures(t *testing.T) {
-	const orig = "KexAlgorithms curve25519-sha256\n"
-	cases := []struct {
-		name      string
-		overwrite func(n int, f *os.File, data []byte) error
-		close     func(f *os.File) error
-		code      int
-		kept      bool // backup and record
-		want      string
-	}{
-		{"write fails, old bytes back", func(n int, f *os.File, data []byte) error {
-			if n == 1 {
-				return halfWrite(f, data)
-			}
-			return overwrite(f, data)
-		}, nil, FixExitNotDone, false, "not written: injected write failure"},
-		{"write fails, putting back fails", func(n int, f *os.File, data []byte) error {
-			return halfWrite(f, data)
-		}, nil, FixExitFileOp, true, "putting the old bytes back failed"},
-		{"write fails, put back reads back wrong", func(n int, f *os.File, data []byte) error {
-			if n == 1 {
-				return halfWrite(f, data)
-			}
-			f.Truncate(0)
-			_, err := f.WriteAt([]byte("# not the old bytes\n"), 0)
-			return err
-		}, nil, FixExitFileOp, true, "does not read back as before"},
-		{"close fails after the write", nil, func(f *os.File) error {
-			f.Close()
-			return errors.New("injected close failure")
-		}, FixExitFileOp, true, "closing"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			inPlaceEverywhere(t)
-			home, fx, out := oneFake(t)
-			cfg := writeCfg(t, home, orig)
-			onInPlace(t, c.overwrite, c.close)
-			if code := fx.Apply(context.Background()); code != c.code {
-				t.Fatalf("exit %d, want %d\n%s", code, c.code, out)
-			}
-			if !strings.Contains(out.String(), c.want) {
-				t.Fatalf("output lacks %q:\n%s", c.want, out)
-			}
-			n := len(backupEntries(t, home))
-			if c.kept != (n == 2) || (!c.kept && n != 0) {
-				t.Fatalf("%d backup entries, kept=%v\n%s", n, c.kept, out)
-			}
-			if !c.kept {
-				if got, _ := os.ReadFile(cfg); string(got) != orig {
-					t.Fatalf("not the old bytes: %q", got)
-				}
-				return
-			}
-			if !strings.Contains(out.String(), "CHECK") || !strings.Contains(out.String(), ".bak") {
-				t.Fatalf("no CHECK line with the backup\n%s", out)
-			}
-			if c.name == "close fails after the write" {
-				inPlaceOps.close = (*os.File).Close
-				out.Reset()
-				if code := fx.Undo(context.Background()); code != FixExitOK {
-					t.Fatalf("undo exit %d\n%s", code, out)
-				}
-				if got, _ := os.ReadFile(cfg); string(got) != orig {
-					t.Fatalf("undo gave %q\n%s", got, out)
-				}
-			}
-		})
 	}
 }
 
@@ -542,11 +447,11 @@ func TestIsStamp(t *testing.T) {
 // content: nothing is written through it, --apply exits 1.
 func TestFixFakeSwapBeforeReplace(t *testing.T) {
 	const orig = "KexAlgorithms curve25519-sha256\n"
-	for _, style := range []string{"this system", "in place"} {
+	for _, style := range []string{"this system", "windows"} {
 		for _, kind := range []string{"symlink", "hard link"} {
 			t.Run(style+"/"+kind, func(t *testing.T) {
-				if style == "in place" {
-					inPlaceEverywhere(t)
+				if style == "windows" {
+					windowsStyle(t)
 				}
 				home, fx, out := oneFake(t)
 				cfg := writeCfg(t, home, orig)
@@ -809,11 +714,11 @@ func TestFillSystemDrive(t *testing.T) {
 // already pins the inode; on Windows only a handle does (docs/FACTS.md).
 func TestFixFakeUndoSwapBeforeReplace(t *testing.T) {
 	const orig = "KexAlgorithms curve25519-sha256\n"
-	for _, style := range []string{"this system", "in place"} {
+	for _, style := range []string{"this system", "windows"} {
 		for _, kind := range []string{"symlink", "hard link"} {
 			t.Run(style+"/"+kind, func(t *testing.T) {
-				if style == "in place" {
-					inPlaceEverywhere(t)
+				if style == "windows" {
+					windowsStyle(t)
 				}
 				home, fx, out := oneFake(t)
 				cfg := writeCfg(t, home, orig)

@@ -53,8 +53,8 @@ var (
 	// errRecord: an undo record or its backup is not one pqcheck accepts;
 	// nothing was changed.
 	errRecord = errors.New("undo record refused")
-	// errPartial: a write in place failed and the old bytes could not be
-	// put back.
+	// errPartial: a write failed and pqcheck could not put the old file
+	// back at its name.
 	errPartial = errors.New("the write failed part way")
 )
 
@@ -179,9 +179,9 @@ func systemHome(home string, names ...string) error {
 
 // Write styles: how replaceFile puts new bytes in place.
 const (
-	styleCreate  = "create"   // no file yet: a temporary file, then a hard link that fails if the name exists
-	styleRename  = "rename"   // POSIX: a temporary file, then a rename over the old one
-	styleInPlace = "in place" // Windows: the existing file is truncated and rewritten, keeping its ACL and owner
+	styleCreate  = "create"  // no file yet: a temporary file, then a hard link that fails if the name exists
+	styleRename  = "rename"  // POSIX: a temporary file, then a rename over the old one
+	styleReplace = "replace" // Windows: a temporary file, then ReplaceFileW, which keeps the replaced file's DACL
 )
 
 func writeStyle(goos string, exists bool) string {
@@ -189,28 +189,25 @@ func writeStyle(goos string, exists bool) string {
 	case !exists:
 		return styleCreate
 	case goos == "windows":
-		return styleInPlace
+		return styleReplace
 	}
 	return styleRename
 }
 
 // styleFor picks the write style on this system. Tests replace it to run
-// the Windows in-place path everywhere.
+// the Windows style everywhere (replace_other.go).
 var styleFor = func(exists bool) string { return writeStyle(scanGOOS, exists) }
 
 // Test hooks: pinOpen opens the file pinFile saw; removeTemp removes a
-// temporary file; tempWrite and
-// exclWrite write the bytes of a file writeTemp and createExcl made;
-// inPlaceOps are the steps of writeInPlace after the old bytes were read.
+// temporary file; tempWrite and exclWrite write the bytes of a file
+// writeTemp and createExcl made; replaceWith is ReplaceFileW with a
+// backup name and no flags (replace_windows.go).
 var (
-	pinOpen    = os.Open
-	removeTemp = os.Remove
-	tempWrite  = (*os.File).Write
-	exclWrite  = (*os.File).Write
-	inPlaceOps = struct {
-		overwrite func(f *os.File, data []byte) error
-		close     func(f *os.File) error
-	}{overwrite, (*os.File).Close}
+	pinOpen     = os.Open
+	removeTemp  = os.Remove
+	tempWrite   = (*os.File).Write
+	exclWrite   = (*os.File).Write
+	replaceWith = winReplace
 )
 
 // crashPoint runs at each step of a write between which pqcheck could
@@ -228,8 +225,8 @@ func replaceFile(path, want string, id os.FileInfo, data []byte, perm os.FileMod
 	switch styleFor(want != "") {
 	case styleCreate:
 		return createNew(path, data, perm)
-	case styleInPlace:
-		return "", writeInPlace(path, want, id, data)
+	case styleReplace:
+		return replaceOver(path, want, id, data, perm)
 	}
 	return renameOver(path, want, id, data, perm)
 }
@@ -356,76 +353,82 @@ func createNew(path string, data []byte, perm os.FileMode) (string, error) {
 	return left, err
 }
 
-// writeInPlace rewrites the existing file through one handle: it reads the
-// file, checks that it is id with the sha256 want, truncates it and writes
-// data, so the file keeps its ACL and owner. It is not atomic. Once the
-// truncation has started, an error leaves the file as it was only when
-// the old bytes were put back and read back; otherwise it is errPartial,
-// a failed close after the new bytes included.
-func writeInPlace(path, want string, id os.FileInfo, data []byte) error {
+// replaceOver is the Windows write: a complete temporary file in the
+// same directory replaces path through ReplaceFileW, which keeps the
+// replaced file's DACL, creation time, short name and named streams
+// (docs/FACTS.md). The old file goes to a second temporary name, the
+// backup ReplaceFileW takes, so that every documented failure leaves it
+// at path or at that name; pqcheck then puts it back at path or says
+// where it is (errPartial). There is no other way to write: when
+// ReplaceFileW fails, the file is not written. A file with the read-only
+// attribute is not written either.
+func replaceOver(path, want string, id os.FileInfo, data []byte, perm os.FileMode) (string, error) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().Perm()&0o200 == 0 {
+		return "", fmt.Errorf("%w: %s has the read-only attribute; clear it (attrib -r) if pqcheck may write it", errUnsafe, path)
+	}
+	dir := filepath.Dir(path)
+	tmp, err := writeTemp(dir, data, perm)
+	if err != nil {
+		return tmp, err
+	}
 	beforeReplace(path)
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
-		return errChanged
+	if err := expect(path, want, id); err != nil {
+		return dropTemp(tmp), err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	old, err := spareName(dir)
 	if err != nil {
-		return err
+		return dropTemp(tmp), err
 	}
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || (id != nil && !os.SameFile(id, fi)) {
-		f.Close()
-		return errChanged
+	crashPoint("before replace")
+	if err := replaceWith(path, tmp, old); err != nil {
+		return putBackOld(path, want, tmp, old, err)
 	}
-	old, err := io.ReadAll(f)
-	if err != nil {
-		f.Close()
-		return err
-	}
-	if sum(old) != want {
-		f.Close()
-		return errChanged
-	}
-	if err := inPlaceOps.overwrite(f, data); err != nil {
-		return putBack(f, old, err)
-	}
-	if err := inPlaceOps.close(f); err != nil {
-		return fmt.Errorf("%w: closing %s after writing the new bytes: %v", errPartial, path, err)
-	}
-	return nil
+	crashPoint("replaced")
+	return dropTemp(old), nil
 }
 
-// putBack writes old over f after the write err, reads it back and closes
-// f. It returns err when f holds old again, errPartial otherwise.
-func putBack(f *os.File, old []byte, err error) error {
-	rerr := inPlaceOps.overwrite(f, old)
-	if rerr == nil {
-		got, gerr := io.ReadAll(io.NewSectionReader(f, 0, int64(len(old))+1))
-		switch {
-		case gerr != nil:
-			rerr = gerr
-		case !bytes.Equal(got, old):
-			rerr = errors.New("the file does not read back as before")
+// spareName returns a name in dir, free right now, for ReplaceFileW's
+// backup of the old file.
+func spareName(dir string) (string, error) {
+	f, err := os.CreateTemp(dir, ".pqcheck-*.old")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	f.Close()
+	if err := os.Remove(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// putBackOld handles a failed ReplaceFileW. When path still has the
+// sha256 want, it is as it was. When path is gone and the old file is at
+// old (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), a hard link puts it back,
+// which fails rather than replace a file that appeared at path. Anything
+// else is errPartial, naming where the old file may be.
+func putBackOld(path, want, tmp, old string, rerr error) (string, error) {
+	left := func() string {
+		var l []string
+		for _, p := range []string{tmp, old} {
+			if d := dropTemp(p); d != "" {
+				l = append(l, d)
+			}
 		}
+		return strings.Join(l, " and ")
 	}
-	if cerr := inPlaceOps.close(f); rerr == nil && cerr != nil {
-		rerr = cerr
+	if b, err := os.ReadFile(path); err == nil && sum(b) == want {
+		return left(), fmt.Errorf("%v; the file is as it was", rerr)
 	}
-	if rerr != nil {
-		return fmt.Errorf("%w: %v; putting the old bytes back failed: %v", errPartial, err, rerr)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && fileThere(old) {
+		if err := os.Link(old, path); err == nil {
+			if b, err := os.ReadFile(path); err == nil && sum(b) == want {
+				return left(), fmt.Errorf("%v; pqcheck put the file back as it was", rerr)
+			}
+		}
+		return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not back: the file as it was is %s; move it back by hand", errPartial, rerr, path, old)
 	}
-	return err
-}
-
-func overwrite(f *os.File, data []byte) error {
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	crashPoint("in place: truncated")
-	if _, err := f.WriteAt(data, 0); err != nil {
-		return err
-	}
-	crashPoint("in place: written")
-	return f.Sync()
+	return dropTemp(tmp), fmt.Errorf("%w: %v; %s is not as it was; the file as it was may be %s", errPartial, rerr, path, old)
 }
 
 // createExcl writes a new file that must not exist yet. If it fails after
@@ -1177,7 +1180,7 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			fmt.Fprintf(fx.Out, "  not restored: %s changed after pqcheck wrote it, so pqcheck leaves it alone; %s\n", path, where)
 			worse(FixExitNotDone)
 			continue
-		case errors.Is(err, errRecord):
+		case errors.Is(err, errRecord), errors.Is(err, errUnsafe):
 			fmt.Fprintf(fx.Out, "  not restored: %v; the undo record is %s\n", err, rec)
 			worse(FixExitNotDone)
 			continue
