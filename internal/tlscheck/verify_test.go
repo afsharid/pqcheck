@@ -401,6 +401,29 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+// U2 of round U: Verify writes the address to its log as it is. That is
+// safe because ParseTarget passes only an IP address or an ASCII DNS name
+// and a decimal port; this guard keeps it so.
+func TestParseTargetPassesOnlyPrintableASCII(t *testing.T) {
+	for _, in := range []string{"a\u202eb.example", "\u202e", "a.example:\u202e443", "[::1\u202e]:443",
+		"a\x1b[31m.example", "\x1b]0;t\x07", "a.example\u200b", "a.example\u00a0", "\ufeffa.example"} {
+		if _, _, err := ParseTarget(in); err == nil {
+			t.Errorf("%q: accepted", in)
+		}
+	}
+	for _, in := range []string{"example.com:8443", "[::ffff:1.2.3.4]:443", "1.2.3.4", "xn--bcher-kva.example."} {
+		h, p, err := ParseTarget(in)
+		if err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		for _, r := range net.JoinHostPort(h, p) {
+			if r < 0x21 || r > 0x7e {
+				t.Errorf("%q: address holds %U", in, r)
+			}
+		}
+	}
+}
+
 func TestParseClientHelloRejectsGarbage(t *testing.T) {
 	for _, b := range [][]byte{nil, {1, 2, 3}, bytes.Repeat([]byte{0xff}, 100)} {
 		if parseClientHello(b) != nil {

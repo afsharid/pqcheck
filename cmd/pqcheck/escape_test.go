@@ -80,3 +80,27 @@ func TestUsageFixExitOneMatchesReadme(t *testing.T) {
 		t.Errorf("usage does not say %q for fix exit 1", phrase)
 	}
 }
+
+// U2 of round U: a failed write of the version line is escaped too.
+func TestVersionWriteErrorEscaped(t *testing.T) {
+	var errOut strings.Builder
+	if code := run([]string{"version"}, ctrlWriter{}, &errOut); code != 2 {
+		t.Errorf("exit %d, want 2", code)
+	}
+	if rawControl(errOut.String()) || !strings.Contains(errOut.String(), `/dev/\x1b[31mtty\u202e: broken`) {
+		t.Errorf("stderr %q", errOut.String())
+	}
+}
+
+// U2 of round U: net.SplitHostPort names the whole argument in its error,
+// so the usage error of verify tls is escaped. ParseTarget refuses control
+// characters before that, but not U+202E.
+func TestVerifyTLSTargetErrorEscaped(t *testing.T) {
+	var out, errOut strings.Builder
+	if code := run([]string{"verify", "tls", "\u202ea]:1"}, &out, &errOut); code != 2 {
+		t.Errorf("exit %d, want 2", code)
+	}
+	if rawControl(errOut.String()) || !strings.Contains(errOut.String(), `\u202e`) {
+		t.Errorf("stderr %q", errOut.String())
+	}
+}
