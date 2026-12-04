@@ -3,10 +3,12 @@ package sshcheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dyingWriter stands for output whose write ends the process: it panics
@@ -78,5 +80,60 @@ func TestFixFakeConfirmedBeforeOutput(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(cfg); !bytes.Equal(got, old) {
 		t.Fatalf("undo did not restore:\n%s", got)
+	}
+}
+
+// dyingOn is a dyingWriter that dies on the first write holding word.
+type dyingOn struct {
+	b    *strings.Builder
+	word string
+}
+
+func (w dyingOn) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(w.word)) {
+		panic(died{})
+	}
+	return w.b.Write(p)
+}
+
+// FAKE ssh. S6 of round S: the note about a temporary file pqcheck could
+// not remove is output too, so it comes after the confirm and rollback;
+// a write of it that ends the process leaves the file rolled back.
+func TestFixFakeLeftoverNoteAfterRollback(t *testing.T) {
+	// The FAKE ssh reads a config that sets the classical order for
+	// every host, so the new ~/.ssh/config pqcheck creates (a hard link
+	// from a temporary file) changes nothing and is rolled back.
+	other := filepath.Join(t.TempDir(), "other_config")
+	if err := os.WriteFile(other, []byte("Match all\n    KexAlgorithms curve25519-sha256\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": {cfg: other, list: withHybrid, deflt: classicalFirst}})
+	fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Now: time.Now}
+	cfg := filepath.Join(home, ".ssh", "config")
+	old := removeTemp
+	var left []string
+	removeTemp = func(p string) error {
+		if strings.Contains(filepath.Base(p), ".pqcheck-") {
+			left = append(left, p)
+			return errors.New("injected remove failure")
+		}
+		return old(p)
+	}
+	t.Cleanup(func() {
+		removeTemp = old
+		for _, l := range left {
+			os.Remove(l)
+		}
+	})
+	out := &strings.Builder{}
+	fx.Out = dyingOn{out, "could not remove its temporary file"}
+	if !applyDying(t, fx) {
+		t.Fatalf("output never reached the note (left %q):\n%s", left, out)
+	}
+	if _, err := os.Lstat(cfg); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s was not removed again before the note was printed (%v):\n%s", cfg, err, out)
+	}
+	if recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json")); len(recs) != 0 {
+		t.Errorf("records left: %q", recs)
 	}
 }
