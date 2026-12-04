@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -192,6 +193,9 @@ func TestWGAbsent(t *testing.T) {
 	} {
 		f := &fake{}
 		s := sys(t, c.goos, f, true)
+		if c.goos == "linux" {
+			cleanLinux(t, s)
+		}
 		if c.app != "" {
 			os.MkdirAll(s.Path(c.app), 0o755)
 		}
@@ -208,6 +212,91 @@ func TestWGAbsent(t *testing.T) {
 		if g.Status != finding.Unknown || g.Absent != c.want || len(f.calls) != 0 {
 			t.Errorf("%s app %q ProgramFiles %q: %+v, want absent %v", c.goos, c.app, c.pf, g, c.want)
 		}
+	}
+}
+
+// cleanLinux gives s a /sys/class/net with a loopback and an Ethernet
+// interface, as Linux lists them, and none of linuxDirs.
+func cleanLinux(t *testing.T, s machine.System) {
+	t.Helper()
+	write := func(p, data string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(s.Path(netDir, "lo", "uevent"), "INTERFACE=lo\nIFINDEX=1\n")
+	write(s.Path(netDir, "eth0", "uevent"), "INTERFACE=eth0\nIFINDEX=2\n")
+}
+
+// On Linux absent also needs /etc/wireguard and both socket directories
+// Missing and no interface whose uevent says DEVTYPE=wireguard, the line
+// a kernel WireGuard interface had in Docker (docs/FACTS.md, "Absent
+// items").
+func TestWGAbsentLinux(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(t *testing.T, s machine.System)
+		want bool
+	}{
+		{"clean", func(*testing.T, machine.System) {}, true},
+		{"/etc/wireguard", func(t *testing.T, s machine.System) { os.MkdirAll(s.Path("/etc/wireguard"), 0o700) }, false},
+		{"/run/wireguard", func(t *testing.T, s machine.System) { os.MkdirAll(s.Path("/run/wireguard"), 0o755) }, false},
+		{"/var/run/wireguard", func(t *testing.T, s machine.System) { os.MkdirAll(s.Path("/var/run/wireguard"), 0o755) }, false},
+		{"wireguard interface", func(t *testing.T, s machine.System) {
+			p := s.Path(netDir, "wg0")
+			os.MkdirAll(p, 0o755)
+			os.WriteFile(filepath.Join(p, "uevent"), []byte("DEVTYPE=wireguard\nINTERFACE=wg0\nIFINDEX=3\n"), 0o644)
+		}, false},
+		{"other DEVTYPE", func(t *testing.T, s machine.System) {
+			p := s.Path(netDir, "wg0")
+			os.MkdirAll(p, 0o755)
+			os.WriteFile(filepath.Join(p, "uevent"), []byte("DEVTYPE=wlan\nINTERFACE=wg0\n"), 0o644)
+		}, true},
+		{"interface without uevent", func(t *testing.T, s machine.System) { os.MkdirAll(s.Path(netDir, "x0"), 0o755) }, true},
+		{"no /sys/class/net", func(t *testing.T, s machine.System) { os.RemoveAll(s.Path("/sys")) }, false},
+		{"uevent not a file", func(t *testing.T, s machine.System) { os.MkdirAll(s.Path(netDir, "x0", "uevent"), 0o755) }, false},
+		{"/sys/class/net unreadable", func(t *testing.T, s machine.System) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs POSIX permissions and a non-root user")
+			}
+			p := s.Path(netDir)
+			os.Chmod(p, 0)
+			t.Cleanup(func() { os.Chmod(p, 0o755) })
+		}, false},
+		{"uevent unreadable", func(t *testing.T, s machine.System) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs POSIX permissions and a non-root user")
+			}
+			os.Chmod(s.Path(netDir, "eth0", "uevent"), 0)
+		}, false},
+		{"/etc not stat'able", func(t *testing.T, s machine.System) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs POSIX permissions and a non-root user")
+			}
+			p := s.Path("/etc")
+			os.MkdirAll(p, 0o755)
+			os.Chmod(p, 0)
+			t.Cleanup(func() { os.Chmod(p, 0o755) })
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fake{}
+			s := sys(t, "linux", f, true)
+			s.Getenv = func(k string) string {
+				if k == "PATH" {
+					return "/usr/bin"
+				}
+				return ""
+			}
+			cleanLinux(t, s)
+			c.edit(t, s)
+			g := Audit(context.Background(), s)[0]
+			if g.Status != finding.Unknown || g.Absent != c.want || len(f.calls) != 0 {
+				t.Fatalf("%+v, want absent %v", g, c.want)
+			}
+		})
 	}
 }
 
