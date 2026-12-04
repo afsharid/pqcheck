@@ -57,12 +57,11 @@ export GONOSUMDB= GOINSECURE= GOPRIVATE= GONOPROXY=
 got=$(go env GOVERSION)
 [ "$got" = "$tc" ] || die "go runs $got, want $tc"
 
+# sum prints a file's SHA-256 as 64 lowercase hex digits. The digest
+# tool's exit status and output are both checked, for every file, by
+# scripts/release-sum.sh; a failure stops the build before SHA256SUMS.
 sum() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum <"$1"
-	else
-		shasum -a 256 <"$1"
-	fi | cut -c1-64
+	sh scripts/release-sum.sh "$1"
 }
 
 : >"$out/SHA256SUMS.tmp"
@@ -78,11 +77,6 @@ for name in $(sh scripts/release-files.sh); do
 		GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
 			-ldflags "-s -w -buildid= -X main.version=$ver" \
 			-o "$out/$name" ./cmd/pqcheck
-		h=$(sum "$out/$name")
-		case $h in
-		*[!0-9a-f]* | "") die "no SHA-256 for $name" ;;
-		esac
-		[ ${#h} -eq 64 ] || die "no SHA-256 for $name"
 		;;
 	*)
 		# The install scripts are signed with the binaries. A CR would
@@ -92,9 +86,9 @@ for name in $(sh scripts/release-files.sh); do
 			die "$name has a CR; the checkout must keep LF line ends"
 		fi
 		cp "$name" "$out/$name"
-		h=$(sum "$out/$name")
 		;;
 	esac
+	h=$(sum "$out/$name") || die "no SHA-256 for $name"
 	printf '%s  %s\n' "$h" "$name" >>"$out/SHA256SUMS.tmp"
 done
 mv "$out/SHA256SUMS.tmp" "$out/SHA256SUMS"
