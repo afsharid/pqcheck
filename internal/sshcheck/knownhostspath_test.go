@@ -210,6 +210,7 @@ func TestVerifyKnownHostsAmbiguousJoinIsUnknown(t *testing.T) {
 	base := t.TempDir()
 	write := func(rel string, data []byte) string {
 		t.Helper()
+		winName(t, rel)
 		p := filepath.Join(base, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
