@@ -7,7 +7,9 @@
 # prints, in that order and each once, each after a 64-digit lowercase hex
 # SHA-256 that matches the file. install.sh and install.ps1 must equal the
 # checkout's copies byte for byte. With a third argument, the SHA-256 of
-# SHA256SUMS itself must equal it.
+# SHA256SUMS itself must equal it; the argument, when given, must be 64
+# lowercase hex digits, or the script refuses it (exit 2) before it looks
+# at anything else: an empty value is no reason to skip the comparison.
 #
 # On success the only line on stdout is "sums=<SHA-256 of SHA256SUMS>",
 # ready for $GITHUB_OUTPUT; everything else goes to stderr. Exit codes:
@@ -30,7 +32,16 @@ if [ $# -ne 2 ] && [ $# -ne 3 ]; then
 fi
 dist=$1
 co=$2
-want=${3-}
+if [ $# -eq 3 ]; then
+	want=$3
+	case $want in
+	*[!0-9a-f]* | "") want=bad ;;
+	esac
+	if [ ${#want} -ne 64 ]; then
+		echo "release-check: the third argument must be the SHA-256 of SHA256SUMS, 64 lowercase hex digits; it is not" >&2
+		exit 2
+	fi
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 sums=$dist/SHA256SUMS
 
@@ -52,7 +63,7 @@ for name in install.sh install.ps1; do
 	cmp -s "$co/$name" "$dist/$name" || die "$name differs from the checkout's $co/$name"
 done
 got=$(sh "$here/release-sum.sh" "$sums") || die "cannot hash SHA256SUMS"
-if [ -n "$want" ] && [ "$got" != "$want" ]; then
+if [ $# -eq 3 ] && [ "$got" != "$want" ]; then
 	die "SHA256SUMS has SHA-256 $got, the build published $want"
 fi
 echo "release-check: $dist checked" >&2
