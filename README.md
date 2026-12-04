@@ -802,9 +802,10 @@ it started. It runs your ssh only as `ssh -V`, `ssh -Q kex` and `ssh -G`
 (with `-v`, `-F` and `-o` options); OpenSSH prints and exits on each of them
 before it would connect, so no `ProxyCommand`, `ProxyJump` or
 `KnownHostsCommand` starts. What can keep running after pqcheck has returned
-is a process started by a program you gave with `--ssh`, such as a wrapper
-script, or the command of a `Match exec` in a file the scan missed, on
-Windows' own OpenSSH (see below).
+is a process started by the ssh program pqcheck runs when that program is not
+OpenSSH itself: a wrapper script you gave with `--ssh`, or one pqcheck found
+as `ssh` on `PATH` or in the other places it looks; or the command of a
+`Match exec` in a file the scan missed, on Windows' own OpenSSH (see below).
 
 The scan reads only the forms it understands. A `Match` line containing
 `exec` anywhere, and any `Include` line outside a plain form, give `unknown`.
