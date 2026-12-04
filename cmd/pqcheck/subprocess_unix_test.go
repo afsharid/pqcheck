@@ -4,9 +4,8 @@ package main
 
 // These tests run pqcheck as a real child process: the test binary itself,
 // started again with PQCHECK_TEST_CHILD=pqcheck, calls the real main().
-// The ssh client it drives is a FAKE: a hard link (or copy) of the test
-// binary named "ssh", which answers -V, -Q kex and -G from a temporary
-// config. Nothing reads the real home, /etc/ssh or a real ssh: the child
+// The ssh client it drives is a FAKE: a sh script named "ssh", which
+// answers -V, -Q kex and -G from a temporary config. Nothing reads the real home, /etc/ssh or a real ssh: the child
 // gets HOME in a temporary directory and fix gets ConfigFile, so the
 // prescan reads that one file only (configRoots).
 
@@ -20,7 +19,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -31,9 +29,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == "ssh" {
-		os.Exit(fakeSSH(os.Args[1:]))
-	}
 	if os.Getenv("PQCHECK_TEST_CHILD") == "pqcheck" {
 		childMain()
 		os.Exit(99) // main exits; this is not reached
@@ -59,86 +54,65 @@ func childMain() {
 	main()
 }
 
-var (
-	fakeDefault = []string{"curve25519-sha256", "mlkem768x25519-sha256", "ecdh-sha2-nistp256"}
-	fakeList    = []string{"curve25519-sha256", "ecdh-sha2-nistp256", "mlkem768x25519-sha256", "sntrup761x25519-sha512"}
-)
-
-const fakeRelease = "debug1: OpenSSH_10.0p2 fake, OpenSSL 3.5.9 29 Sep 2026\n"
-
-// fakeSSH is the FAKE ssh. PQFAKE_DIR holds its marker and gate files.
-// PQFAKE_WAIT=plan waits in -Q kex (before fix writes anything);
-// PQFAKE_WAIT=confirm waits in the first -G that reads a config fix
-// wrote. Waiting creates <dir>/reached, then lasts until <dir>/gate
-// exists, the parent goes away, or a minute passes. PQFAKE_CONFIRM=ok
-// makes the written KexAlgorithms line take effect; otherwise the client
-// keeps its classical default and fix's confirm fails.
-func fakeSSH(args []string) int {
-	dir := os.Getenv("PQFAKE_DIR")
-	switch {
-	case len(args) == 0:
-		return 255
-	case args[0] == "-V":
-		fmt.Fprint(os.Stderr, fakeRelease)
-		return 0
-	case args[0] == "-Q":
-		fakeWait(dir, "plan")
-		fmt.Println(strings.Join(fakeList, "\n"))
-		return 0
-	case len(args) > 1 && args[0] == "-F" && args[1] == "none":
-		fmt.Printf("userknownhostsfile %s/.ssh/known_hosts\nkexalgorithms %s\n", os.Getenv("HOME"), strings.Join(fakeDefault, ","))
-		fmt.Fprint(os.Stderr, fakeRelease)
-		return 0
-	case len(args) > 1 && args[0] == "-F":
-		b, err := os.ReadFile(args[1])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Can't open user config file")
-			return 255
-		}
-		kex := fakeDefault
-		if tok := firstKex(string(b)); tok != "" {
-			fakeWait(dir, "confirm")
-			if os.Getenv("PQFAKE_CONFIRM") == "ok" {
-				names := strings.Split(strings.TrimLeft(tok, "^"), ",")
-				kex = append(names, slices.DeleteFunc(slices.Clone(fakeDefault), func(n string) bool { return slices.Contains(names, n) })...)
-			}
-		}
-		fmt.Printf("kexalgorithms %s\n", strings.Join(kex, ","))
-		fmt.Fprint(os.Stderr, fakeRelease+"debug1: Reading configuration data "+args[1]+"\n")
-		return 0
-	}
-	fmt.Fprintln(os.Stderr, "fake ssh: unexpected arguments", args)
-	return 255
+// fakeSSH is the FAKE ssh, a POSIX sh script (a copy of the race-built
+// test binary starts too slowly). PQFAKE_DIR holds its marker and gate
+// files. PQFAKE_WAIT=plan waits in -Q kex, before fix writes anything;
+// PQFAKE_WAIT=confirm waits in the first -G that reads a KexAlgorithms
+// line, which only fix writes here. Waiting creates <dir>/reached and
+// lasts until <dir>/gate exists, the parent is gone, or a minute passes.
+// PQFAKE_CONFIRM=ok makes the written line take effect; otherwise the
+// client keeps its classical default and fix's confirm fails.
+const fakeSSH = `#!/bin/sh
+rel='debug1: OpenSSH_10.0p2 fake, OpenSSL 3.5.9 29 Sep 2026'
+deflt='curve25519-sha256,mlkem768x25519-sha256,ecdh-sha2-nistp256'
+wait_at() {
+	[ "$PQFAKE_WAIT" = "$1" ] || return 0
+	: > "$PQFAKE_DIR/reached"
+	i=0
+	while [ ! -e "$PQFAKE_DIR/gate" ]; do
+		kill -0 "$PPID" 2>/dev/null || exit 3
+		i=$((i + 1))
+		[ "$i" -gt 3000 ] && exit 3
+		sleep 0.02
+	done
 }
-
-func firstKex(cfg string) string {
-	for _, l := range strings.Split(cfg, "\n") {
-		f := strings.Fields(l)
-		if len(f) > 1 && strings.EqualFold(f[0], "kexalgorithms") {
-			return f[1]
-		}
-	}
-	return ""
-}
-
-func fakeWait(dir, at string) {
-	if os.Getenv("PQFAKE_WAIT") != at {
-		return
-	}
-	ppid := os.Getppid()
-	if f, err := os.OpenFile(filepath.Join(dir, "reached"), os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-		f.Close()
-	}
-	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "gate")); err == nil {
-			return
-		}
-		if os.Getppid() != ppid {
-			os.Exit(3)
-		}
-	}
-	os.Exit(3)
-}
+case "$1" in
+-V)
+	echo "$rel" >&2
+	exit 0 ;;
+-Q)
+	wait_at plan
+	printf '%s\n' curve25519-sha256 ecdh-sha2-nistp256 mlkem768x25519-sha256 sntrup761x25519-sha512
+	exit 0 ;;
+-F)
+	if [ "$2" = none ]; then
+		printf 'userknownhostsfile %s/.ssh/known_hosts\nkexalgorithms %s\n' "$HOME" "$deflt"
+		echo "$rel" >&2
+		exit 0
+	fi
+	if [ ! -r "$2" ]; then
+		echo "Can't open user config file" >&2
+		exit 255
+	fi
+	kex=$deflt
+	tok=$(awk 'tolower($1) == "kexalgorithms" { print $2; exit }' "$2")
+	if [ -n "$tok" ]; then
+		wait_at confirm
+		if [ "$PQFAKE_CONFIRM" = ok ]; then
+			kex=$(awk -v names="${tok#^}" -v d="$deflt" 'BEGIN {
+				n = split(names, a, ","); for (i = 1; i <= n; i++) s[a[i]] = 1
+				out = names; m = split(d, b, ",")
+				for (i = 1; i <= m; i++) if (!(b[i] in s)) out = out "," b[i]
+				print out }')
+		fi
+	fi
+	printf 'kexalgorithms %s\n' "$kex"
+	printf '%s\ndebug1: Reading configuration data %s\n' "$rel" "$2" >&2
+	exit 0 ;;
+esac
+echo "fake ssh: unexpected arguments $*" >&2
+exit 255
+`
 
 // child is one temporary home with a user config and a FAKE ssh.
 type child struct {
@@ -159,23 +133,13 @@ func newChild(t *testing.T) *child {
 	if err := os.WriteFile(c.cfg, c.old, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	c.client = filepath.Join(bin, "ssh")
-	if err := os.Link(exe, c.client); err != nil {
-		b, err := os.ReadFile(exe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(c.client, b, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(c.client, []byte(fakeSSH), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	// A fake still waiting after its parent died sees the gate and exits.
 	t.Cleanup(func() { os.WriteFile(filepath.Join(c.dir, "gate"), nil, 0o600) })
