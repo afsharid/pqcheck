@@ -50,12 +50,26 @@ func toolchain(t *testing.T) string {
 // fake go's log.
 func fakeBuild(t *testing.T, extra ...string) (out, log string) {
 	t.Helper()
+	out, log, o, err := fakeBuildIn(t, nil, extra...)
+	if err != nil {
+		t.Fatalf("release-build.sh: %v\n%s", err, o)
+	}
+	return out, log
+}
+
+// fakeBuildIn is fakeBuild that lets setup put more fakes into the bin
+// directory first and returns the script's output and error.
+func fakeBuildIn(t *testing.T, setup func(bin string), extra ...string) (out, log, output string, err error) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the release scripts run on Linux and macOS")
 	}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGoScript), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(bin)
 	}
 	logf := filepath.Join(t.TempDir(), "go.log")
 	out = filepath.Join(t.TempDir(), "out")
@@ -64,15 +78,49 @@ func fakeBuild(t *testing.T, extra ...string) (out, log string) {
 		"FAKE_GO_LOG=" + logf,
 		"FAKE_GO_VERSION=" + toolchain(t),
 	}, extra...)...)
-	o, err := runEnv(exec.Command("sh", repoFile(t, filepath.Join("scripts", "release-build.sh")), "v0.0.0", out), env)
-	if err != nil {
-		t.Fatalf("release-build.sh: %v\n%s", err, o)
+	output, err = runEnv(exec.Command("sh", repoFile(t, filepath.Join("scripts", "release-build.sh")), "v0.0.0", out), env)
+	b, rerr := os.ReadFile(logf)
+	if rerr != nil {
+		t.Fatal(rerr)
 	}
-	b, err := os.ReadFile(logf)
-	if err != nil {
-		t.Fatal(err)
+	return out, string(b), output, err
+}
+
+// T4 of round T: a digest tool that fails, or prints a digest and then
+// fails, stops the build before SHA256SUMS is written. Every file is
+// hashed through the same check, the install scripts included.
+func TestReleaseBuildDigestToolFails(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	for _, c := range []struct{ name, script string }{
+		// Good digests for the six binaries, then nothing and exit 1:
+		// the calls for the install scripts fail.
+		{"fails from the seventh call", `#!/bin/sh
+n=$(cat "$FAKE_SUM_COUNT" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" >"$FAKE_SUM_COUNT"
+[ "$n" -ge 7 ] && exit 1
+echo "` + zero + `  -"
+`},
+		// A digest-shaped line, then exit 1, on every call.
+		{"prints then fails", "#!/bin/sh\necho \"" + zero + "  -\"\nexit 1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setup := func(bin string) {
+				for _, n := range []string{"sha256sum", "shasum"} {
+					if err := os.WriteFile(filepath.Join(bin, n), []byte(c.script), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			out, _, o, err := fakeBuildIn(t, setup, "FAKE_SUM_COUNT="+filepath.Join(t.TempDir(), "count"))
+			if err == nil {
+				t.Errorf("release-build.sh exit 0 with a failing digest tool:\n%s", o)
+			}
+			if b, rerr := os.ReadFile(filepath.Join(out, "SHA256SUMS")); rerr == nil {
+				t.Errorf("SHA256SUMS written:\n%s", b)
+			}
+		})
 	}
-	return out, string(b)
 }
 
 func sha256File(t *testing.T, p string) string {
