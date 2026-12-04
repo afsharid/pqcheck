@@ -3,6 +3,7 @@ package gpgcheck
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -247,8 +248,144 @@ func TestNoGPG(t *testing.T) {
 	f := &fake{}
 	s := sys(t, "linux", f)
 	os.Remove(s.Path("/usr/bin/gpg"))
-	if got := one(t, s); got.Status != finding.Unknown || !strings.Contains(got.Detail, "no gpg executable on PATH") || len(f.calls) != 0 {
+	// PATH also has a relative entry: no observation that gpg is absent.
+	if got := one(t, s); got.Status != finding.Unknown || got.Absent || !strings.Contains(got.Detail, "no gpg executable on PATH") || len(f.calls) != 0 {
 		t.Fatalf("%+v %q", got, f.calls)
+	}
+	s.Getenv = envOf(map[string]string{"PATH": "/usr/bin"})
+	// The GnuPG home is still there: not absent.
+	if got := one(t, s); got.Status != finding.Unknown || got.Absent || len(f.calls) != 0 {
+		t.Fatalf("absolute PATH without gpg, home present: %+v %q", got, f.calls)
+	}
+	os.RemoveAll(s.Path("/home/u/.gnupg"))
+	if got := one(t, s); got.Status != finding.Unknown || !got.Absent || len(f.calls) != 0 {
+		t.Fatalf("no gpg, no home: %+v %q", got, f.calls)
+	}
+}
+
+func envOf(e map[string]string) func(string) string {
+	return func(k string) string { return e[k] }
+}
+
+// notExist is what a registry read returns for a missing key or value.
+func notExist(string, string) (string, error) { return "", fs.ErrNotExist }
+
+// absentSys is a system with no gpg and no GnuPG home: absent unless a
+// case puts something back.
+func absentSys(t *testing.T, goos string) machine.System {
+	t.Helper()
+	s := sys(t, goos, &fake{})
+	os.RemoveAll(s.Path("/usr"))
+	os.RemoveAll(s.Path("/home/u/.gnupg"))
+	os.MkdirAll(s.Path("/usr/bin"), 0o755)
+	e := map[string]string{"PATH": "/usr/bin"}
+	if goos == "windows" {
+		e["APPDATA"] = "/home/u/AppData/Roaming"
+		s.RegRead = notExist
+	}
+	s.Getenv = envOf(e)
+	return s
+}
+
+// Each place absent needs: a hit or an error that is not "does not
+// exist" keeps the finding counted.
+func TestAbsentPlaces(t *testing.T) {
+	mk := func(t *testing.T, p string) {
+		t.Helper()
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, goos string
+		edit       func(t *testing.T, s *machine.System)
+		want       bool
+	}{
+		{"linux clean", "linux", func(*testing.T, *machine.System) {}, true},
+		{"windows clean", "windows", func(*testing.T, *machine.System) {}, true},
+		{"gpg2 on PATH", "linux", func(t *testing.T, s *machine.System) {
+			os.WriteFile(s.Path("/usr/bin/gpg2"), []byte("x"), 0o755)
+		}, false},
+		{"gpg2.exe on PATH", "windows", func(t *testing.T, s *machine.System) {
+			os.WriteFile(s.Path("/usr/bin/gpg2.exe"), []byte("x"), 0o755)
+		}, false},
+		{"default home present", "linux", func(t *testing.T, s *machine.System) { mk(t, s.Path("/home/u/.gnupg")) }, false},
+		{"home unknown", "linux", func(t *testing.T, s *machine.System) { s.Home = "" }, false},
+		{"home relative", "linux", func(t *testing.T, s *machine.System) { s.Home = "home/u" }, false},
+		{"GNUPGHOME present", "linux", func(t *testing.T, s *machine.System) {
+			mk(t, s.Path("/g"))
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "GNUPGHOME": "/g"})
+		}, false},
+		{"GNUPGHOME missing", "linux", func(t *testing.T, s *machine.System) {
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "GNUPGHOME": "/g"})
+		}, true},
+		{"GNUPGHOME missing, default home present", "linux", func(t *testing.T, s *machine.System) {
+			// gpg uses GNUPGHOME; ~/.gnupg is not its home then.
+			mk(t, s.Path("/home/u/.gnupg"))
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "GNUPGHOME": "/g"})
+		}, true},
+		{"GNUPGHOME relative", "linux", func(t *testing.T, s *machine.System) {
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "GNUPGHOME": "g"})
+		}, false},
+		{"APPDATA gnupg present", "windows", func(t *testing.T, s *machine.System) {
+			mk(t, s.Path("/home/u/AppData/Roaming/gnupg"))
+		}, false},
+		{"APPDATA unset", "windows", func(t *testing.T, s *machine.System) {
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin"})
+		}, false},
+		{"APPDATA network", "windows", func(t *testing.T, s *machine.System) {
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "APPDATA": `\\server\share`})
+		}, false},
+		{"GNUPGHOME network", "windows", func(t *testing.T, s *machine.System) {
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "APPDATA": "/home/u/AppData/Roaming", "GNUPGHOME": `\\server\share`})
+		}, false},
+		{"no registry reader", "windows", func(t *testing.T, s *machine.System) { s.RegRead = nil }, false},
+		{"registry HomeDir set", "windows", func(t *testing.T, s *machine.System) {
+			s.RegRead = func(k, v string) (string, error) {
+				if k == regHomeDirs[2] && v == "HomeDir" {
+					return `D:\gpg`, nil
+				}
+				return "", fs.ErrNotExist
+			}
+		}, false},
+		{"registry denied", "windows", func(t *testing.T, s *machine.System) {
+			s.RegRead = func(k, v string) (string, error) {
+				if k == regHomeDirs[1] {
+					return "", fs.ErrPermission
+				}
+				return "", fs.ErrNotExist
+			}
+		}, false},
+		{"GNUPGHOME set, registry not read", "windows", func(t *testing.T, s *machine.System) {
+			// With GNUPGHOME set gpg does not read the registry.
+			s.RegRead = nil
+			s.Getenv = envOf(map[string]string{"PATH": "/usr/bin", "GNUPGHOME": "/g"})
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := absentSys(t, tc.goos)
+			tc.edit(t, &s)
+			if got := one(t, s); got.Status != finding.Unknown || got.Absent != tc.want {
+				t.Fatalf("absent %v, want %v: %+v", got.Absent, tc.want, got)
+			}
+		})
+	}
+}
+
+// A home that cannot be stat'ed for another reason than "does not exist"
+// is no observation that it is missing.
+func TestAbsentHomeUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	s := absentSys(t, "linux")
+	parent := s.Path("/home/u")
+	if err := os.Chmod(parent, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(parent, 0o700) })
+	if got := one(t, s); got.Absent {
+		t.Fatalf("home not stat'able, still absent: %+v", got)
 	}
 }
 

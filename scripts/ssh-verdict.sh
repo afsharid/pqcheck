@@ -2,13 +2,15 @@
 # Prints "<label>: <status> (<evidence>)", the ssh.kex status `audit --json`
 # gives one client, and exits 0 when it is the wanted status.
 #
-# audit exits 1 when it finds something unprotected, so 0 and 1 are both
-# results; 2 or more (usage error, crash) fails. The audit output goes to a
+# audit exits 1 when it finds something unprotected and 4 when it finds
+# something unknown, so 0, 1 and 4 are results; 2, 3 or anything else
+# (usage error, crash) fails. The audit output goes to a
 # file and its exit code is read apart from any pipe, so the CI shells
 # (bash --noprofile --norc -e -o pipefail) do not stop before the line.
 #
 # Usage: scripts/ssh-verdict.sh LABEL WANT PQCHECK SSH-CLIENT
-#   WANT: protected, unprotected or unknown
+#   WANT: capable, unprotected or unknown (audit never gives ssh.kex
+#   protected: a preference is not a negotiated exchange)
 set -euo pipefail
 [ $# -eq 4 ] || { echo "usage: $0 LABEL WANT PQCHECK SSH-CLIENT" >&2; exit 2; }
 label=$1 want=$2 bin=$3 client=$4
@@ -20,8 +22,8 @@ set +e
 code=$?
 set -e
 echo "$label: audit exit $code"
-if [ "$code" -ge 2 ]; then
-	echo "$label: FAIL audit exit $code (2 or more is an error); its output:" >&2
+if [ "$code" -ne 0 ] && [ "$code" -ne 1 ] && [ "$code" -ne 4 ]; then
+	echo "$label: FAIL audit exit $code (only 0, 1 and 4 are results); its output:" >&2
 	cat "$out" >&2
 	exit 1
 fi

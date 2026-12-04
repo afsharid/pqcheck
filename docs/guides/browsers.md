@@ -16,7 +16,7 @@ uses the system TLS stack (see [FACTS](../FACTS.md), "Browser defaults").
   them.
 
 pqcheck never starts a browser and never reports one as
-`protected`.
+`protected` or `capable`.
 
 ## Check by hand
 

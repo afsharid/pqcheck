@@ -408,7 +408,7 @@ jobs:
           code=$?
           set -e
           echo "audit exit code: $code"
-          case $code in 0 | 1) ;; *) exit 1 ;; esac
+          case $code in 0 | 1 | 4) ;; *) exit 1 ;; esac
           py=$(command -v python3 || command -v python)
           PYTHONIOENCODING=utf-8 "$py" - <<'PY'
           import re, sys

@@ -84,3 +84,40 @@ func TestHomeDir(t *testing.T) {
 		}
 	}
 }
+
+// AbsentOnPath is true only when every PATH entry is absolute and names
+// no file of that name at all.
+func TestAbsentOnPath(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"a", "b", "c"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A file that is not executable is still there: not absent.
+	if err := os.WriteFile(filepath.Join(root, "c", "tool"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path string
+		want bool
+	}{
+		{"/a:/b", true},
+		{"/a:/missing-dir", true},
+		{"/a:/c", false},
+		{"", false},
+		{"/a:", false},
+		{"/a:rel", false},
+		{"/a::/b", false},
+	} {
+		s := System{GOOS: "linux", Root: root, Getenv: func(k string) string {
+			if k == "PATH" {
+				return c.path
+			}
+			return ""
+		}}
+		if got := AbsentOnPath(s, "tool"); got != c.want {
+			t.Errorf("PATH %q: %v, want %v", c.path, got, c.want)
+		}
+	}
+}

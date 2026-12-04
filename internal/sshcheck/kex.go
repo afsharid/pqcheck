@@ -22,7 +22,7 @@ const (
 	placeholderA = "pqcheck.invalid"
 	placeholderB = "pqcheckdefaultprobe"
 
-	scope = "this is the default for hosts without their own settings; run `pqcheck verify ssh <host>` for a host that has some"
+	scope = "this is the default for hosts without their own settings; run `pqcheck verify ssh <host>` to prove what a host negotiates"
 )
 
 // noCanonicalize keeps `ssh -G` from looking names up in DNS
@@ -45,8 +45,9 @@ func Classify(kex []string) finding.Finding {
 	f.Evidence = "first preference: " + kex[0] + "; effective order: " + strings.Join(kex, ",")
 	switch KindOf(kex[0]) {
 	case Hybrid:
-		f.Status = finding.Protected
-		f.Detail = "the client prefers a hybrid post-quantum exchange; " + scope
+		// A preference is a setting, not a negotiated exchange: capable.
+		f.Status = finding.Capable
+		f.Detail = "the client is set to offer a hybrid post-quantum exchange first; a server may still choose a classical one; " + scope
 		return f
 	case Unlisted:
 		f.Status = finding.Unknown
@@ -84,7 +85,8 @@ func Audit(ctx context.Context, opts Options) []finding.Finding {
 		clients = Clients()
 	}
 	if len(clients) == 0 {
-		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH)}}
+		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH),
+			Absent: opts.Clients == nil && clientsAbsent()}}
 	}
 	var out []finding.Finding
 	for _, path := range clients {

@@ -3,7 +3,7 @@
 ## What the finding means
 
 Whether a chat uses a post-quantum protocol cannot be seen from outside
-the app, so these findings are never `protected`.
+the app, so these findings are never `protected` or `capable`.
 
 - iMessage (macOS only): Apple's PQ3 protocol rolled out with macOS 14.4,
   and iMessage conversations between devices that support it move to it

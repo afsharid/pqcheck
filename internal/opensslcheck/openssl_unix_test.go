@@ -32,8 +32,8 @@ func TestExecutableBitsAndSymlinks(t *testing.T) {
 func TestRealOpenSSL(t *testing.T) {
 	for _, f := range Audit(context.Background(), realSystem()) {
 		t.Logf("%s: %s, version %q, evidence %q", f.Client, f.Status, f.Version, f.Evidence)
-		if f.Status == "protected" && f.Evidence == "" {
-			t.Errorf("%s: protected without evidence", f.Client)
+		if (f.Status == "protected" || f.Status == "capable") && f.Evidence == "" {
+			t.Errorf("%s: %s without evidence", f.Client, f.Status)
 		}
 	}
 }

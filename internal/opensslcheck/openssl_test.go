@@ -88,10 +88,10 @@ func audit1(t *testing.T, s machine.System) finding.Finding {
 	if f.ID != ID || f.Title != Title || !strings.Contains(f.Title, "availability") {
 		t.Fatalf("id/title %q %q", f.ID, f.Title)
 	}
-	if f.Status == finding.Protected && f.Evidence == "" {
-		t.Fatal("protected without evidence")
+	if f.Status == finding.Capable && f.Evidence == "" {
+		t.Fatal("capable without evidence")
 	}
-	if f.Status != finding.Protected && !strings.HasSuffix(f.Fix, guide.URL("openssl")) {
+	if f.Status != finding.Capable && !strings.HasSuffix(f.Fix, guide.URL("openssl")) {
 		t.Fatalf("fix %q has no guide link", f.Fix)
 	}
 	if !strings.Contains(f.Detail, "pqcheck verify tls") || !strings.Contains(f.Detail, "another TLS library") {
@@ -111,7 +111,7 @@ func TestVerdicts(t *testing.T) {
 		{"3.5 lists ML-KEM", map[string]reply{
 			"version": ver, "list -kem-algorithms": {out: fixture(t, "kem-3.5.9.txt")},
 			"list -signature-algorithms": {out: fixture(t, "sig-3.5.9.txt")},
-		}, finding.Protected, func(t *testing.T, f finding.Finding) {
+		}, finding.Capable, func(t *testing.T, f finding.Finding) {
 			for _, h := range []string{"X25519MLKEM768 @ default", "X448MLKEM1024 @ default", "SecP256r1MLKEM768 @ default", "SecP384r1MLKEM1024 @ default"} {
 				if !strings.Contains(f.Evidence, h) {
 					t.Errorf("evidence %q lacks %q", f.Evidence, h)
@@ -154,7 +154,7 @@ func TestVerdicts(t *testing.T) {
 		{"version fails, list decides", map[string]reply{
 			"version": {err: exitErr(1)}, "list -kem-algorithms": {out: "  X25519MLKEM768 @ default\r\n"},
 			"list -signature-algorithms": {err: exitErr(1)},
-		}, finding.Protected, func(t *testing.T, f finding.Finding) {
+		}, finding.Capable, func(t *testing.T, f finding.Finding) {
 			if f.Version != "" || !strings.Contains(f.Detail, "not known") {
 				t.Errorf("version %q detail %q", f.Version, f.Detail)
 			}
@@ -170,7 +170,7 @@ func TestVerdicts(t *testing.T) {
 		{"one hybrid among pure names", map[string]reply{
 			"version": ver, "list -kem-algorithms": {out: "  { 2.16.840.1.101.3.4.4.2, ML-KEM-768 } @ default\n  secp256r1mlkem768 @ x\n"},
 			"list -signature-algorithms": {},
-		}, finding.Protected, func(t *testing.T, f finding.Finding) {
+		}, finding.Capable, func(t *testing.T, f finding.Finding) {
 			if f.Evidence != "openssl list -kem-algorithms: secp256r1mlkem768 @ x" {
 				t.Errorf("evidence %q", f.Evidence)
 			}
@@ -210,8 +210,43 @@ func TestToolMissing(t *testing.T) {
 		if got.Status != finding.Unknown || got.Client != "" || !strings.Contains(got.Detail, "no openssl") {
 			t.Errorf("%s: %+v", goos, got)
 		}
+		// The relative entry has one: not an observation that none exists.
+		if got.Absent {
+			t.Errorf("%s: absent with an openssl in a relative PATH entry", goos)
+		}
 		if len(f.calls) != 0 {
 			t.Errorf("%s: ran %q", goos, f.calls)
+		}
+	}
+}
+
+// Absent needs every PATH entry absolute and none holding an openssl,
+// executable or not.
+func TestToolAbsent(t *testing.T) {
+	for _, goos := range goosList {
+		for _, c := range []struct {
+			path string
+			want bool
+		}{
+			{"/empty:/also", true},
+			{"/empty:/plain", false},
+			{"", false},
+		} {
+			f := &fake{}
+			s := sys(t, goos, c.path, f)
+			// /plain holds a file named openssl that is not executable.
+			name := "openssl"
+			if goos == "windows" {
+				name += ".exe"
+			}
+			os.MkdirAll(s.Path("/plain"), 0o755)
+			if err := os.WriteFile(s.Path("/plain", name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := Audit(context.Background(), s)
+			if len(got) != 1 || got[0].Status != finding.Unknown || got[0].Absent != c.want {
+				t.Errorf("%s PATH %q: %+v, want absent %v", goos, c.path, got, c.want)
+			}
 		}
 	}
 }

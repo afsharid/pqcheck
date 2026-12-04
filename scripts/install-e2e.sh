@@ -96,7 +96,7 @@ code=$?
 set -e
 echo "audit exit $code"
 case $code in
-0 | 1) ;;
+0 | 1 | 4) ;;
 *) echo "audit failed"; exit 1 ;;
 esac
 grep -oE '"(id|status)": ?"[^"]*"' /tmp/audit.json |

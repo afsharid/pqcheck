@@ -647,7 +647,7 @@ func discard(m manifest, target, recPath string) error {
 }
 
 // confirm asks the clients, after the write: each must report reading the
-// target, report protected, and give every named host with settings of its
+// target, report capable, and give every named host with settings of its
 // own the order it had before.
 func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, error) {
 	var after []finding.Finding
@@ -664,7 +664,7 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, erro
 		}
 		f := auditClient(ctx, c, opts)
 		after = append(after, f)
-		if f.Status != finding.Protected {
+		if f.Status != finding.Capable {
 			return after, fmt.Errorf("%s now reports %s (%s)", c, f.Status, firstNonEmpty(f.Evidence, f.Detail))
 		}
 		for h, before := range p.hosts[c] {
@@ -686,6 +686,10 @@ func (fx Fixer) Apply(ctx context.Context) int {
 	plans, err := fx.Plan(ctx)
 	if err != nil {
 		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", err)
+		return FixExitNotDone
+	}
+	if msg := homeMismatch(planTargets(plans)); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", msg)
 		return FixExitNotDone
 	}
 	code := FixExitOK
@@ -756,6 +760,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 		} else {
 			fmt.Fprintf(fx.Out, "  written; pqcheck created %s (no backup: there was no file)\n", p.Target)
 		}
+		fmt.Fprintln(fx.Out, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint)
 		fmt.Fprintln(fx.Out, "  undo with: pqcheck fix --undo")
 	}
 	fx.footer()
@@ -857,9 +862,10 @@ func isSHA256(s string) bool {
 
 // undoTargets lists the user configs --undo looks at without letting ssh
 // read any of them: a config ssh refuses is exactly when --undo is needed.
-// They are <home>/.ssh/config for the account database's home and for the
-// home each client reports with ssh -F none -G (which reads no config);
-// notes name each client that reported none. With --ssh, the home that
+// They are <home>/.ssh/config for the home each client reports with
+// ssh -F none -G (which reads no config), or for the account database's
+// home when no client reports one; notes name each client that reported
+// none. With --ssh, the home that
 // client reports, and an error when it reports none: pqcheck does not
 // guess which file that client reads. With ConfigFile, that file only.
 func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err error) {
@@ -877,18 +883,12 @@ func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err err
 		}
 		h, err := clientHome(ctx, fx.SSH)
 		if err != nil {
-			hint := "without --ssh it looks at the home of the account and of every client that reports one"
-			if aerr == nil {
-				hint = "without --ssh it looks at " + filepath.Join(acct, ".ssh", "config") + " and the homes the clients report"
-			}
-			return nil, nil, fmt.Errorf("%s does not report its home directory (%v), so pqcheck cannot tell which file it reads and restores nothing; run pqcheck fix --undo without --ssh: %s", fx.SSH, err, hint)
+			return nil, nil, fmt.Errorf("%s does not report its home directory (%v), so pqcheck cannot tell which file it reads and restores nothing; "+
+				"pqcheck fix --undo without --ssh looks in the home each client reports, and in your account's home only when no client reports one", fx.SSH, err)
 		}
 		return []string{filepath.Join(h, ".ssh", "config")}, nil, nil
 	}
 	var homes []string
-	if aerr == nil {
-		homes = append(homes, acct)
-	}
 	for _, c := range clients {
 		h, err := clientHome(ctx, c)
 		if err != nil {
@@ -896,6 +896,13 @@ func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err err
 			continue
 		}
 		homes = append(homes, h)
+	}
+	// The account database's home only when no client reported one: --apply
+	// writes where the clients say, so a home only the account database
+	// gives (on Windows it may differ from the client's) would make --undo
+	// refuse what --apply let through (homeMismatch).
+	if len(homes) == 0 && aerr == nil {
+		homes = append(homes, acct)
 	}
 	for _, h := range homes {
 		p := filepath.Join(h, ".ssh", "config")
@@ -944,13 +951,23 @@ func undoChecks(path string) (found bool, err error) {
 // nothing from a record or backup it does not accept.
 func (fx Fixer) Undo(ctx context.Context) int {
 	paths, notes, err := fx.undoTargets(ctx)
-	for _, n := range notes {
-		fmt.Fprintln(fx.Out, n)
+	printNotes := func() {
+		for _, n := range notes {
+			fmt.Fprintln(fx.Out, n)
+		}
 	}
 	if err != nil {
+		printNotes()
 		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", err)
 		return FixExitNotDone
 	}
+	// A refusal prints the refusal alone: the notes are about homes
+	// --undo would look at, and it looks at none.
+	if msg := homeMismatch(paths); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
+		return FixExitNotDone
+	}
+	printNotes()
 	code, found := FixExitOK, false
 	worse := func(c int) {
 		if c > code {

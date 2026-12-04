@@ -73,11 +73,14 @@ func homeFor(ctx context.Context, sshPath string) (string, HowFound, error) {
 	return h, ClientHome, nil
 }
 
+// sameDir reports whether a and b are one directory: the same file when
+// both can be stat'ed, else samePath, which compares case-insensitively
+// under the Windows rules (eqPath).
 func sameDir(a, b string) bool {
 	fa, err1 := os.Stat(a)
 	fb, err2 := os.Stat(b)
 	if err1 != nil || err2 != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
+		return samePath(a, b)
 	}
 	return os.SameFile(fa, fb)
 }

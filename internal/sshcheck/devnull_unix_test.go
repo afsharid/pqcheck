@@ -71,7 +71,7 @@ func TestAuditConfigLinkedToNull(t *testing.T) {
 	cfg := symlinkTo(t, os.DevNull)
 	reportingSSH(t, mlkemG, cfg)
 	fs := Audit(t.Context(), Options{Clients: []string{"/fake/bin/ssh"}, ConfigFile: cfg})
-	if len(fs) != 1 || fs[0].Status != finding.Protected {
+	if len(fs) != 1 || fs[0].Status != finding.Capable {
 		t.Fatalf("got %+v", fs)
 	}
 }
@@ -82,7 +82,7 @@ func TestAuditIncludeNull(t *testing.T) {
 	cfg := writeFile(t, filepath.Join(t.TempDir(), "user"), "Include "+os.DevNull+"\nHost *\n    KexAlgorithms mlkem768x25519-sha256\n")
 	reportingSSH(t, mlkemG, cfg, os.DevNull)
 	fs := Audit(t.Context(), Options{Clients: []string{"/fake/bin/ssh"}, ConfigFile: cfg})
-	if len(fs) != 1 || fs[0].Status != finding.Protected {
+	if len(fs) != 1 || fs[0].Status != finding.Capable {
 		t.Fatalf("got %+v", fs)
 	}
 }

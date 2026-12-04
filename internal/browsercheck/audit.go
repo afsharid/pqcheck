@@ -17,7 +17,10 @@ const guideName = "browsers"
 
 // Audit reports every installed browser it finds. It reads files and runs
 // only the read-only queries readOnlyCommand allows; it never starts a
-// browser. With no browser found it returns one unknown finding.
+// browser. With no browser found it returns one unknown finding, which is
+// never Absent: "no browser" is the absence of a whole class, which pqcheck
+// cannot observe (a Flatpak, a failed query or an unknown place hides one),
+// so it stays counted (docs/FACTS.md, "Absent items").
 func Audit(ctx context.Context, s System) []finding.Finding {
 	var found []install
 	var skipped []string
@@ -90,7 +93,7 @@ func merge(in []install) []install {
 	return out
 }
 
-// judge applies the table. A version never gives protected.
+// judge applies the table. A version never gives protected or capable.
 func judge(in install) finding.Finding {
 	b := byKey(in.key)
 	f := finding.Finding{

@@ -4,7 +4,8 @@
 # and as a normal user. The account's ~/.ssh/config has a Host pattern that
 # matches the probe names and gives them a hybrid that OpenSSH 9.2 and 10.0
 # both list, so the honest answer is unknown; a wrong
-# protected here is the bug found on bd1f658. No network inside the
+# capable here is the bug found on bd1f658 (then reported as protected,
+# before the capable status existed). No network inside the
 # container.
 #
 # Images: golang:1.27 (OpenSSH 10.0, release line "debug1: OpenSSH_...")
@@ -67,8 +68,8 @@ for who in root u; do
 	run $who unprotected "D classical, HOME=/tmp/other" HOME=/tmp/other
 	run $who unprotected "D classical, HOME unset" -u HOME
 	put "$home" $who ""
-	run $who protected "E no user config" HOME=$home
-	run $who protected "E no user config, HOME unset" -u HOME
+	run $who capable "E no user config" HOME=$home
+	run $who capable "E no user config, HOME unset" -u HOME
 	put "$home" $who ""
 done
 exit $fail

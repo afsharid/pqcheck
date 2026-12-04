@@ -8,8 +8,9 @@ ML-KEM names in the key encapsulation list: the hybrids X25519MLKEM768,
 X448MLKEM1024, SecP256r1MLKEM768 and SecP384r1MLKEM1024 (classical +
 post-quantum), and pure ML-KEM-512/768/1024.
 
-- `protected`: this binary lists a hybrid ML-KEM algorithm. The evidence
-  quotes the hybrid lines.
+- `capable`: this binary lists a hybrid ML-KEM algorithm. The evidence
+  quotes the hybrid lines. The list says what the binary can do, not what
+  a connection uses, so this finding is never `protected`.
 - `unprotected`: the list was read and has no ML-KEM entry.
 - `unknown`: the list lists pure ML-KEM only (pqcheck recommends hybrids),
   or it could not be read. LibreSSL, which macOS ships as

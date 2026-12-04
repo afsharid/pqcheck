@@ -46,7 +46,7 @@ type Fixer struct {
 type FixState int
 
 const (
-	FixNothing FixState = iota // every client that reads it is protected
+	FixNothing FixState = iota // every client that reads it is capable
 	FixPlanned                 // a change is planned
 	FixRefused                 // no automatic change; Reason says why
 )
@@ -262,7 +262,7 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 	}
 	p.Home = fx.homeNote(t)
 	opts := fx.opts()
-	protected := 0
+	capable := 0
 	first := ""
 	for _, c := range t.clients {
 		f := auditClient(ctx, c, opts)
@@ -271,16 +271,16 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 		case finding.Unknown:
 			p.Reason = "pqcheck changes nothing it cannot measure: the audit of " + c + " is unknown (" + f.Detail + ")"
 			return p
-		case finding.Protected:
-			protected++
+		case finding.Capable:
+			capable++
 		default:
 			if first == "" {
 				first = c
 			}
 		}
 	}
-	if protected == len(t.clients) {
-		p.State, p.Reason = FixNothing, "every client that reads it already prefers a hybrid exchange"
+	if capable == len(t.clients) {
+		p.State, p.Reason = FixNothing, "every client that reads it is already set to offer a hybrid exchange first (capable); "+proveHint
 		return p
 	}
 
@@ -316,7 +316,7 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 		}
 		p.defaults[c] = r.Kex
 	}
-	// The first unprotected client's built-in default decides the order,
+	// The first client that is not capable decides the order with its built-in default,
 	// then the table. `ssh -Q kex` order is not a preference and is not used.
 	builtin, berr := builtinKex(ctx, first)
 	p.Hybrids = hybridOrder(common, builtin)
@@ -437,6 +437,10 @@ func clientHybrids(ctx context.Context, c string) ([]string, error) {
 	return out, nil
 }
 
+// proveHint ends every fix result that leaves ssh capable: a setting is
+// not a negotiated exchange.
+const proveHint = "to prove what a host negotiates, run `pqcheck verify ssh <host>`"
+
 const otherClients = "an ssh program pqcheck did not find that reads this file must know these names too, or it stops reading the config"
 
 func (fx Fixer) printPlan(p FixPlan) {
@@ -466,6 +470,14 @@ func (fx Fixer) printPlan(p FixPlan) {
 	}
 }
 
+func planTargets(plans []FixPlan) []string {
+	var out []string
+	for _, p := range plans {
+		out = append(out, p.Target)
+	}
+	return out
+}
+
 func firstNonEmpty(a, b string) string {
 	if a != "" {
 		return a
@@ -482,6 +494,10 @@ func (fx Fixer) Show(ctx context.Context) int {
 	plans, err := fx.Plan(ctx)
 	if err != nil {
 		fmt.Fprintln(fx.Out, "pqcheck fix:", err)
+		return FixExitNotDone
+	}
+	if msg := homeMismatch(planTargets(plans)); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix:", msg)
 		return FixExitNotDone
 	}
 	code := FixExitOK

@@ -122,6 +122,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 
 	bins := machine.Executables(s, "gpg", 4)
 	if len(bins) == 0 {
+		f.Absent = absent(s)
 		return unknown("no gpg executable on PATH")
 	}
 	family := ""
@@ -285,6 +286,53 @@ func homeDir(s machine.System) (string, error) {
 		return v, nil
 	}
 	return "", errors.New("GNUPGHOME is not an absolute path")
+}
+
+// regHomeDirs are the registry places gpg on Windows reads its HomeDir
+// value from when GNUPGHOME is empty: HKCU first, then HKLM, the latter in
+// the 64-bit and the 32-bit view (docs/FACTS.md, "Absent items").
+var regHomeDirs = []string{
+	`HKCU\Software\GNU\GnuPG`,
+	`HKLM\SOFTWARE\GNU\GnuPG`,
+	`HKLM\SOFTWARE\WOW6432Node\GNU\GnuPG`,
+}
+
+// absent reports a clean "GnuPG is not installed": no gpg and no gpg2 in
+// any PATH entry (machine.AbsentOnPath) and the GnuPG home gpg would use
+// is Missing. That home is GNUPGHOME when set; otherwise ~/.gnupg, or on
+// Windows %APPDATA%\gnupg with no registry HomeDir value. A home that
+// cannot be resolved (unset, relative or network), a stat or registry
+// error other than "does not exist" or no registry reader is no
+// observation, so the finding stays counted. Only the home itself is
+// stat'ed; nothing inside it is read.
+func absent(s machine.System) bool {
+	if !machine.AbsentOnPath(s, "gpg") || !machine.AbsentOnPath(s, "gpg2") {
+		return false
+	}
+	// base is checked as written; leaf is joined only when mapping onto
+	// s.Path, so a host separator never reaches IsAbs or IsNetwork.
+	base, leaf := s.Getenv("GNUPGHOME"), ""
+	if base == "" && s.GOOS == "windows" {
+		if s.RegRead == nil {
+			return false
+		}
+		for _, k := range regHomeDirs {
+			if _, err := s.RegRead(k, "HomeDir"); !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+		}
+		base, leaf = s.Getenv("APPDATA"), "gnupg"
+	} else if base == "" {
+		h, err := machine.HomeDir(s)
+		if err != nil {
+			return false
+		}
+		base, leaf = h, ".gnupg"
+	}
+	if base == "" || machine.IsNetwork(s, base) || !machine.IsAbs(s, base) {
+		return false
+	}
+	return machine.Missing(s.Path(base, leaf))
 }
 
 // keyboxd returns why the keys in home may be kept by keyboxd, or "".

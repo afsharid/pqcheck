@@ -369,6 +369,7 @@ func TestFixFakeUndoHomeInSystemTree(t *testing.T) {
 			fc := &fakeClient{list: withHybrid, deflt: classicalFirst}
 			fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
 			fc.home, fc.cfg = home, filepath.Join(home, ".ssh", "config")
+			setEnvHome(t, home)
 			out := &strings.Builder{}
 			fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Out: out}
 			if code := fx.Apply(context.Background()); code != FixExitOK {
@@ -377,6 +378,10 @@ func TestFixFakeUndoHomeInSystemTree(t *testing.T) {
 			setRoots(t, sys)
 			before := tree(t, sys)
 			out.Reset()
+			// --ssh: only the client's home is a target. Without it the
+			// account database's home, which is not HOME, is one too, and
+			// the environment home check would refuse first.
+			fx.SSH = "/fake/bin/ssh"
 			if code := fx.Undo(context.Background()); code != FixExitNotDone {
 				t.Fatalf("undo exit %d\n%s", code, out)
 			}
@@ -428,12 +433,56 @@ func TestFixFakeUndoWithSSH(t *testing.T) {
 	if tree(t, home) != before {
 		t.Fatalf("restored a guessed file\n%s", out)
 	}
-	for _, want := range []string{"/fake/other/ssh does not report its home directory", "restores nothing", "pqcheck fix --undo without --ssh", filepath.Join(home, ".ssh", "config")} {
+	for _, want := range []string{"/fake/other/ssh does not report its home directory", "restores nothing",
+		"pqcheck fix --undo without --ssh looks in the home each client reports, and in your account's home only when no client reports one"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("output lacks %q:\n%s", want, out)
 		}
 	}
+	// The hint promises no file: without --ssh the account's home is
+	// looked at only when no client reports one.
+	if strings.Contains(out.String(), filepath.Join(home, ".ssh", "config")) {
+		t.Fatalf("the hint names the account's config:\n%s", out)
+	}
 
+	out.Reset()
+	if code := both.Undo(context.Background()); code != FixExitOK {
+		t.Fatalf("undo exit %d\n%s", code, out)
+	}
+	if got, _ := os.ReadFile(cfg); string(got) != orig || !strings.Contains(out.String(), "note: /fake/other/ssh does not report its home directory") {
+		t.Fatalf("got %q\n%s", got, out)
+	}
+}
+
+// FAKE ssh. When the environment home is elsewhere, --undo prints the
+// refusal alone: no note about a client that reports no home, since it
+// looks at no home at all. With the home back, the note is printed.
+func TestFixFakeUndoRefusalHasNoNotes(t *testing.T) {
+	const orig = "KexAlgorithms curve25519-sha256\n"
+	a := &fakeClient{list: withHybrid, deflt: classicalFirst}
+	b := &fakeClient{list: withHybrid, deflt: classicalFirst}
+	home := fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": a, "/fake/other/ssh": b})
+	cfg := writeCfg(t, home, orig)
+	out := &strings.Builder{}
+	both := Fixer{Clients: []string{"/fake/bin/ssh", "/fake/other/ssh"}, Out: out}
+	if code := both.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("apply exit %d\n%s", code, out)
+	}
+	b.fnone = "fail"
+	setEnvHome(t, t.TempDir())
+	before := tree(t, home)
+	out.Reset()
+	if code := both.Undo(context.Background()); code != FixExitNotDone {
+		t.Fatalf("undo with HOME elsewhere: exit %d\n%s", code, out)
+	}
+	if tree(t, home) != before {
+		t.Fatalf("undo changed the home while refusing\n%s", out)
+	}
+	if !strings.Contains(out.String(), "refused:") || strings.Contains(out.String(), "note:") {
+		t.Fatalf("want the refusal alone:\n%s", out)
+	}
+
+	setEnvHome(t, home)
 	out.Reset()
 	if code := both.Undo(context.Background()); code != FixExitOK {
 		t.Fatalf("undo exit %d\n%s", code, out)

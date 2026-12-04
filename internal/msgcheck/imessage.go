@@ -22,6 +22,8 @@ func iMessage(ctx context.Context, s machine.System) finding.Finding {
 	if !machine.Exists(app) {
 		f.Client = ""
 		f.Detail = messagesApp + " not found. " + iMessageLimits
+		// Absent only when stat says it does not exist, not when it failed.
+		f.Absent = machine.Missing(app)
 		return f
 	}
 	plist := s.Path(systemVersion)

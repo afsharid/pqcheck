@@ -30,8 +30,8 @@ const usage = `pqcheck — post-quantum protection check for personal computers
 
 Usage:
   pqcheck audit [--json]
-      Read-only. Reports each item as protected, unprotected or unknown.
-      Writes no file and opens no network connection.
+      Read-only. Reports each item as protected, capable, unprotected or
+      unknown. Writes no file and opens no network connection.
   pqcheck verify ssh [--json] [--ssh <path>] <host>
       Runs one real SSH key exchange with host and reports what was negotiated.
   pqcheck verify tls [--json] <host[:port]>
@@ -47,28 +47,38 @@ Usage:
       system and architecture. Also --version. Writes no file and opens no
       network connection.
 
+Statuses: protected means pqcheck observed post-quantum protection in use
+(a negotiated hybrid group, a key header, or a state that leaves no
+classical path). capable means the software can use it, or is set to offer
+it, and pqcheck observed no use of it. unprotected means it observed
+classical-only protection; unknown means it could observe neither. A
+version alone is never protected or capable.
+
 audit ssh: every ssh client found (each one on PATH, plus the usual install
 places) gets its own finding with its path. pqcheck reads each client's
 default order with ` + "`ssh -G`" + ` for two placeholder host names; it covers hosts
 without their own settings. Use verify ssh for a host that has some. It runs
 each ssh it finds, PATH included: that client is what it audits. A result
 other than unknown needs pqcheck to have scanned every config file that ssh
--v reports reading.
+-v reports reading. A hybrid exchange first in that order is capable, not
+protected: it is what the client offers, not what a server chose. verify
+ssh proves a host.
 
 audit browsers: reads the version of each installed browser from files, the
 Windows registry, /usr/bin/plutil, /usr/bin/dpkg-query or /usr/bin/rpm,
 without starting it. Below the
 first version that offers X25519MLKEM768 by default (Chrome and Edge 131,
 Firefox 132, Safari on macOS 26) it is unprotected; otherwise unknown,
-because a version is not an observation. Open
+never protected or capable, because a version is not an observation. Open
 https://pq.cloudflareresearch.com/ in a browser to see what it negotiates.
 Places under the home directory are skipped, and named, when the home is
 empty or relative.
 
 audit openssl: runs each openssl on PATH with version, list -kem-algorithms
-and list -signature-algorithms. protected when it lists a hybrid ML-KEM
+and list -signature-algorithms. capable when it lists a hybrid ML-KEM
 group (X25519MLKEM768 and the like); pure ML-KEM alone is unknown. That
-shows what the binary can do, not what a connection uses.
+shows what the binary can do, not what a connection uses, so it is never
+protected.
 
 audit files: age identities in the files SOPS and passage read by default
 (SOPS_AGE_KEY_FILE, <config dir>/sops/age/keys.txt, ~/.passage/identities),
@@ -104,7 +114,7 @@ manage-bde -status (needs an administrator, else unknown), Linux
 /proc/self/mountinfo and /sys/class/block for a LUKS layer (no program runs).
 
 audit messaging: iMessage (macOS) and Signal Desktop, from version files
-and dpkg-query, without starting them. Never protected: a chat's protocol
+and dpkg-query, without starting them. Never protected or capable: a chat's protocol
 cannot be seen from outside the app. iMessage below macOS 14.4 is
 unprotected; everything else is unknown. Places under the home directory
 are skipped when the home is empty or relative.
@@ -134,7 +144,10 @@ that server and the network path, not your browser: browsers use their own
 TLS code (see audit). It connects directly, without a proxy. The host is an IP
 address or an ASCII DNS name (use the xn-- form of an internationalized name).
 
-fix: changes only the user config each ssh client reports reading
+fix: the environment home is HOME, or on Windows USERPROFILE when HOME is
+empty; when it is not the home ssh reports, fix shows, writes and restores
+nothing and exits 1.
+fix changes only the user config each ssh client reports reading
 (<home>/.ssh/config) and names only hybrids every found client reading that
 file lists; without a common one it changes nothing, and if it cannot tell
 the user config of some found client it changes no file. Their order: as in
@@ -149,7 +162,9 @@ before it replaces it (still the file it read, with the same content), which nar
 does not close it. On POSIX it writes through a rename; on Windows it
 rewrites the file in place, which keeps its ACL but is not atomic: a write
 that fails part way is exit 3 unless the old bytes were written back and
-read back the same. It rolls back unless every such client then reads the file and reports protected.
+read back the same. It rolls back unless every such client then reads the file and reports capable.
+Its goal is capable: ssh set to offer a hybrid exchange first. To prove what
+a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs
 or extended attributes. It leaves untouched a file whose content changed
 since --apply, or that was replaced after --undo read it; a file swapped in
@@ -157,7 +172,8 @@ between with the bytes --apply wrote is not told apart.
 It checks the directories before it reads the undo record and restores only
 the file it checked. With --ssh it looks only in the home that client
 reports; if it reports none, --undo restores nothing and exits 1 (run it
-without --ssh, which looks in your account's home and each client's).
+without --ssh, which looks in each client's home, and in your account's
+home only when no client reports one).
 Only SSH is changed; other items have no automatic fix. fix opens no network
 connection.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,
@@ -170,8 +186,13 @@ refuses it (unknown). Windows' own OpenSSH ignores the SHELL guard, so a
 "Match exec" in a file the scan had not listed may run once there before
 pqcheck reports unknown (README, "How pqcheck runs your ssh").
 
-Exit codes: 0 every item protected, 1 some item unprotected or unknown,
-2 usage error or output that could not be written.
+Exit codes of audit and verify: 0 no item unprotected and no counted item
+unknown, 1 some item unprotected (1 outranks 4), 4 no item unprotected but
+some counted item unknown, or no item at all, 2 usage error or output that
+could not be written. An item audit observed as not installed (no ssh
+client, no openssl, age, gpg or wg, no Signal, no Messages.app) is unknown,
+marked absent ("absent": true in --json), and not counted. The disk checks,
+the browser check and verify never mark an item absent.
 `
 
 // Checks the commands run. Tests replace them.

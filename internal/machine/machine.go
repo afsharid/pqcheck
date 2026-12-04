@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,4 +125,12 @@ func (s System) Path(p ...string) string {
 func Exists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// Missing reports whether stat'ing p says it does not exist. A stat that
+// fails for another reason (no permission, say) is not Missing: that is no
+// observation that p is absent.
+func Missing(p string) bool {
+	_, err := os.Stat(p)
+	return errors.Is(err, fs.ErrNotExist)
 }

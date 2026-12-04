@@ -26,24 +26,38 @@ func runArgs(args ...string) (code int, stdout, stderr string) {
 
 // The exit codes in the usage text are the contract; this table pins them.
 func TestUsageStatesExitCodes(t *testing.T) {
-	want := "Exit codes: 0 every item protected, 1 some item unprotected or unknown,\n2 usage error or output that could not be written."
+	want := "Exit codes of audit and verify: 0 no item unprotected and no counted item\nunknown, 1 some item unprotected (1 outranks 4), 4 no item unprotected but\nsome counted item unknown, or no item at all, 2 usage error or output that\ncould not be written."
 	if !strings.Contains(usage, want) {
 		t.Fatalf("usage text no longer states %q", want)
+	}
+	// browser.none is never absent (browsercheck), so the help must not
+	// list a missing browser among the absent items.
+	if strings.Contains(usage, "no browser") {
+		t.Error(`usage lists "no browser" as absent; the browser check never marks absent`)
+	}
+	if !strings.Contains(usage, "The disk checks,\nthe browser check and verify never mark an item absent.") {
+		t.Error("usage no longer says which checks never mark an item absent")
 	}
 }
 
 func TestAuditExitCodes(t *testing.T) {
 	p := finding.Finding{ID: "p", Status: finding.Protected, Evidence: "e"}
+	c := finding.Finding{ID: "c", Status: finding.Capable, Evidence: "e"}
 	u := finding.Finding{ID: "u", Status: finding.Unprotected, Evidence: "e"}
 	k := finding.Finding{ID: "k", Status: finding.Unknown}
+	a := finding.Finding{ID: "a", Status: finding.Unknown, Absent: true}
 	cases := []struct {
 		name string
 		in   []finding.Finding
 		want int
 	}{
 		{"all protected", []finding.Finding{p}, 0},
+		{"capable", []finding.Finding{p, c}, 0},
+		{"absent only", []finding.Finding{a}, 0},
 		{"unprotected", []finding.Finding{p, u}, 1},
-		{"unknown", []finding.Finding{p, k}, 1},
+		{"unprotected and unknown", []finding.Finding{k, u, a}, 1},
+		{"unknown", []finding.Finding{p, k}, 4},
+		{"none", nil, 4},
 	}
 	for _, c := range cases {
 		for _, args := range [][]string{{"audit"}, {"audit", "--json"}, {"audit", "-json"}} {
@@ -105,7 +119,7 @@ func TestHelpExitsZero(t *testing.T) {
 		{"verify", "tls", "--help"}, {"verify", "tls", "example.com", "-h"},
 	} {
 		code, out, _ := runArgs(args...)
-		if code != 0 || !strings.Contains(out, "Exit codes:") {
+		if code != 0 || !strings.Contains(out, "Exit codes of audit and verify:") {
 			t.Errorf("%v: exit %d, output %q", args, code, out)
 		}
 	}
@@ -247,6 +261,16 @@ func TestFixArgsAndExitCodes(t *testing.T) {
 	}
 	if !strings.Contains(usage, "Output that could not be written turns 0 into 2; 1 and 3 stay.") {
 		t.Fatal("usage no longer states the exit code precedence")
+	}
+	// The environment home rule, worded as in README ("What it writes, and
+	// where").
+	for _, want := range []string{
+		"fix: the environment home is HOME, or on Windows USERPROFILE when HOME is\nempty; when it is not the home ssh reports, fix shows, writes and restores\nnothing and exits 1.",
+		"in your account's\nhome only when no client reports one",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Fatalf("usage no longer states %q", want)
+		}
 	}
 	// Unwritable output: 0 becomes 2, while 1 and 3 say more and stay.
 	for _, c := range []struct{ base, want int }{{0, 2}, {1, 1}, {3, 3}} {

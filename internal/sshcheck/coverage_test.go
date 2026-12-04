@@ -128,7 +128,7 @@ func TestAuditFakeSSHWithFReportsUnscannedSystemFile(t *testing.T) {
 		{"match exec", "Match exec \"true\"\n    KexAlgorithms mlkem768x25519-sha256\n", finding.Unknown, "Match exec"},
 		{"match criterion", "Match user git\n    KexAlgorithms curve25519-sha256\n", finding.Unknown, "Match criterion"},
 		// Scanned and found harmless: the real verdict.
-		{"harmless", "Host *\n    KexAlgorithms mlkem768x25519-sha256\n", finding.Protected, "hybrid"},
+		{"harmless", "Host *\n    KexAlgorithms mlkem768x25519-sha256\n", finding.Capable, "hybrid"},
 	}
 	for _, c := range cases {
 		p := writeFile(t, filepath.Join(sys, strings.ReplaceAll(c.name, " ", "-"), "ssh_config"), c.body)
@@ -184,7 +184,7 @@ func TestAuditNoConfigVersusUnreadableLog(t *testing.T) {
 	// Client outside any etc/ssh this test controls: only the real system
 	// root is scanned, which may or may not exist; none is reported.
 	reportingSSH(t, mlkemG)
-	if f := auditOne(t, Options{Clients: []string{filepath.Join(t.TempDir(), "bin", "ssh")}}); f.Status != finding.Protected {
+	if f := auditOne(t, Options{Clients: []string{filepath.Join(t.TempDir(), "bin", "ssh")}}); f.Status != finding.Capable {
 		t.Fatalf("no config files: got %+v", f)
 	}
 	for name, stderr := range map[string]string{
@@ -334,11 +334,11 @@ func TestAuditBothReleaseForms(t *testing.T) {
 		client := []string{filepath.Join(t.TempDir(), "bin", "ssh")}
 
 		reportingSSH(t, mlkemG)
-		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Protected {
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Capable {
 			t.Errorf("%s mlkem: got %+v", name, f)
 		}
 		reportingSSH(t, "kexalgorithms sntrup761x25519-sha512,curve25519-sha256\n")
-		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Protected {
+		if f := auditOne(t, Options{Clients: client}); f.Status != finding.Capable {
 			t.Errorf("%s sntrup: got %+v", name, f)
 		}
 		reportingSSH(t, "kexalgorithms curve25519-sha256,mlkem768x25519-sha256\n")
@@ -371,7 +371,7 @@ func TestResolveUsesVerboseWithG(t *testing.T) {
 		}
 		return mlkemG, "", nil
 	})
-	if f := auditOne(t, Options{ConfigFile: cfg}); f.Status != finding.Protected {
+	if f := auditOne(t, Options{ConfigFile: cfg}); f.Status != finding.Capable {
 		t.Fatalf("got %+v", f)
 	}
 }
@@ -457,7 +457,7 @@ func TestAuditFakeSSHSecondRun(t *testing.T) {
 			t.Errorf("grow=%v: %d ssh -G runs, want %d", grow, runs, want)
 		}
 		switch {
-		case !grow && f.Status != finding.Protected:
+		case !grow && f.Status != finding.Capable:
 			t.Errorf("second run agrees: got %+v", f)
 		case grow && (f.Status != finding.Unknown || !strings.Contains(f.Detail, "second")):
 			t.Errorf("second run grows: got %+v", f)

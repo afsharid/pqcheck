@@ -275,6 +275,26 @@ func TestNothingFound(t *testing.T) {
 		if len(fs) != 1 || fs[0].ID != "browser.none" || fs[0].Status != finding.Unknown {
 			t.Errorf("%s: %+v", goos, fs)
 		}
+		// No browser found is a blind spot, never an observation: the
+		// finding stays counted on every system.
+		if fs[0].Absent {
+			t.Errorf("%s: browser.none is absent", goos)
+		}
+	}
+	// Not even when Windows has the registry and every directory variable.
+	e := map[string]string{"SystemRoot": `C:\Windows`, "ProgramFiles": "/pf", "ProgramFiles(x86)": "/pf86", "LOCALAPPDATA": "/l"}
+	reg := func(string, string) (string, error) { return "", errors.New("absent") }
+	s := System{GOOS: "windows", Root: t.TempDir(), Home: "/h", Getenv: env(e), Run: (&recorder{}).run, RegRead: reg}
+	if fs := Audit(context.Background(), s); len(fs) != 1 || fs[0].Absent {
+		t.Errorf("windows, all looked at: %+v", fs)
+	}
+	// Nor on Linux with dpkg-query and rpm present and answering "no".
+	root := t.TempDir()
+	s = System{GOOS: "linux", Root: root, Home: "/h", Getenv: env(nil), Run: (&recorder{}).run}
+	write(t, s.path(dpkgQuery), "")
+	write(t, s.path(rpmBin), "")
+	if fs := Audit(context.Background(), s); len(fs) != 1 || fs[0].Absent {
+		t.Errorf("linux, package tools present: %+v", fs)
 	}
 }
 
@@ -381,7 +401,7 @@ func TestThresholdBoundaries(t *testing.T) {
 	}
 }
 
-// No table row and no version ever gives protected.
+// No table row and no version ever gives protected or capable.
 func TestNeverProtected(t *testing.T) {
 	for _, b := range browserTable {
 		if b.Threshold > 0 && b.Source == "" {
@@ -390,8 +410,8 @@ func TestNeverProtected(t *testing.T) {
 		for m := 0; m <= 400; m++ {
 			for _, v := range []string{"", ".0", ".0.1.2", ".0esr", "x"} {
 				ver := strconv.Itoa(m) + v
-				if f := judge(install{key: b.Key, version: ver}); f.Status == finding.Protected {
-					t.Fatalf("%s %s: protected", b.Key, ver)
+				if f := judge(install{key: b.Key, version: ver}); f.Status == finding.Protected || f.Status == finding.Capable {
+					t.Fatalf("%s %s: %s", b.Key, ver, f.Status)
 				}
 			}
 		}

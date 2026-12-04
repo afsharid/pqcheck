@@ -1,6 +1,6 @@
 // Package msgcheck reports the messaging apps pqcheck can find: iMessage
 // on macOS and Signal Desktop. Neither app's protocol can be observed from
-// outside it, so no finding is ever protected; a version below a threshold
+// outside it, so no finding is ever protected or capable; a version below a threshold
 // with a primary source is unprotected, everything else unknown.
 package msgcheck
 

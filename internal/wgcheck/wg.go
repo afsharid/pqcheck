@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/afsharid/pqcheck/internal/finding"
 	"github.com/afsharid/pqcheck/internal/guide"
 	"github.com/afsharid/pqcheck/internal/machine"
+	"github.com/afsharid/pqcheck/internal/regfile"
 )
 
 // ID and Title of the finding this package returns.
@@ -150,6 +153,72 @@ func sameNames(ifs []iface, list string) bool {
 	return true
 }
 
+// linuxDirs are directories whose presence shows WireGuard on Linux:
+// wg-quick's configuration directory and the userspace socket directories
+// (sockDirs). Each is stat'ed, never listed or read (docs/FACTS.md,
+// "Absent items").
+var linuxDirs = append([]string{"/etc/wireguard"}, sockDirs...)
+
+// netDir lists the network interfaces; the uevent file of a kernel
+// WireGuard interface has the line devType (drivers/net/wireguard/device.c;
+// docs/FACTS.md, "Absent items").
+const (
+	netDir  = "/sys/class/net"
+	devType = "DEVTYPE=wireguard"
+)
+
+// absent reports a positive observation that WireGuard is not installed: no
+// PATH entry has a wg at all, and the app that ships no wg on PATH is not
+// there either (WireGuard.app on macOS; the WireGuard folder under
+// %ProgramFiles% on Windows, which must then be an absolute path). On
+// Linux linuxDirs are Missing, netDir lists without error and no
+// interface's uevent has devType. Any error other than "does not exist"
+// is no observation, and so is any other system.
+func absent(s machine.System) bool {
+	if !machine.AbsentOnPath(s, "wg") {
+		return false
+	}
+	switch s.GOOS {
+	case "darwin":
+		return machine.Missing(s.Path("/Applications/WireGuard.app"))
+	case "windows":
+		pf := s.Getenv("ProgramFiles")
+		return machine.IsAbs(s, pf) && machine.Missing(s.Path(pf, "WireGuard"))
+	case "linux":
+		return noLinuxWG(s)
+	}
+	// pqcheck knows no install places on other systems, so no PATH
+	// without wg there is an observation that WireGuard is not installed.
+	return false
+}
+
+func noLinuxWG(s machine.System) bool {
+	for _, d := range linuxDirs {
+		if !machine.Missing(s.Path(d)) {
+			return false
+		}
+	}
+	ents, err := os.ReadDir(s.Path(netDir))
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		data, err := regfile.ReadFile(s.Path(netDir, e.Name(), "uevent"), 1<<12)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == devType {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Audit returns one finding.
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	f := finding.Finding{ID: ID, Title: Title, Status: finding.Unknown}
@@ -160,6 +229,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	}
 	bins := machine.Executables(s, "wg", 1)
 	if len(bins) == 0 {
+		f.Absent = absent(s)
 		return unknown("no wg executable on PATH")
 	}
 	f.Client = bins[0]

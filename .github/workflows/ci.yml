@@ -54,7 +54,9 @@ jobs:
           echo "home entries: $(wc -l < "$RUNNER_TEMP/home-before.txt") before, $(wc -l < "$RUNNER_TEMP/home-after.txt") after; changes:"
           diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt" || true
           echo "exit code: $code"
-          if [ "$code" -ge 2 ]; then exit 1; fi
+          # 0, 1 (something unprotected) and 4 (something unknown) are
+          # results; 2, 3 or anything else fails.
+          case $code in 0 | 1 | 4) ;; *) exit 1 ;; esac
           py=$(command -v python3 || command -v python)
           # No key-shaped text (age, PEM or OpenPGP private key, 32-byte
           # base64 key such as WireGuard's) may be in the output. This runs
@@ -70,21 +72,23 @@ jobs:
           if m:
               sys.exit("key-shaped text in audit.json at offset %d" % m.start())
           PY
-          # Phase 4: valid JSON, every status is one of three, protected
-          # carries evidence and every audit area reports something.
+          # Phase 4: valid JSON, every status is one of four, protected and
+          # capable carry evidence and every audit area reports something.
           PYTHONIOENCODING=utf-8 "$py" - <<'PY'
           import json
           d = json.load(open("audit.json", encoding="utf-8"))
           assert isinstance(d, list) and d, "audit.json is not a non-empty list"
           for f in d:
               print(f"{f['status']:12} {f['id']:20} {f.get('evidence', '')[:150]}")
-          bad = [f["id"] for f in d if f["status"] not in ("protected", "unprotected", "unknown")]
+          bad = [f["id"] for f in d if f["status"] not in ("protected", "capable", "unprotected", "unknown")]
+          assert not [f["id"] for f in d if f.get("absent") and f["status"] != "unknown"], "absent on a status other than unknown"
           assert not bad, f"bad status: {bad}"
-          empty = [f["id"] for f in d if f["status"] == "protected" and not f.get("evidence")]
-          assert not empty, f"protected without evidence: {empty}"
+          empty = [f["id"] for f in d if f["status"] in ("protected", "capable") and not f.get("evidence")]
+          assert not empty, f"protected or capable without evidence: {empty}"
           for p in ("ssh.", "browser.", "openssl.", "files.age", "files.gnupg", "vpn.", "messaging.", "disk."):
               assert any(f["id"].startswith(p) for f in d), f"no {p}* finding"
-          assert not [f for f in d if f["id"].startswith("messaging.") and f["status"] == "protected"], "messaging finding is protected"
+          assert not [f for f in d if f["id"].startswith(("messaging.", "browser.")) and f["status"] in ("protected", "capable")], "messaging or browser finding is protected or capable"
+          assert not [f for f in d if f["id"] in ("ssh.kex", "openssl.mlkem") and f["status"] == "protected"], "ssh.kex or openssl.mlkem is protected; audit sees what they can do, not a connection"
           PY
           cat audit.json
           # The runner images ship browsers; at least one version must be read.
@@ -112,6 +116,51 @@ jobs:
             sleep 10
           done
           exit 1
+      # fix with HOME elsewhere: ssh reads the runner account's ~/.ssh, HOME
+      # names a fresh temporary directory outside the real home. fix --apply
+      # must refuse with exit 1, name both places, print no config line and
+      # change nothing in either place: listing, modes, sizes, mtimes and
+      # hashes are compared before and after.
+      - name: fix refuses a HOME elsewhere
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          test -x /usr/bin/ssh
+          other=$(TMPDIR=/tmp mktemp -d)
+          trap 'rm -rf "$other"' EXIT
+          real_home=$(cd "$HOME" && pwd -P)
+          real_other=$(cd "$other" && pwd -P)
+          for o in "$other" "$real_other"; do
+            for h in "$HOME" "$real_home"; do
+              case "$o/" in "$h"/*) echo "FAIL: $other lies under $HOME"; exit 1;; esac
+            done
+          done
+          hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+          # Full modification times: -T on macOS, --full-time on Linux.
+          long() { if [ "$RUNNER_OS" = macOS ]; then ls -ldnT "$@"; else ls -ldn --full-time "$@"; fi; }
+          snap() {
+            for d in "$HOME/.ssh" "$other"; do
+              if [ ! -e "$d" ]; then echo "$d absent"; continue; fi
+              find "$d" -print0 | sort -z | while IFS= read -r -d '' f; do long "$f"; done
+              find "$d" -type f -print0 | sort -z | while IFS= read -r -d '' f; do hash "$f"; done
+            done
+          }
+          before=$(snap)
+          set +e
+          out=$(HOME="$other" ./pqcheck-ci fix --apply --ssh /usr/bin/ssh 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit code: $code"
+          after=$(snap)
+          echo "$after"
+          if [ "$code" -ne 1 ]; then echo "FAIL: fix --apply with HOME elsewhere exited $code, want 1"; exit 1; fi
+          if [ "$before" != "$after" ]; then echo "FAIL: something changed"; diff <(echo "$before") <(echo "$after") || true; exit 1; fi
+          for want in "refused:" "$HOME/.ssh/config" "$other"; do
+            if ! grep -qF -- "$want" <<<"$out"; then echo "FAIL: the output lacks $want"; exit 1; fi
+          done
+          if grep -qF KexAlgorithms <<<"$out"; then echo "FAIL: the output has a KexAlgorithms line"; exit 1; fi
+          echo "refused, nothing changed"
       # The wrong-protected report on bd1f658: $HOME elsewhere or unset must
       # not make audit read the wrong user config. Real OpenSSH 10.0p2
       # (golang:1.27) and 9.2p1 (buildpack-deps:bookworm-scm), no network.
@@ -119,7 +168,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: scripts/account-home-repro.sh golang:1.27 buildpack-deps:bookworm-scm
       # PLAN Phase 3 "Done when", with the real client and a real (container)
-      # home: unprotected -> fix --apply -> protected -> fix --undo -> cmp.
+      # home: unprotected -> fix --apply -> capable -> fix --undo -> cmp.
       - name: fix end to end (Docker)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: scripts/fix-e2e.sh golang:1.27 buildpack-deps:bookworm-scm
@@ -142,12 +191,12 @@ jobs:
           ./pqcheck-ci fix --ssh /usr/bin/ssh
           ./pqcheck-ci fix --apply --ssh /usr/bin/ssh
           cat "$HOME/.ssh/config"
-          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci /usr/bin/ssh
+          bash scripts/ssh-verdict.sh "after apply" capable ./pqcheck-ci /usr/bin/ssh
           ./pqcheck-ci fix --undo --ssh /usr/bin/ssh
           test ! -e "$HOME/.ssh/config"
           if [ $had_dir = no ]; then test ! -e "$HOME/.ssh"; fi
           echo "macOS runner round trip ok"
-      # Information only: the server may change. Exit 0 or 1 passes.
+      # Information only: the server may change. Exit 0, 1 or 4 passes.
       - name: verify tls github.com (information)
         shell: bash
         run: |
@@ -155,7 +204,7 @@ jobs:
           ./pqcheck-ci verify tls github.com
           code=$?
           echo "exit code: $code"
-          if [ "$code" -ge 2 ]; then exit 1; fi
+          case $code in 0 | 1 | 4) ;; *) exit 1 ;; esac
       # The bash step above finds Git for Windows' ssh first. This one shows
       # every ssh on PATH and the Windows OpenSSH client itself.
       - name: Windows ssh clients
@@ -204,11 +253,11 @@ jobs:
           ./pqcheck-ci.exe audit --json > audit-pwsh.json
           $code = $LASTEXITCODE
           Write-Output "exit code: $code"
-          if ($code -ge 2) { exit 1 }
+          if ($code -notin 0, 1, 4) { exit 1 }
           $d = Get-Content audit-pwsh.json -Raw | ConvertFrom-Json
           # Expected on this image: the built-in client classical, Git's
           # hybrid. An unknown for either means a check misread it.
-          $want = @{ $builtin = 'unprotected'; $git = 'protected' }
+          $want = @{ $builtin = 'unprotected'; $git = 'capable' }
           foreach ($c in $want.Keys) {
             $f = $d | Where-Object { $_.id -eq 'ssh.kex' -and $_.client -ieq $c }
             if (-not $f) { Write-Output "no ssh.kex finding for $c"; exit 1 }
@@ -229,7 +278,8 @@ jobs:
           mkdir -p "$home_u/.ssh"
           printf 'Host *\r\n    KexAlgorithms curve25519-sha256\r\n' > "$home_u/.ssh/config"
           cp "$home_u/.ssh/config" orig-config
-          export HOME="$(cygpath -m "$home_u")"
+          HOME="$(cygpath -m "$home_u")"
+          export HOME
           echo "HOME=$HOME"
           echo "== how Git's ssh writes the user config path"
           "$git_ssh" -v -o CanonicalizeHostname=no -G pqcheck.invalid 2>&1 | grep -E '^(debug1: )?OpenSSH_|^debug1: Reading configuration data ' || true
@@ -239,7 +289,7 @@ jobs:
           cmp orig-config "$home_u/.ssh/config"
           ./pqcheck-ci.exe fix --apply --ssh "$git_ssh"
           od -c "$home_u/.ssh/config" | head -5
-          bash scripts/ssh-verdict.sh "after apply" protected ./pqcheck-ci.exe "$git_ssh"
+          bash scripts/ssh-verdict.sh "after apply" capable ./pqcheck-ci.exe "$git_ssh"
           ./pqcheck-ci.exe fix --undo --ssh "$git_ssh"
           cmp orig-config "$home_u/.ssh/config"
           echo "Windows Git ssh round trip ok"

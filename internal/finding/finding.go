@@ -5,8 +5,14 @@ package finding
 type Status string
 
 const (
-	// Protected means the check produced evidence of post-quantum protection.
+	// Protected means the check observed post-quantum protection in use: a
+	// negotiated hybrid group, a key header, or an observed state that
+	// leaves no classical path. A version alone never supports it.
 	Protected Status = "protected"
+	// Capable means the check observed that the software can use, or is set
+	// to offer, post-quantum protection, and observed no use of it. A
+	// version alone never supports it.
+	Capable Status = "capable"
 	// Unprotected means the check produced evidence of classical-only protection.
 	Unprotected Status = "unprotected"
 	// Unknown means the check could not produce evidence either way.
@@ -14,7 +20,8 @@ const (
 )
 
 // Finding is one audited item. Evidence holds the observed value the
-// Status rests on; a Finding with Status Protected and empty Evidence is a bug.
+// Status rests on; a Finding with Status Protected or Capable and empty
+// Evidence is a bug.
 type Finding struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
@@ -27,4 +34,9 @@ type Finding struct {
 	Client string `json:"client,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Fix    string `json:"fix,omitempty"`
+	// Absent is set, with Status Unknown, only when the check positively
+	// observed that the item is not installed (no ssh client, no openssl,
+	// no Signal, ...). An absent item is not counted in the exit code. An
+	// item that exists but could not be observed is never Absent.
+	Absent bool `json:"absent,omitempty"`
 }

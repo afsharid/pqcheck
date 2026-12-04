@@ -116,6 +116,42 @@ func TestNothingFound(t *testing.T) {
 	if f.Status != finding.Unknown || !strings.Contains(f.Detail, "no age executable on PATH") || !strings.Contains(f.Detail, "no "+sopsLinux) {
 		t.Fatalf("%+v", f)
 	}
+	// PATH is not set: no observation that age is absent.
+	if f.Absent {
+		t.Fatalf("absent with PATH unset: %+v", f)
+	}
+}
+
+// Absent needs no age on an absolute PATH and no file in any location; a
+// file without identities, an unreadable location or an age binary is an
+// observation of something there.
+func TestAbsent(t *testing.T) {
+	path := map[string]string{"PATH": "/usr/bin:/bin"}
+	for _, c := range []struct {
+		name  string
+		home  string
+		setup func(machine.System)
+		want  bool
+	}{
+		{"nothing", "/home/u", func(machine.System) {}, true},
+		{"empty identity file", "/home/u", func(s machine.System) { write(t, s.Path(sopsLinux), "# none\n") }, false},
+		{"encrypted file", "/home/u", func(s machine.System) { write(t, s.Path(sopsLinux), "age-encryption.org/v1\n") }, false},
+		{"relative home", "home/u", func(machine.System) {}, false},
+		{"age binary", "/home/u", func(s machine.System) { write(t, s.Path("/bin/age"), "x") }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls []string
+			s := newSys(t, "linux", path, &calls)
+			s.Home = c.home
+			c.setup(s)
+			if c.name == "age binary" {
+				os.Chmod(s.Path("/bin/age"), 0o755)
+			}
+			if f := one(t, s); f.Status != finding.Unknown || f.Absent != c.want {
+				t.Fatalf("absent %v, want %v: %+v", f.Absent, c.want, f)
+			}
+		})
+	}
 }
 
 func TestLocations(t *testing.T) {

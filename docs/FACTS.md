@@ -1304,7 +1304,9 @@ the root file system (`find / -xdev … -printf '%p %T@ %s\n' | sort`, then
 `openssl.mlkem` (`internal/opensslcheck`) has two tables from the names
 above. An entry whose names include a hybrid, X25519MLKEM768,
 X448MLKEM1024, SecP256r1MLKEM768 or SecP384r1MLKEM1024, makes it
-`protected`, with the hybrid lines as Evidence (all four are listed by
+`capable` (`protected` before the `capable` status, branch
+fix-pre-release: the list shows what the binary can do, not a connection
+that used it), with the hybrid lines as Evidence (all four are listed by
 stock 3.5.9 above). Pure ML-KEM-512/768/1024 or MLKEM512/768/1024 without
 a hybrid is `unknown`, the names in Detail and "no hybrid listed"; no
 ML-KEM name at all is `unprotected`. It reports ML-DSA-44/65/87 in Detail
@@ -2345,6 +2347,191 @@ tested are fc8b5ea's. Line numbers are from each job's plain log (`gh api
   and as a file installed (lines 233-245); two copies checked (lines
   301-306), `audit exit code: 1` (line 307).
 
+### Release and CI workflows, third run (observed 2026-12-04, head 15dd1d1)
+
+Release run <https://github.com/afsharid/pqcheck/actions/runs/47246839532>
+and CI run <https://github.com/afsharid/pqcheck/actions/runs/47246839538>,
+both `pull_request` events with `headSha` 15dd1d1 and conclusion
+`success` (`gh run view <id> --json conclusion,headSha,event`). Every job
+checked out `HEAD is now at 0ec964f Merge
+15dd1d1718aaa4a51b953e99b7db86e37c063651 into
+e732ff2f3916cb0ffeef046cee6dabf2438881d4` (build job 144752153669 line
+120). Merge commit 0ec964f has parents e732ff2 and 15dd1d1 and tree
+4fcde00f4083c7bd5dea818e1e51583cd57d7a84 (`gh api
+repos/afsharid/pqcheck/commits/0ec964f`), the same tree as `git rev-parse
+'15dd1d1^{tree}'`; 822ed64 to bf412c8 are ancestors of 15dd1d1 (`git
+merge-base --is-ancestor bf412c8 15dd1d1` exits 0). So commits 822ed64
+to bf412c8 ran in this run. Line numbers are from each job's plain log.
+
+- Build job 144752153669, `Image: ubuntu-26.04` (line 17), ran
+  `sh scripts/release-sign.sh dry-run out/dist`, whose `sign` step calls
+  `ssh-keygen -y -P ''` and `ssh-keygen -Y sign -P ''`: `DRY RUN:
+  throwaway key, not a release key` (line 12471), `release-sign: signed
+  out/dist/SHA256SUMS` (line 12472), `Good "pqcheck-release" signature
+  for pqcheck-release with ED25519 key SHA256:SaSe0OZX...` (line 12473).
+- Install job 144756209225 (`install (windows-latest)`, image
+  `windows-2025-vs2026`):
+  - The test server sets `H.extensions_map['.ps1'] =
+    'application/octet-stream'` (line 224).
+  - Step under `shell: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.EXE`
+    (line 251) printed `5.1.26100.33822` (line 257), `Content-Type
+    served for install.ps1: application/octet-stream` (line 258) and
+    `Invoke-RestMethod returned: System.String` (line 259), then
+    `installed D:\a\_temp\bin-ps51\pqcheck.exe` (line 263).
+  - Step under `shell: C:\Program Files\PowerShell\7\pwsh.EXE` (line
+    284) printed `7.6.10` (line 290), `Content-Type served for
+    install.ps1: application/octet-stream` (line 291) and
+    `Invoke-RestMethod returned: System.String` (line 292).
+  - winget: `Manifest validation succeeded with warnings.` (line 428),
+    three `Manifest Warning: The schema header URL does not match the
+    expected pattern.` lines (429-431), `manifest files: 3, Manifest
+    Warning lines: 3` (line 434), `winget validate exit -1978335192:
+    succeeded with only the schema header warning, once per file,
+    accepted` (line 435). winget printed no `Manifest Error` line; the one
+    match for `Manifest Error` in the log is the step's own script text at
+    line 357 (`$out -notmatch 'Manifest Error'`).
+- CI job 144752153252 (`check (windows-latest)`, image
+  `windows-2025-vs2026`) ran install.ps1 under both `powershell` and
+  `pwsh` (`installers` in internal/release/install_test.go): `--- PASS:
+  TestInstallRefusesBadRelease/powershell/CRLF_line_ends` (line 775),
+  `.../powershell/byte_order_mark` (line 776),
+  `.../pwsh/CRLF_line_ends` (line 784), `.../pwsh/byte_order_mark`
+  (line 785), `ok github.com/afsharid/pqcheck/internal/release 47.339s`
+  (line 861). The test asserts "no single line" or "not a SHA-256",
+  "nothing installed", and no target written.
+
+### fix refuses a HOME elsewhere, real ssh (CI run 47285833491, head ee2d216)
+
+CI run <https://github.com/afsharid/pqcheck/actions/runs/47285833491>,
+`head_sha` ee2d216d2eb653fee6ace7690a0c296ac4c519c1 (`gh api
+repos/afsharid/pqcheck/actions/runs/47285833491`), step "fix refuses a
+HOME elsewhere" (the version of the step at ee2d216). Line numbers are
+from each job's plain log (`gh api .../actions/jobs/<id>/logs`).
+
+- Job 144882156605, `check (macos-latest)`, conclusion `success`: line
+  14041 `pqcheck fix --apply: refused: HOME is
+  /Users/runner/work/_temp/elsewhere, but ssh reports the home
+  /Users/runner (user config /Users/runner/.ssh/config); ssh takes its
+  home from the account database, not from HOME. ...`, line 14042
+  `exit code: 1`.
+- Job 144882156737, `check (ubuntu-latest)`, conclusion `success`: line
+  14023 the same with `/home/runner/work/_temp/elsewhere`, `/home/runner`
+  and `/home/runner/.ssh/config`; line 14024 `exit code: 1`.
+- Job 144882156227, `check (windows-latest)`, conclusion `failure`: the
+  step does not run on Windows (see "Unverified").
+
+### Absent items (read and observed 2026-12-04, go1.27.4)
+
+Sources:
+
+- `go doc io/fs ErrNotExist` (go1.27.4): `ErrNotExist = errNotExist()
+  // "file does not exist"`, beside a separate `ErrPermission`, and
+  "Errors returned by file systems can be tested against these errors
+  using errors.Is." `go doc os.Stat`: "If there is an error, it will be
+  of type *PathError."
+- `dpkg-query` on Debian: see "Messaging" (exit 1 and `no packages found
+  matching signal-desktop` for a package that is not installed).
+- Where each check looks: the sections above for ssh, OpenSSL, age,
+  GnuPG, WireGuard, browsers and messaging.
+- GnuPG home, `common/homedir.c` at gnupg commit
+  [52c687ba](https://github.com/gpg/gnupg/blob/52c687ba11736fe51c461b1e8f9f79370d792365/common/homedir.c)
+  (read 2026-12-04): `default_homedir` takes `getenv ("GNUPGHOME")`; on
+  Windows, when that is empty, it reads the registry value `HomeDir`
+  under `gnupg_registry_dir ()` with `read_w32_registry_string (NULL, …)`
+  ("This is deprecated"), and without one `standard_homedir ()`, which is
+  `w32_shgetfolderpath (NULL, CSIDL_APPDATA|CSIDL_FLAG_CREATE, …)` plus
+  `"\\" my_gnupg_dirname ()` (`gnupg` by default), or `<rootdir>\home`
+  for a portable install; elsewhere `my_fixed_default_homedir ()`
+  (`~/.gnupg`). `configure.ac` at the same commit:
+  `AC_DEFINE_UNQUOTED(GNUPG_REGISTRY_DIR, "Software\\\\GNU\\\\GnuPG", …)`;
+  `gnupg_registry_dir` replaces its last part only when a valid
+  `gpgconf.ctl` names another `gnupg`. libgpg-error `src/w32-reg.c` at
+  commit
+  [79418698](https://github.com/gpg/libgpg-error/blob/79418698dab3e5aabf73b762426d15903d69bdda/src/w32-reg.c):
+  "A NULL for root is an alias for HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE
+  in turn", also for a missing value ("Try to fallback to HKLM also for a
+  missing value"), opened with `KEY_READ` in the caller's own registry
+  view. Microsoft,
+  [Registry Redirector](https://learn.microsoft.com/en-us/windows/win32/winprog64/registry-redirector):
+  "HKEY_LOCAL_MACHINE\Software is redirected to
+  HKEY_LOCAL_MACHINE\Software\Wow6432Node" for 32-bit programs;
+  [Registry Keys Affected by WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys):
+  `HKEY_CURRENT_USER\SOFTWARE` is "Shared". So pqcheck reads `HomeDir`
+  under `HKCU\Software\GNU\GnuPG`, `HKLM\SOFTWARE\GNU\GnuPG` and
+  `HKLM\SOFTWARE\WOW6432Node\GNU\GnuPG`, the last for a 32-bit gpg.
+- WireGuard on Linux: `/etc/wireguard` from wg-quick(8) and
+  `/run/wireguard`, `/var/run/wireguard` from `src/ipc-uapi-unix.h` (both
+  in "WireGuard" above). Linux
+  [`drivers/net/wireguard/device.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireguard/device.c)
+  at v6.12 (SHA-256
+  `e853dcb1c31b0fb95766d68eabab2273cde9c4cc84a6bc85c08dafe2e7b39ba6`),
+  line 272 `static const struct device_type device_type = { .name =
+  KBUILD_MODNAME };` and line 300 `SET_NETDEV_DEVTYPE(dev,
+  &device_type);`, with `wireguard-y := main.o` in its `Makefile`;
+  `drivers/base/core.c` line 2662 `add_uevent_var(env, "DEVTYPE=%s",
+  dev->type->name);`. Observed in Docker (`pq-wg`, Debian bookworm,
+  kernel `7.2.12-orbstack`, `--network none --cap-add NET_ADMIN`): after
+  `ip link add wg9 type wireguard`, `/sys/class/net/wg9/uevent` held
+  `DEVTYPE=wireguard`, `INTERFACE=wg9`, `IFINDEX=2`; `lo` had no
+  `DEVTYPE` line. A test binary of internal/wgcheck run there gave
+  `noLinuxWG=true` with `/etc/wireguard` and `/run/wireguard` removed,
+  `false` with wg9 present and `true` again after `ip link del wg9`.
+  No place was dropped for lack of a source.
+- Signal Desktop's executable is `signal-desktop`: the apt index
+  `https://updates.signal.org/desktop/apt/dists/xenial/main/Contents-amd64`
+  (fetched 2026-12-04, Release `Date: Thu, 03 Dec 2026 03:33:36 +0000`,
+  SHA-256
+  `de8f67f57db983c8124ae3aa77f320768416dac27537d933be09dc3af3ce81c3`)
+  lists `opt/Signal/signal-desktop` in package `signal-desktop` and no
+  file under `usr/bin/`.
+
+Rule (AGENTS.md, "Evidence rule"): an `unknown` finding sets `Absent`
+only on a positive observation that the item is not installed, and an
+absent item does not count toward the exit code. `machine.Missing` is
+that observation for one path: `errors.Is(err, fs.ErrNotExist)` from
+`os.Stat`; a permission error or any other error is not. A name is
+absent from PATH (`machine.AbsentOnPath`) only when PATH is non-empty,
+every entry is absolute (`machine.IsAbs`: on Windows a drive path only)
+and the name (with `.exe` on Windows) is Missing in every entry. An empty
+or relative entry, an unset variable, a skipped place or a failed command
+keeps the finding counted.
+Per check:
+- ssh: no client found in the PATH and the fixed client places (on
+  Windows only with `SystemRoot` and `ProgramFiles` set).
+- openssl: no `openssl` on PATH.
+- age: no `age` on PATH, and each identity location either has no
+  variable and no default (`errNotSet`) or names a file that is Missing.
+  A location that cannot be resolved (empty or relative home, relative or
+  network variable), a file that cannot be read, an encrypted or PEM file,
+  a file with no identity and a file with identities all keep it counted.
+  Recipients and encrypted data files are not looked at.
+- gpg: no `gpg` and no `gpg2` on PATH, and the GnuPG home Missing (stat
+  of the home itself, nothing inside it is read): `$GNUPGHOME` when set;
+  otherwise `~/.gnupg` under an absolute home; on Windows
+  `%APPDATA%\gnupg`, and only when the registry reader returned "does not
+  exist" for `HomeDir` under each of the three keys above. A home that is
+  unset, relative or a network path, a stat or registry error other than
+  "does not exist", or no registry reader keeps it counted.
+- wg: no `wg` on PATH; on macOS `/Applications/WireGuard.app` Missing; on
+  Windows `%ProgramFiles%\WireGuard` Missing under an absolute
+  `ProgramFiles`; on Linux `/etc/wireguard`, `/run/wireguard` and
+  `/var/run/wireguard` Missing (stat only, never listed), and
+  `/sys/class/net` listed without error with no `<interface>/uevent`
+  holding the line `DEVTYPE=wireguard` (a `uevent` that does not exist is
+  skipped; any other read error keeps it counted). On any other system
+  never: pqcheck knows no install places there.
+- browsers: never. No browser in the known places is the absence of a
+  whole class, and a browser outside them (or Safari on macOS) is not
+  ruled out, so `browser.none` always counts.
+- Signal on Linux: dpkg-query exit 0 or 1 with no `ii` line, or no
+  dpkg-query (Missing); `/snap/signal-desktop/current/meta/snap.yaml` and
+  both Flatpak directories Missing under an absolute home; and no
+  `signal-desktop` on PATH. On macOS and Windows: every place looked at
+  Missing.
+- iMessage: Messages.app Missing.
+- Disk encryption: never.
+`verify` never sets `Absent`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -2460,6 +2647,27 @@ Check each before relying on it.
   non-default UserProgramFiles), its Windows uninstall registry key, and
   whether the installed release used the electron-builder rules read on
   the main branch, and who publishes the Snap and Flatpak packages.
+  A Signal Desktop installed in such a place (an AppImage, say) and not
+  on PATH as `signal-desktop` is reported absent, so it does not count
+  toward exit 4. Its finding is `unknown` either way. Whether the deb's
+  maintainer scripts link `/usr/bin/signal-desktop` was not checked (its
+  file list has nothing under `usr/bin/`).
+- GnuPG on Windows: the absent rule is covered by unit tests with a fake
+  registry reader only; no Windows runner observed it. Not handled: a
+  portable install or a `gpgconf.ctl` that renames the registry key or the
+  home, and a `CSIDL_APPDATA` folder that differs from `%APPDATA%`
+  (pqcheck reads the variable, GnuPG asks the shell). Reading the 32-bit
+  view at its physical path `WOW6432Node` is what Microsoft calls
+  reserved; a change there would show as a read error or a value, which
+  keeps the finding counted, or as "does not exist" while a value exists,
+  which would not.
+- The environment home rule of `fix` on Windows (HOME, else USERPROFILE,
+  against the home Win32-OpenSSH or Git's ssh reports) is covered by unit
+  tests with a fake ssh and `scanGOOS` only; the CI step with the real ssh
+  runs on macOS and Linux, not on Windows.
+- WireGuard on Linux with a wireguard-tools build whose `RUNSTATEDIR` is
+  neither `/run` nor `/var/run`, and a wireguard-go interface whose socket
+  lies elsewhere: not looked for.
 - The registry value `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
   `SystemRoot`: its name, REG_SZ type and `C:\Windows` value were observed
   on one runner image only (run 47214958555, "Disk encryption: Windows
@@ -2510,14 +2718,11 @@ Check each before relying on it.
 - Whether `winget install --manifest` needs `LocalManifestFiles`: the
   second run enabled it before the install that succeeded; an install
   without it was not tried.
-- Commits 822ed64 to bf412c8 have run in no CI run yet (both runs above
-  are of fc8b5ea's tree): the octet-stream test server and the
-  Content-Type and `System.String` checks in release.yml; the stricter
-  winget condition (no `Manifest Error`, one warning per manifest
-  file); install.ps1's CRLF and BOM refusal under Windows PowerShell 5.1
-  and PowerShell 7 on Windows (seen only in a linux/arm64 container);
-  and `release-sign.sh` with `-P ''` on the ubuntu runner (seen only on
-  this Mac and in Docker).
+- `release-sign.sh` refusing a key with a passphrase on a GitHub
+  runner. The third run (see "Release and CI workflows, third run")
+  signed with an empty-passphrase key through `-P ''` on ubuntu-26.04;
+  the refusal itself was seen only on this Mac and in Docker. No CI step
+  gives it a key with a passphrase.
 - Why `winget validate` v1.11.510 warns about the 1.28.0 schema header.
   One guess, without evidence: the client knows an older newest schema
   than 1.28.0. The manifests keep `ManifestVersion: 1.28.0`.
@@ -2532,10 +2737,9 @@ Check each before relying on it.
     `application/octet-stream` for `.ps1`, and both PowerShell steps
     print the served Content-Type and the type `Invoke-RestMethod`
     returns, failing unless they are `application/octet-stream` and
-    `System.String`. Not yet seen on Windows PowerShell 5.1 or
-    PowerShell 7 on Windows. Seen only under PowerShell 7.7.0 in a
-    linux/arm64 container against the same Python server, both without
-    network (2026-12-04): `application/octet-stream`, `System.String`.
+    `System.String`. Seen on the Windows runner under 5.1.26100.33822
+    and 7.6.10 in the third run (see "Release and CI workflows, third
+    run"); other Windows PowerShell builds are not checked.
   - (b) GitHub. Which Content-Type GitHub sends for a release asset
     named `install.ps1`, and whether `irm <url> | iex` works with it
     under Windows PowerShell 5.1 and PowerShell 7, cannot be seen

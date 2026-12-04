@@ -23,7 +23,7 @@ const (
 // hybridKEMNames are the hybrid (classical + ML-KEM) names OpenSSL 3.5
 // and later list in `openssl list -kem-algorithms` (docs/FACTS.md,
 // "OpenSSL"). A listed entry with any of these names makes the finding
-// protected.
+// capable: the binary can use it; no connection was observed.
 var hybridKEMNames = []string{"X25519MLKEM768", "X448MLKEM1024", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
 
 // pureKEMNames are the ML-KEM names without a classical part (docs/FACTS.md,
@@ -56,7 +56,8 @@ const limits = "This shows what this openssl binary can do, not what any connect
 	"is proven with `pqcheck verify tls <host>`."
 
 // Audit returns one finding per distinct openssl executable on PATH, or one
-// unknown finding when there is none.
+// unknown finding when there is none: absent when no PATH entry has an
+// openssl at all (machine.AbsentOnPath).
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	bins := executables(s)
 	if len(bins) == 0 {
@@ -64,6 +65,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 			ID: ID, Title: Title, Status: finding.Unknown,
 			Detail: "no openssl executable found on PATH. " + limits,
 			Fix:    guide.Fix("nothing to do unless you use openssl", "openssl"),
+			Absent: machine.AbsentOnPath(s, "openssl"),
 		}}
 	}
 	var out []finding.Finding
@@ -109,7 +111,9 @@ func check(ctx context.Context, s machine.System, bin string) finding.Finding {
 	f.Detail = mldsaDetail(ctx, s, bin) + " " + limits
 	switch {
 	case len(hybrid) > 0:
-		f.Status = finding.Protected
+		// A listed group is something the binary can do, not a
+		// connection that used it: capable.
+		f.Status = finding.Capable
 		f.Evidence = "openssl list -kem-algorithms: " + strings.Join(hybrid, "; ")
 		return f
 	case len(pure) > 0:
