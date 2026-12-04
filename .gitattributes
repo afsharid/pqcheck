@@ -1,2 +1,4 @@
 # Shell scripts run on the Windows runner through Git Bash; CRLF breaks them.
 *.sh text eol=lf
+# ssh-keygen -Y verify reads this key file on every runner; a CRLF checkout would change its bytes.
+release/allowed_signers text eol=lf

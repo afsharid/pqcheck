@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           test -x /usr/bin/ssh
-          other=$(TMPDIR=/tmp mktemp -d)
+          other=$(mktemp -d /tmp/pqcheck-elsewhere.XXXXXX)
           trap 'rm -rf "$other"' EXIT
           real_home=$(cd "$HOME" && pwd -P)
           real_other=$(cd "$other" && pwd -P)
