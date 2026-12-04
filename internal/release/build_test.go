@@ -224,9 +224,11 @@ func TestReadmeInstallScriptCheck(t *testing.T) {
 	}
 }
 
-// sshFingerprint is an OpenSSH SHA-256 fingerprint: unpadded base64 of
-// 32 bytes.
-var sshFingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}`)
+// sshFingerprint is a SHA256: token with every base64 character after
+// it, padding included, of any length: a fingerprint cut short or grown
+// is still compared whole (an OpenSSH one is 43 characters of unpadded
+// base64 of 32 bytes).
+var sshFingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/=]*`)
 
 // readmeFingerprintProblems says where README's install section names a
 // signing key fingerprint other than fp, or names none. The install
