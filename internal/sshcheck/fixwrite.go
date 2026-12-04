@@ -63,6 +63,10 @@ var (
 // replacement. Tests use it to change the file at that moment.
 var beforeReplace = func(path string) {}
 
+// beforeWrite runs when write starts, after every check of Apply and
+// before write creates anything. Tests use it to change .ssh then.
+var beforeWrite = func(sshDir string) {}
+
 // plainDir reports whether an Lstat mode is a directory and nothing else.
 // A symlink is not. Nor is a Windows junction: since Go 1.23 (go.mod sets
 // 1.26, so winsymlink=1) Lstat gives a mount point ModeIrregular and no
@@ -600,6 +604,7 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 		return m, "", "", fmt.Errorf("%w: %s appeared after pqcheck looked", errUnsafe, p.Target)
 	}
 	sshDir := filepath.Dir(p.Target)
+	beforeWrite(sshDir)
 	if m.CreatedDir, err = mkdirOwn(sshDir); err != nil {
 		return m, "", "", err
 	}
