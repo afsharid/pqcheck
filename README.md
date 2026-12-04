@@ -172,7 +172,10 @@ controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the
 line and paragraph separators U+2028 and U+2029, and bytes that are not
 UTF-8 as visible escapes such as `\x1b`, `\n` and `\u202e`, in every field.
 A certificate name or a server's algorithm list therefore cannot move the
-cursor, recolour the terminal or start a line of its own. `--json` is
+cursor, recolour the terminal or start a line of its own. `fix`,
+`--apply` and `--undo` show paths, environment values, what ssh reports
+and error messages the same way, the path in the diff header included;
+the diff's lines are the config file's own and are shown as they are. `--json` is
 unchanged: Go's encoder escapes characters below U+0020 and U+2028 and
 U+2029 and replaces bytes that are not UTF-8 with U+FFFD; DEL, C1 and the
 bidirectional controls stay as they are inside JSON strings, for the

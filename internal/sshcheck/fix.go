@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/report"
 )
 
 // Exit codes of fix. 0, 1 and 2 keep their meaning from audit and verify.
@@ -444,30 +446,53 @@ const proveHint = "to prove what a host negotiates, run `pqcheck verify ssh <hos
 const otherClients = "an ssh program pqcheck did not find that reads this file must know these names too, or it stops reading the config"
 
 func (fx Fixer) printPlan(p FixPlan) {
-	w := fx.Out
 	where := p.Target
 	if where == "" {
 		where = "(not found)"
 	}
-	fmt.Fprintf(w, "ssh user config: %s", where)
+	fx.say("ssh user config: %s", where)
 	if p.How != "" {
-		fmt.Fprintf(w, " (path %s)", p.How)
+		fx.say(" (path %s)", p.How)
 	}
-	fmt.Fprintf(w, "\n  read by: %s\n", strings.Join(p.Clients, ", "))
+	fx.say("\n  read by: %s\n", strings.Join(p.Clients, ", "))
 	if p.Home != "" {
-		fmt.Fprintf(w, "  home:    %s\n", p.Home)
+		fx.say("  home:    %s\n", p.Home)
 	}
 	for _, f := range p.Before {
-		fmt.Fprintf(w, "  before:  [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+		fx.say("  before:  [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
 	}
 	switch p.State {
 	case FixNothing:
-		fmt.Fprintf(w, "  no change: %s\n", p.Reason)
+		fx.say("  no change: %s\n", p.Reason)
 	case FixRefused:
-		fmt.Fprintf(w, "  no automatic change: %s\n", p.Reason)
+		fx.say("  no automatic change: %s\n", p.Reason)
 	case FixPlanned:
-		fmt.Fprintf(w, "  planned change: %s\n  hybrid order: %s\n  note: %s\n%s", p.Change, p.Order, otherClients, p.Diff)
+		fx.say("  planned change: %s\n  hybrid order: %s\n  note: %s\n", p.Change, p.Order, otherClients)
+		// The diff escapes the path in its header (unifiedDiff); its
+		// lines are the file's own.
+		fmt.Fprint(fx.Out, p.Diff)
 	}
+}
+
+// say writes fix output. Every string, error and fmt.Stringer argument
+// (a path, an environment value, a client's report, an error that names a
+// file) goes through report.Escape, so it cannot move the cursor,
+// recolour the terminal, reorder the line or start a line of its own.
+// format is pqcheck's own text; numbers are formatted as given.
+func (fx Fixer) say(format string, args ...any) {
+	for i, a := range args {
+		switch v := a.(type) {
+		case error:
+			args[i] = report.Escape(v.Error())
+		case fmt.Stringer:
+			args[i] = report.Escape(v.String())
+		default:
+			if rv := reflect.ValueOf(a); rv.Kind() == reflect.String {
+				args[i] = report.Escape(rv.String())
+			}
+		}
+	}
+	fmt.Fprintf(fx.Out, format, args...)
 }
 
 func planTargets(plans []FixPlan) []string {
@@ -493,15 +518,15 @@ func (fx Fixer) footer() {
 func (fx Fixer) Show(ctx context.Context) int {
 	plans, err := fx.Plan(ctx)
 	if err != nil {
-		fmt.Fprintln(fx.Out, "pqcheck fix:", err)
+		fx.say("pqcheck fix: %v\n", err)
 		return FixExitNotDone
 	}
 	if msg := homeMismatch(planTargets(plans)); msg != "" {
-		fmt.Fprintln(fx.Out, "pqcheck fix:", msg)
+		fx.say("pqcheck fix: %v\n", msg)
 		return FixExitNotDone
 	}
 	if msg := looseDirs(planTargets(plans)); msg != "" {
-		fmt.Fprintln(fx.Out, "pqcheck fix:", msg)
+		fx.say("pqcheck fix: %v\n", msg)
 		return FixExitNotDone
 	}
 	code := FixExitOK

@@ -901,15 +901,15 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, erro
 func (fx Fixer) Apply(ctx context.Context) int {
 	plans, err := fx.Plan(ctx)
 	if err != nil {
-		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", err)
+		fx.say("pqcheck fix --apply: %v\n", err)
 		return FixExitNotDone
 	}
 	if msg := homeMismatch(planTargets(plans)); msg != "" {
-		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", msg)
+		fx.say("pqcheck fix --apply: %v\n", msg)
 		return FixExitNotDone
 	}
 	if msg := looseDirs(planTargets(plans)); msg != "" {
-		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", msg)
+		fx.say("pqcheck fix --apply: %v\n", msg)
 		return FixExitNotDone
 	}
 	code := FixExitOK
@@ -929,7 +929,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			continue
 		}
 		if err := fx.checkTarget(ctx, p); err != nil {
-			fmt.Fprintf(fx.Out, "  not written: %v\n", err)
+			fx.say("  not written: %v\n", err)
 			worse(FixExitNotDone)
 			continue
 		}
@@ -938,14 +938,14 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			defer notifyInterrupt(sig)()
 		}
 		if s := pending(sig); s != nil {
-			fmt.Fprintf(fx.Out, "  not written: interrupted (%v); pqcheck stops here\n", s)
+			fx.say("  not written: interrupted (%v); pqcheck stops here\n", s)
 			worse(FixExitNotDone)
 			break
 		}
 		m, recPath, left, err := fx.write(p)
 		fx.leftover(left)
 		if errors.Is(err, errPartial) {
-			fmt.Fprintf(fx.Out, "  CHECK %s: %v; backup: %s; the undo record is %s\n", p.Target, err, filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup), recPath)
+			fx.say("  CHECK %s: %v; backup: %s; the undo record is %s\n", p.Target, err, filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup), recPath)
 			worse(FixExitFileOp)
 			continue
 		}
@@ -953,9 +953,9 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			// write returns an error other than errPartial only while the
 			// target is as it was (replaceFile), so the backup and record
 			// this run made can go.
-			fmt.Fprintf(fx.Out, "  not written: %v\n", err)
+			fx.say("  not written: %v\n", err)
 			if rerr := discard(m, p.Target, recPath); rerr != nil {
-				fmt.Fprintf(fx.Out, "  CHECK %s: removing the backup or undo record failed: %v\n", filepath.Dir(p.Target), rerr)
+				fx.say("  CHECK %s: removing the backup or undo record failed: %v\n", filepath.Dir(p.Target), rerr)
 				worse(FixExitFileOp)
 			}
 			worse(FixExitNotDone)
@@ -996,10 +996,10 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			outcome = append(outcome, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: "+fx.undoHint())
 		}
 		for _, f := range after {
-			fmt.Fprintf(fx.Out, "  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+			fx.say("  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
 		}
 		for _, l := range outcome {
-			fmt.Fprintln(fx.Out, l)
+			fx.say("%s\n", l)
 		}
 		if got != nil {
 			fmt.Fprintln(fx.Out, "  pqcheck stops here: it was interrupted")
@@ -1105,7 +1105,7 @@ func (fx Fixer) confirmOrSignal(ctx context.Context, p FixPlan, sig <-chan os.Si
 // stands: the file it wrote or kept is complete without it.
 func (fx Fixer) leftover(path string) {
 	if path != "" {
-		fmt.Fprintf(fx.Out, "  note: pqcheck could not remove its temporary file %s; delete it by hand\n", path)
+		fx.say("  note: pqcheck could not remove its temporary file %s; delete it by hand\n", path)
 	}
 }
 
@@ -1358,22 +1358,22 @@ func (fx Fixer) Undo(ctx context.Context) int {
 	paths, notes, err := fx.undoTargets(ctx)
 	printNotes := func() {
 		for _, n := range notes {
-			fmt.Fprintln(fx.Out, n)
+			fx.say("%s\n", n)
 		}
 	}
 	if err != nil {
 		printNotes()
-		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", err)
+		fx.say("pqcheck fix --undo: %v\n", err)
 		return FixExitNotDone
 	}
 	// A refusal prints the refusal alone: the notes are about homes
 	// --undo would look at, and it looks at none.
 	if msg := homeMismatch(paths); msg != "" {
-		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
+		fx.say("pqcheck fix --undo: %v\n", msg)
 		return FixExitNotDone
 	}
 	if msg := looseDirs(paths); msg != "" {
-		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
+		fx.say("pqcheck fix --undo: %v\n", msg)
 		return FixExitNotDone
 	}
 	printNotes()
@@ -1391,7 +1391,7 @@ func (fx Fixer) Undo(ctx context.Context) int {
 		bdir := filepath.Join(filepath.Dir(path), backupDir)
 		if err != nil {
 			found = true
-			fmt.Fprintf(fx.Out, "ssh user config: %s\n  not restored: %v; no undo record was read\n", path, err)
+			fx.say("ssh user config: %s\n  not restored: %v; no undo record was read\n", path, err)
 			worse(FixExitNotDone)
 			continue
 		}
@@ -1400,17 +1400,17 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			continue
 		}
 		found = true
-		fmt.Fprintf(fx.Out, "ssh user config: %s\n", path)
+		fx.say("ssh user config: %s\n", path)
 		for _, w := range warns {
-			fmt.Fprintln(fx.Out, w)
+			fx.say("%s\n", w)
 		}
 		if err != nil {
-			fmt.Fprintf(fx.Out, "  not restored: %v\n", err)
+			fx.say("  not restored: %v\n", err)
 			worse(FixExitNotDone)
 			continue
 		}
 		if fi, err := os.Lstat(path); err == nil && (!fi.Mode().IsRegular() || !ownedByMe(fi)) {
-			fmt.Fprintf(fx.Out, "  not restored: %s is not a regular file or not yours, so pqcheck leaves it alone; the undo record is %s\n", path, rec)
+			fx.say("  not restored: %s is not a regular file or not yours, so pqcheck leaves it alone; the undo record is %s\n", path, rec)
 			worse(FixExitNotDone)
 			continue
 		}
@@ -1419,7 +1419,7 @@ func (fx Fixer) Undo(ctx context.Context) int {
 		bak := filepath.Join(bdir, m.Backup)
 		switch {
 		case errors.Is(err, errMissing):
-			fmt.Fprintf(fx.Out, "  not restored: %s is missing; pqcheck creates nothing; to have the file as it was before --apply, copy %s to %s by hand; the undo record is %s\n", path, bak, path, rec)
+			fx.say("  not restored: %s is missing; pqcheck creates nothing; to have the file as it was before --apply, copy %s to %s by hand; the undo record is %s\n", path, bak, path, rec)
 			worse(FixExitNotDone)
 			continue
 		case errors.Is(err, errChanged):
@@ -1427,25 +1427,25 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			if m.Existed {
 				where = "the backup is " + bak + "; to restore it by hand, copy the backup over it"
 			}
-			fmt.Fprintf(fx.Out, "  not restored: %s changed after pqcheck wrote it, so pqcheck leaves it alone; %s\n", path, where)
+			fx.say("  not restored: %s changed after pqcheck wrote it, so pqcheck leaves it alone; %s\n", path, where)
 			worse(FixExitNotDone)
 			continue
 		case errors.Is(err, errRecord), errors.Is(err, errUnsafe):
-			fmt.Fprintf(fx.Out, "  not restored: %v; the undo record is %s\n", err, rec)
+			fx.say("  not restored: %v; the undo record is %s\n", err, rec)
 			worse(FixExitNotDone)
 			continue
 		case err != nil:
-			fmt.Fprintf(fx.Out, "  CHECK %s: restoring failed: %v; the undo record is %s\n", path, err, rec)
+			fx.say("  CHECK %s: restoring failed: %v; the undo record is %s\n", path, err, rec)
 			worse(FixExitFileOp)
 			continue
 		}
 		switch {
 		case done != "":
-			fmt.Fprintln(fx.Out, "  "+done)
+			fx.say("  %s\n", done)
 		case m.Existed:
-			fmt.Fprintf(fx.Out, "  restored from the backup of %s\n", m.Time)
+			fx.say("  restored from the backup of %s\n", m.Time)
 		default:
-			fmt.Fprintf(fx.Out, "  removed: pqcheck had created it on %s\n", m.Time)
+			fx.say("  removed: pqcheck had created it on %s\n", m.Time)
 		}
 	}
 	if !found {
@@ -1453,7 +1453,7 @@ func (fx Fixer) Undo(ctx context.Context) int {
 		for _, p := range paths {
 			dirs = append(dirs, filepath.Join(filepath.Dir(p), backupDir))
 		}
-		fmt.Fprintf(fx.Out, "pqcheck fix --undo: no pqcheck backup found (looked in %s)\n", strings.Join(dirs, ", "))
+		fx.say("pqcheck fix --undo: no pqcheck backup found (looked in %s)\n", strings.Join(dirs, ", "))
 		return FixExitNotDone
 	}
 	return code

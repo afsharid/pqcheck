@@ -3,6 +3,8 @@ package sshcheck
 import (
 	"fmt"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/report"
 )
 
 // unifiedDiff returns a unified diff of old and new with three lines of
@@ -32,6 +34,9 @@ func unifiedDiff(name string, old []byte, existed bool, new []byte) string {
 	bEnd := min(len(b)-s+ctx, len(b))
 
 	var w strings.Builder
+	// The path can hold control characters (a home's name); the lines
+	// below are the file's own and are shown as they are.
+	name = report.Escape(name)
 	from := "a/" + strings.TrimPrefix(name, "/")
 	if !existed {
 		from = "/dev/null"
