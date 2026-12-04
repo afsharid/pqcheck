@@ -788,9 +788,14 @@ Each ssh run keeps at most 1 MiB of standard output and 1 MiB of standard
 error. Past either limit pqcheck stops ssh and the result is `unknown`; cut
 output is never parsed. Once ssh has exited or been stopped, pqcheck waits at
 most 2 seconds for its output pipes, so a child of ssh that keeps them open
-does not hold pqcheck. At a timeout or a limit pqcheck stops only ssh itself:
-a process ssh started, such as a `ProxyCommand` or `ProxyJump` connection, can
-keep running after pqcheck has returned.
+does not hold pqcheck. At a timeout or a limit pqcheck stops only the program
+it started. It runs your ssh only as `ssh -V`, `ssh -Q kex` and `ssh -G`
+(with `-v`, `-F` and `-o` options); OpenSSH prints and exits on each of them
+before it would connect, so no `ProxyCommand`, `ProxyJump` or
+`KnownHostsCommand` starts. What can keep running after pqcheck has returned
+is a process started by a program you gave with `--ssh`, such as a wrapper
+script, or the command of a `Match exec` in a file the scan missed, on
+Windows' own OpenSSH (see below).
 
 The scan reads only the forms it understands. A `Match` line containing
 `exec` anywhere, and any `Include` line outside a plain form, give `unknown`.

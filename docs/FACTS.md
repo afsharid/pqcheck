@@ -192,6 +192,23 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - Windows' own OpenSSH runs `Match exec` with `system(cmd)` and ignores
   `SHELL`: see "Win32-OpenSSH" below. pqcheck therefore scans the config files
   for `Match ... exec` before it runs `ssh -G`, on every system.
+- pqcheck runs ssh only with `-V`, `-Q kex` and `-G` (round U, U4). At
+  OpenSSH `V_10_2_P1`
+  ([ssh.c L949-L952](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L949-L952),
+  [L837](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L837),
+  [L887](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L887),
+  [L1660-L1662](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1660-L1662))
+  `-V` prints the version and calls `exit(0)`, `-Q` prints its list and
+  calls `exit(0)`, and `-G` calls `dump_client_config` and `exit(0)` before
+  `ssh_connect` (L1723). Observed 2026-12-04 in `golang:1.27`
+  (`OpenSSH_10.0p2 Debian-7+deb13u4`, `--network none`, a fake `HOME`): with
+  a config holding `ProxyCommand touch /tmp/P`, `LocalCommand touch /tmp/L`,
+  `PermitLocalCommand yes` and `KnownHostsCommand /usr/bin/touch /tmp/K`,
+  `ssh -V`, `ssh -F cfg -Q kex`, `ssh -F cfg -v -G h` and `ssh -F cfg -G h`
+  each exit 0, `-G` prints `proxycommand touch /tmp/P`, and none of the three
+  files exists afterwards; with `ProxyJump x`, `ssh -F cfg -v -G h` exits 0
+  and prints `proxyjump x`. pqcheck's tests replace ssh with `fakeSSHRaw`,
+  which fails a test that runs ssh with none of the three.
 - Stopping ssh (round S, S4; `go doc os/exec.Cmd`, go1.27.4, read
   2026-12-04): "By default, CommandContext sets Cancel to call the Kill
   method on the command's Process", and after `WaitDelay` a child that has
