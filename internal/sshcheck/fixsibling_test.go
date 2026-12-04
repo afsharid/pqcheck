@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -18,11 +17,13 @@ import (
 // records returns the undo records and backups in bdir, oldest first.
 func records(t *testing.T, bdir string) (recs, baks []string) {
 	t.Helper()
-	recs, _ = filepath.Glob(filepath.Join(bdir, "config.*.json"))
-	baks, _ = filepath.Glob(filepath.Join(bdir, "config.*.bak"))
-	sort.Strings(recs)
-	sort.Strings(baks)
-	return recs, baks
+	named := func(suffix string) func(string) bool {
+		// config.*.json and config.*.bak as Glob read them.
+		return func(n string) bool {
+			return len(n) >= len("config.")+len(suffix) && strings.HasPrefix(n, "config.") && strings.HasSuffix(n, suffix)
+		}
+	}
+	return listDir(t, bdir, named(".json")), listDir(t, bdir, named(".bak"))
 }
 
 // cutShort leaves the first half of rec, as a crash would.

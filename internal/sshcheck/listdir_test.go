@@ -1,10 +1,29 @@
 package sshcheck
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// listDir returns the paths of the entries of dir whose names keep,
+// sorted. It reads the directory instead of matching a pattern: a Glob
+// pattern built from a path reads "[", "*" or "?" in it as syntax.
+func listDir(t *testing.T, dir string, keep func(name string) bool) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var l []string
+	for _, e := range entries {
+		if keep(e.Name()) {
+			l = append(l, filepath.Join(dir, e.Name()))
+		}
+	}
+	return l
+}
 
 // G4 of round S: the helpers that list backups, records and partial
 // records read the directory and filter names, so a home whose name holds

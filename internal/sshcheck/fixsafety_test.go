@@ -21,8 +21,7 @@ func onReplace(t *testing.T, fn func(path string)) {
 
 func backupEntries(t *testing.T, home string) []string {
 	t.Helper()
-	names, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "*"))
-	return names
+	return listDir(t, filepath.Join(home, ".ssh", backupDir), func(string) bool { return true })
 }
 
 // B1. FAKE ssh. The config is edited after pqcheck read it, right before

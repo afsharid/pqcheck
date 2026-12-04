@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -25,8 +26,7 @@ func noLinks(t *testing.T, errno error) {
 // partials lists the temporary record files left in bdir.
 func partials(t *testing.T, bdir string) []string {
 	t.Helper()
-	l, _ := filepath.Glob(filepath.Join(bdir, ".partial-*"))
-	return l
+	return listDir(t, bdir, func(n string) bool { return strings.HasPrefix(n, ".partial-") })
 }
 
 // FAKE ssh. The link fails with ENOTSUP or EPERM: --apply writes the

@@ -133,7 +133,7 @@ func TestFixFakeLeftoverNoteAfterRollback(t *testing.T) {
 	if _, err := os.Lstat(cfg); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("%s was not removed again before the note was printed (%v):\n%s", cfg, err, out)
 	}
-	if recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json")); len(recs) != 0 {
+	if recs, _ := records(t, filepath.Join(home, ".ssh", backupDir)); len(recs) != 0 {
 		t.Errorf("records left: %q", recs)
 	}
 }
