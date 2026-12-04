@@ -1,0 +1,17 @@
+class Pqcheck < Formula
+  desc "Checks this computer's protection against harvest-now, decrypt-later attacks"
+  homepage "https://github.com/afsharid/pqcheck"
+  url "@SOURCE_URL@"
+  sha256 "@SOURCE_SHA256@"
+  license "Apache-2.0"
+
+  depends_on "go" => :build
+
+  def install
+    system "go", "build", *std_go_args(ldflags: "-s -w -X main.version=v#{version}"), "./cmd/pqcheck"
+  end
+
+  test do
+    assert_match "pqcheck v#{version} (", shell_output("#{bin}/pqcheck version")
+  end
+end

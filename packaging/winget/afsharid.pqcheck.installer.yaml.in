@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: afsharid.pqcheck
+PackageVersion: @VERSION@
+InstallerType: portable
+Commands:
+- pqcheck
+Installers:
+- Architecture: x64
+  InstallerUrl: @DOWNLOAD_URL@/pqcheck_windows_amd64.exe
+  InstallerSha256: @SHA256_WINDOWS_AMD64@
+- Architecture: arm64
+  InstallerUrl: @DOWNLOAD_URL@/pqcheck_windows_arm64.exe
+  InstallerSha256: @SHA256_WINDOWS_ARM64@
+ManifestType: installer
+ManifestVersion: 1.28.0

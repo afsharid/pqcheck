@@ -72,11 +72,11 @@ Done when: every row of "Audited items" returns a finding on all three systems.
 
 ## Phase 5 — Release
 
-- [ ] Reproducible builds: two builds of one commit give identical checksums.
-- [ ] Release artifacts for six targets (three systems, amd64 and arm64) with
+- [x] Reproducible builds: two builds of one commit give identical checksums.
+- [x] Release artifacts for six targets (three systems, amd64 and arm64) with
       checksums and signatures.
-- [ ] Install paths: Homebrew, winget, a Linux package or install script.
-- [ ] README: install, usage, threat model, limits of the tool.
+- [x] Install paths: Homebrew, winget, a Linux package or install script.
+- [x] README: install, usage, threat model, limits of the tool.
 
 Done when: a clean machine of each system installs pqcheck from the documented
 command and `pqcheck audit` runs. Publishing needs the owner's approval.
