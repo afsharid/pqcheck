@@ -105,6 +105,11 @@ func fakeSSHRaw(t *testing.T, fn func(args ...string) (stdout, stderr string, er
 	t.Helper()
 	old := runSSH
 	runSSH = func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		// README says pqcheck runs ssh only with -V, -Q kex and -G.
+		if !slices.Contains(args, "-V") && !slices.Contains(args, "-G") &&
+			!(slices.Contains(args, "-Q") && slices.Contains(args, "kex")) {
+			t.Errorf("pqcheck ran ssh %q, with none of -V, -Q kex and -G", args)
+		}
 		o, e, err := fn(args...)
 		return []byte(o), []byte(e), err
 	}

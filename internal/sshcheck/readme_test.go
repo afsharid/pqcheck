@@ -18,17 +18,25 @@ func readme(t *testing.T) string {
 	return strings.Join(strings.Fields(string(b)), " ")
 }
 
-// S4 of round S. At its timeout or output limit pqcheck stops ssh itself;
-// a process ssh started, such as a ProxyCommand, is not stopped
-// (TestRunSSHWaitDelay shows a grandchild still running). README says so.
+// S4 of round S, corrected in U4 of round U. At its timeout or output
+// limit pqcheck stops the program it started; a process that program
+// started is not stopped (TestRunSSHWaitDelay shows a grandchild still
+// running). pqcheck runs ssh only with -V, -Q kex and -G, which exit before
+// OpenSSH would connect (docs/FACTS.md; fakeSSHRaw checks every run), so no
+// ProxyCommand or ProxyJump starts. README names what can be left behind.
 func TestReadmeSSHStopsOnlySSH(t *testing.T) {
 	r := readme(t)
 	for _, w := range []string{
-		"pqcheck stops only ssh itself",
-		"a process ssh started, such as a `ProxyCommand` or `ProxyJump` connection, can keep running after pqcheck has returned",
+		"pqcheck stops only the program it started",
+		"OpenSSH prints and exits on each of them before it would connect, so no `ProxyCommand`, `ProxyJump` or `KnownHostsCommand` starts",
+		"a process started by a program you gave with `--ssh`, such as a wrapper script",
+		"the command of a `Match exec` in a file the scan missed, on Windows' own OpenSSH",
 	} {
 		if !strings.Contains(r, w) {
 			t.Errorf("README.md lacks %q", w)
 		}
+	}
+	if w := "such as a `ProxyCommand` or `ProxyJump` connection"; strings.Contains(r, w) {
+		t.Errorf("README.md still says %q; pqcheck never makes ssh connect", w)
 	}
 }
