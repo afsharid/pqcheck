@@ -20,10 +20,21 @@ const (
 	oddClient = "/fake/b\x1b]0;t\x07in/ssh"
 )
 
+// oddHomeHere is oddHome on this system. Windows file names cannot hold
+// the characters 1 through 31, ESC among them ("Naming Files, Paths, and
+// Namespaces", learn.microsoft.com), so there the home holds U+202E only;
+// the client path, which is never created, keeps its ESC and BEL.
+func oddHomeHere() string {
+	if runtime.GOOS == "windows" {
+		return "h‮me"
+	}
+	return oddHome
+}
+
 // oddFake is oneFake with the home and the client path above.
 func oddFake(t *testing.T) (home string, fx Fixer, out *strings.Builder) {
 	t.Helper()
-	home = filepath.Join(t.TempDir(), oddHome)
+	home = filepath.Join(t.TempDir(), oddHomeHere())
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +60,7 @@ func oddFake(t *testing.T) (home string, fx Fixer, out *strings.Builder) {
 }
 
 // checkNoRaw fails on a raw ESC, BEL or U+202E in out and wants the
-// escaped ESC, so that the odd name was printed at all.
+// escaped U+202E, so that the odd home was printed at all.
 func checkNoRaw(t *testing.T, out string) {
 	t.Helper()
 	for _, r := range []string{"\x1b", "\x07", "‮"} {
@@ -57,7 +68,7 @@ func checkNoRaw(t *testing.T, out string) {
 			t.Errorf("output holds a raw %q", r)
 		}
 	}
-	if !strings.Contains(out, `\x1b`) {
+	if !strings.Contains(out, `\u202e`) {
 		t.Errorf("output does not show the escaped name")
 	}
 	if t.Failed() {
