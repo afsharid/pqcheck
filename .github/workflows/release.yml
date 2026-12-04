@@ -246,6 +246,7 @@ jobs:
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.build.outputs.version }}
+      MODE: ${{ needs.build.outputs.mode }}
       PQCHECK_BASE_URL: http://127.0.0.1:8765
     steps:
       # Without this the Windows checkout has CRLF line ends, and the
@@ -272,6 +273,13 @@ jobs:
           if command -v shasum >/dev/null; then shasum -a 256 -c SHA256SUMS; ran=1; fi
           test $ran -eq 1
           echo "ssh-keygen: $(command -v ssh-keygen)"; ssh -V
+          # A tag run's artifact must carry the committed allowed_signers;
+          # a dry run carries the throwaway key's.
+          case $MODE in
+            tag) cmp ../allowed_signers ../../release/allowed_signers ;;
+            dry-run) ;;
+            *) echo "unknown mode $MODE"; exit 1 ;;
+          esac
           ssh-keygen -Y verify -f ../allowed_signers -I pqcheck-release -n pqcheck-release \
             -s SHA256SUMS.sig < SHA256SUMS
           { cat SHA256SUMS; echo changed; } > "$RUNNER_TEMP/changed"
@@ -296,6 +304,11 @@ jobs:
         shell: powershell
         working-directory: art/dist
         run: |
+          switch ($env:MODE) {
+            'tag' { if ((Get-FileHash ..\allowed_signers).Hash -ne (Get-FileHash ..\..\release\allowed_signers).Hash) { Write-Output 'allowed_signers differs from release\allowed_signers'; exit 1 } }
+            'dry-run' { }
+            default { Write-Output "unknown mode $env:MODE"; exit 1 }
+          }
           Copy-Item ..\allowed_signers allowed_signers
           $exe = 'pqcheck_windows_amd64.exe'
           cmd /c "C:\Windows\System32\OpenSSH\ssh-keygen.exe -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS"
@@ -579,10 +592,9 @@ jobs:
         run: |
           flags=$(sh scripts/release-flags.sh "$TAG")
           echo "extra flags: ${flags:-none}"
+          sh scripts/release-sign.sh verify release/allowed_signers art/dist
           cd art/dist
           sha256sum -c SHA256SUMS
-          ssh-keygen -Y verify -f ../allowed_signers -I pqcheck-release -n pqcheck-release \
-            -s SHA256SUMS.sig < SHA256SUMS
           # $flags is one word or empty (scripts/release-flags.sh).
           # shellcheck disable=SC2086
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag $flags \
