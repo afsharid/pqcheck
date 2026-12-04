@@ -208,8 +208,8 @@ func TestReadmeInstallScriptCheck(t *testing.T) {
 	}
 	fp := ssh.FingerprintSHA256(key)
 	r := readText(t, repoFile(t, "README.md"))
-	if !strings.Contains(r, fp) {
-		t.Errorf("README lacks the signing key fingerprint %s", fp)
+	for _, p := range readmeFingerprintProblems(r, fp) {
+		t.Error(p)
 	}
 	for _, w := range []string{
 		"grep ' install.sh$' SHA256SUMS | sha256sum -c",
@@ -219,6 +219,51 @@ func TestReadmeInstallScriptCheck(t *testing.T) {
 		if !strings.Contains(r, w) {
 			t.Errorf("README lacks %q", w)
 		}
+	}
+}
+
+// readmeFingerprintProblems says where README's install section names a
+// signing key fingerprint other than fp, or names none.
+func readmeFingerprintProblems(readme, fp string) []string {
+	if !strings.Contains(readme, fp) {
+		return []string{"README lacks the signing key fingerprint " + fp}
+	}
+	return nil
+}
+
+// T7 of round T: every fingerprint the install section gives is the one
+// derived from release/allowed_signers, not just one of them. A copy of
+// README with one of them changed is refused.
+func TestReadmeFingerprintsAllChecked(t *testing.T) {
+	r := readText(t, repoFile(t, "README.md"))
+	const fp = "SHA256:ysIwykapdfm0d9/e3PYnEZQitlsEflUIALTW8CRpnA8"
+	const other = "SHA256:AAAAykapdfm0d9/e3PYnEZQitlsEflUIALTW8CRpnA8"
+	n := strings.Count(r, fp)
+	if n < 3 {
+		t.Fatalf("README names %s %d times, want at least 3", fp, n)
+	}
+	if p := readmeFingerprintProblems(r, fp); len(p) != 0 {
+		t.Fatalf("README itself: %v", p)
+	}
+	if p := readmeFingerprintProblems(strings.Replace(r, fp, other, 1), other); len(p) == 0 {
+		t.Error("all but one fingerprint changed: no problem reported")
+	}
+	for i := 0; i < n; i++ {
+		// Change the i-th occurrence only.
+		at := 0
+		for j := 0; j <= i; j++ {
+			at += strings.Index(r[at:], fp)
+			if j < i {
+				at += len(fp)
+			}
+		}
+		c := r[:at] + other + r[at+len(fp):]
+		if p := readmeFingerprintProblems(c, fp); len(p) == 0 {
+			t.Errorf("fingerprint %d of %d changed: no problem reported", i+1, n)
+		}
+	}
+	if p := readmeFingerprintProblems(strings.ReplaceAll(r, fp, "a fingerprint"), fp); len(p) == 0 {
+		t.Error("no fingerprint at all: no problem reported")
 	}
 }
 
