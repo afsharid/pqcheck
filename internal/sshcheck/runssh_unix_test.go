@@ -74,44 +74,46 @@ func TestRunSSHWaitDelay(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	// A grandchild keeps stdout open after the client itself is killed.
 	p := shClient(t, "sleep 30 &\necho $! > '"+pidFile+"'\nwait")
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	start := time.Now()
 	go func() {
 		_, _, err := runSSH(ctx, p, "-G", "x")
 		done <- err
 	}()
+	// The client is stopped only once the grandchild runs, however late
+	// the script starts; stopped earlier there is no grandchild and the
+	// test would prove nothing.
+	pid := 0
+	for end := time.Now().Add(capBackstop); pid == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+	}
+	if pid <= 1 {
+		cancel()
+		<-done
+		t.Fatalf("the client started no grandchild within %v", capBackstop)
+	}
+	defer syscall.Kill(pid, syscall.SIGKILL)
+	stop := time.Now()
+	cancel()
 	limit := wantSSHWaitDelay + 3*time.Second
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Error("err nil for a client killed at its deadline")
+			t.Error("err nil for a client stopped by its context")
 		}
 	case <-time.After(limit):
-		t.Errorf("runSSH still waiting %v after start, past WaitDelay %v and a margin; a grandchild holding stdout blocks it", limit, wantSSHWaitDelay)
-		killPidFile(t, pidFile)
+		t.Errorf("runSSH still waiting %v after the client was stopped, past WaitDelay %v and a margin; a grandchild holding stdout blocks it", limit, wantSSHWaitDelay)
+		syscall.Kill(pid, syscall.SIGKILL)
 		<-done
-	}
-	t.Logf("returned after %v", time.Since(start))
-	// pqcheck stops ssh, not what ssh started (README): the grandchild
-	// is still there.
-	if b, err := os.ReadFile(pidFile); err == nil {
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
-			if err := syscall.Kill(pid, 0); err != nil {
-				t.Errorf("the grandchild %d is gone after runSSH returned (%v); README says it can keep running", pid, err)
-			}
-		}
-	}
-	killPidFile(t, pidFile)
-}
-
-func killPidFile(t *testing.T, p string) {
-	b, err := os.ReadFile(p)
-	if err != nil {
 		return
 	}
-	if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Logf("returned %v after the client was stopped", time.Since(stop))
+	// pqcheck stops ssh, not what ssh started (README): the grandchild
+	// is still there.
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Errorf("the grandchild %d is gone after runSSH returned (%v); README says it can keep running", pid, err)
 	}
 }
