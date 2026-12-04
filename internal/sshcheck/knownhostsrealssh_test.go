@@ -266,3 +266,50 @@ func comparePQ(t *testing.T, fx khFixture, c khCase, kh string) (finding.Finding
 	}
 	return f, dials
 }
+
+// TestKnownHostsRealSSHWrites lets each OpenSSH client found write the
+// host's entry itself into an empty known_hosts file, with
+// StrictHostKeyChecking=accept-new, once plain and once with
+// HashKnownHosts=yes, against the test's own server on 127.0.0.1. The
+// rule (khBadLine) must accept the bytes ssh wrote and pqcheck must say
+// protected with that file. ssh runs with the comparison's isolation
+// options; the skip rules are the comparison's.
+func TestKnownHostsRealSSHWrites(t *testing.T) {
+	clients := sshClients(t, "written known_hosts test")
+	fx := newKHFixture(t, hybrid, ssh.KeyExchangeCurve25519)
+	c := khCase{class: "written", host: "127.0.0.1"}
+	for _, cl := range clients {
+		for _, hashed := range []string{"no", "yes"} {
+			c.name = "HashKnownHosts=" + hashed
+			t.Run(cl.version+"/"+c.name, func(t *testing.T) {
+				home := t.TempDir()
+				dir := t.TempDir()
+				kh := filepath.Join(dir, "known_hosts")
+				global := filepath.Join(dir, "global_known_hosts")
+				for _, f := range []string{kh, global} {
+					if err := os.WriteFile(f, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				args := sshArgs(c.host, fx.port, kh, global, "accept-new", "HashKnownHosts="+hashed)
+				out, authed := runKHSSH(t, fx.s, cl, args, home)
+				data, err := os.ReadFile(kh)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !authed || len(data) == 0 {
+					t.Fatalf("ssh wrote %q and authenticated: %v\n%s", data, authed, sshDiag(cl, args, out))
+				}
+				if n, why := khBadLine(data); n != 0 {
+					t.Fatalf("the rule refuses line %d of the file ssh wrote (%s): %q", n, why, data)
+				}
+				f, dials := comparePQ(t, fx, c, kh)
+				if f.Status != finding.Protected {
+					t.Errorf("pqcheck %s (%q, dials %d) with the file ssh wrote: %q", f.Status, f.Detail, dials, data)
+				}
+				t.Logf("real-ssh written known_hosts: %s (%s) %s wrote %q; rule accepts it, pqcheck %s",
+					cl.version, cl.bin, c.name, data, f.Status)
+			})
+		}
+	}
+}
