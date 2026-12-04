@@ -144,7 +144,10 @@ that server and the network path, not your browser: browsers use their own
 TLS code (see audit). It connects directly, without a proxy. The host is an IP
 address or an ASCII DNS name (use the xn-- form of an internationalized name).
 
-fix: changes only the user config each ssh client reports reading
+fix: the environment home is HOME, or on Windows USERPROFILE when HOME is
+empty; when it is not the home ssh reports, fix shows, writes and restores
+nothing and exits 1.
+fix changes only the user config each ssh client reports reading
 (<home>/.ssh/config) and names only hybrids every found client reading that
 file lists; without a common one it changes nothing, and if it cannot tell
 the user config of some found client it changes no file. Their order: as in
@@ -169,7 +172,8 @@ between with the bytes --apply wrote is not told apart.
 It checks the directories before it reads the undo record and restores only
 the file it checked. With --ssh it looks only in the home that client
 reports; if it reports none, --undo restores nothing and exits 1 (run it
-without --ssh, which looks in your account's home and each client's).
+without --ssh, which looks in each client's home, and in your account's
+home only when no client reports one).
 Only SSH is changed; other items have no automatic fix. fix opens no network
 connection.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,

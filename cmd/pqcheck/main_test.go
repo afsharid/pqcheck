@@ -254,6 +254,16 @@ func TestFixArgsAndExitCodes(t *testing.T) {
 	if !strings.Contains(usage, "Output that could not be written turns 0 into 2; 1 and 3 stay.") {
 		t.Fatal("usage no longer states the exit code precedence")
 	}
+	// The environment home rule, worded as in README ("What it writes, and
+	// where").
+	for _, want := range []string{
+		"fix: the environment home is HOME, or on Windows USERPROFILE when HOME is\nempty; when it is not the home ssh reports, fix shows, writes and restores\nnothing and exits 1.",
+		"in your account's\nhome only when no client reports one",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Fatalf("usage no longer states %q", want)
+		}
+	}
 	// Unwritable output: 0 becomes 2, while 1 and 3 say more and stay.
 	for _, c := range []struct{ base, want int }{{0, 2}, {1, 1}, {3, 3}} {
 		for _, args := range [][]string{{"fix"}, {"fix", "--apply"}, {"fix", "--undo"}} {
