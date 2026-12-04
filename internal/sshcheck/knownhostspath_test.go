@@ -48,7 +48,11 @@ func TestParseGKnownHostsRejoinsSpaces(t *testing.T) {
 	}
 }
 
-// A known_hosts path with a space is read as one file.
+// A known_hosts path with a space, with no proof that the list is ssh's
+// default, is one reading of several: ssh -G prints "<dir>/a b/known_hosts"
+// for one path and for "<dir>/a" and "b/known_hosts" alike. Unknown, nothing
+// contacted (W2 of round W; before, the existing file was read as one
+// path).
 func TestVerifyKnownHostsPathWithSpace(t *testing.T) {
 	s := startServer(t, hybrid)
 	dir := filepath.Join(t.TempDir(), "a b")
@@ -62,8 +66,8 @@ func TestVerifyKnownHostsPathWithSpace(t *testing.T) {
 	c := s.client(t, hybrid)
 	c.UserKnownHosts = ParseG("userknownhostsfile " + filepath.ToSlash(kh) + "\n").UserKnownHosts
 	r := verifyWith(t, s, c, nil)
-	if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "host key matches known_hosts") {
-		t.Fatalf("known_hosts at %q: got %+v; want protected with a known_hosts match", kh, r.f)
+	if r.f.Status != finding.Unknown || r.dials != 0 || strings.Contains(r.log, "connecting to") {
+		t.Fatalf("known_hosts at %q: status %s, dials %d, detail %q; want unknown and no connection", kh, r.f.Status, r.dials, r.f.Detail)
 	}
 }
 
@@ -107,42 +111,32 @@ func TestVerifyJoinedKnownHostsMissingIsUnknown(t *testing.T) {
 	}
 }
 
-// S1 of round S. With a space in the home, ssh -G prints OpenSSH's default
-// pair ".../known_hosts .../known_hosts2" and pqcheck rejoins each. A
-// missing known_hosts2 is a missing file, as an unsplit one is, when it
-// follows a known_hosts pqcheck read and no shorter join of its parts
-// exists (U1 of round U narrowed this to the default second file).
+// S1 of round S. With a space in the home and no config line setting the
+// list, ssh -G prints OpenSSH's default pair ".../known_hosts
+// .../known_hosts2", and pqcheck reads it as those two files. A missing
+// known_hosts2 is a missing file, as an unsplit one is. With both missing
+// there is no known_hosts file: pqcheck connects and the peer is not
+// checked (W2 of round W; U1 of round U made this unknown before
+// connecting, as it read the pair without the scan's proof).
 func TestVerifyDefaultPairWithSpace(t *testing.T) {
 	s := startServer(t, hybrid)
-	dir := filepath.Join(t.TempDir(), "Jane Doe", ".ssh")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	kh := filepath.Join(dir, "known_hosts")
+	kh := filepath.Join(t.TempDir(), "Jane Doe", ".ssh", "known_hosts")
 	pair := filepath.ToSlash(kh) + " " + filepath.ToSlash(kh) + "2"
 
 	// known_hosts holds the host, known_hosts2 does not exist.
-	if err := os.WriteFile(kh, []byte(s.line()+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c := s.client(t, hybrid)
-	c.UserKnownHosts = ParseG("userknownhostsfile " + pair + "\n").UserKnownHosts
-	r := verifyWith(t, s, c, nil)
+	mkfile(t, kh, []byte(s.line()+"\n"))
+	r := khList(t, s, "userknownhostsfile", pair, "", false)
 	if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "host key matches known_hosts") {
 		t.Errorf("known_hosts2 missing: got %s, dials %d, evidence %q, detail %q; want protected with a known_hosts match",
 			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 	}
 
-	// Neither exists: known_hosts2 is the default second file only after
-	// a known_hosts pqcheck read, and a missing joined known_hosts has no
-	// entry before it, so pqcheck cannot tell what ssh reads (U1 of round
-	// U; S1 of round S counted both as missing).
 	if err := os.Remove(kh); err != nil {
 		t.Fatal(err)
 	}
-	r = verifyWith(t, s, c, nil)
-	if r.dials != 0 || r.f.Status != finding.Unknown {
-		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want unknown and no connection",
+	r = khList(t, s, "userknownhostsfile", pair, "", false)
+	if r.dials != 1 || r.f.Status != finding.Unknown || !strings.Contains(r.f.Detail, "no known_hosts file found") {
+		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want one connection, unknown, no known_hosts file",
 			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 	}
 }
@@ -260,32 +254,18 @@ func TestVerifyKnownHostsAmbiguousJoinIsUnknown(t *testing.T) {
 }
 
 // U1 of round U. The default pairs with a space in the path, known_hosts2
-// or ssh_known_hosts2 missing, are still read and checked.
+// or ssh_known_hosts2 missing, are still read and checked when no config
+// line sets them (W2 of round W).
 func TestVerifyDefaultPairsWithSpaceStillVerify(t *testing.T) {
 	s := startServer(t, hybrid)
-	for _, tc := range []struct{ key, name string }{
-		{"userknownhostsfile", "known_hosts"},
-		{"globalknownhostsfile", "ssh_known_hosts"},
-	} {
+	for _, k := range khKeys {
 		dir := filepath.Join(t.TempDir(), "Jane Doe", "etc ssh")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		p := filepath.Join(dir, tc.name)
-		if err := os.WriteFile(p, []byte(s.line()+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		c := s.client(t, hybrid)
-		g := ParseG(tc.key + " " + filepath.ToSlash(p) + " " + filepath.ToSlash(p) + "2\n")
-		if tc.key == "userknownhostsfile" {
-			c.UserKnownHosts = g.UserKnownHosts
-		} else {
-			c.UserKnownHosts, c.GlobalKnownHosts = nil, g.GlobalKnownHosts
-		}
-		r := verifyWith(t, s, c, nil)
+		p := filepath.Join(dir, k.name)
+		mkfile(t, p, []byte(s.line()+"\n"))
+		r := khList(t, s, k.key, filepath.ToSlash(p)+" "+filepath.ToSlash(p)+"2", "", false)
 		if r.f.Status != finding.Protected || r.dials != 1 || !strings.Contains(r.f.Evidence, "host key matches known_hosts") {
 			t.Errorf("%s pair in %q: status %s, dials %d, evidence %q, detail %q; want protected with a known_hosts match",
-				tc.key, dir, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+				k.key, dir, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 		}
 	}
 }
