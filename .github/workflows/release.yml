@@ -35,10 +35,15 @@ jobs:
       version: ${{ steps.mode.outputs.version }}
       mode: ${{ steps.mode.outputs.mode }}
     steps:
+      # No git credentials stay in the checkout and no Go cache is restored
+      # or saved: this job builds what the sign job signs.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: mode and version
         id: mode
         env:
@@ -90,11 +95,78 @@ jobs:
         run: |
           sh scripts/release-sign.sh dry-run out/dist
           mv out/dist/allowed_signers.dry-run out/allowed_signers
-      # Red before any draft when the key or the committed allowed_signers
-      # is missing. The key exists only in a 0600 file that the next step
-      # removes; it is never printed.
-      - name: sign SHA256SUMS (release key)
+      - name: assemble the artifact
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          VERSION: ${{ steps.mode.outputs.version }}
+        run: |
+          cp install.sh install.ps1 out/dist/
+          git archive --format=tar.gz --prefix="pqcheck-${VERSION#v}/" -o "out/pqcheck-${VERSION#v}.tar.gz" HEAD
+          if [ "$MODE" = dry-run ]; then
+            ssh-keygen -Y verify -f out/allowed_signers -I pqcheck-release -n pqcheck-release \
+              -s out/dist/SHA256SUMS.sig < out/dist/SHA256SUMS
+          fi
+          (cd out/dist && sha256sum -c SHA256SUMS)
+          echo "== SHA256SUMS"
+          cat out/dist/SHA256SUMS
+          ls -l out out/dist
+      # A tag run uploads the build unsigned; the sign job signs it and
+      # uploads "release". A dry run uploads "release" signed with the
+      # throwaway key.
+      - name: upload the unsigned build (tag)
         if: steps.mode.outputs.mode == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: out/
+          retention-days: 3
+          if-no-files-found: error
+      - name: upload the dry-run release
+        if: steps.mode.outputs.mode == 'dry-run'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/
+          retention-days: 3
+          if-no-files-found: error
+
+  # The only job that sees the signing key. It runs on a tag push only,
+  # in the environment "release", builds nothing and runs no Go. It signs
+  # only a commit that is on main, and only the digests the build made.
+  sign:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # fetch-depth 0 fetches every branch as origin/* (docs/FACTS.md).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the tagged commit is on main
+        run: sh scripts/release-ancestor.sh "$GITHUB_SHA" origin/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: out
+      - name: check the build's digests
+        run: |
+          (cd out/dist && sha256sum -c SHA256SUMS)
+          test ! -e out/dist/SHA256SUMS.sig
+      # Red before any draft when the committed allowed_signers or the key
+      # is missing. The key exists only in a 0600 file that this step and
+      # the next remove; it is never printed.
+      - name: release/allowed_signers is committed
+        run: |
+          if [ ! -s release/allowed_signers ]; then
+            echo "::error::release/allowed_signers is not committed; no release is drafted"
+            exit 1
+          fi
+      - name: sign SHA256SUMS (release key)
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
@@ -102,30 +174,18 @@ jobs:
             echo "::error::the RELEASE_SIGNING_KEY secret is not set; no release is drafted"
             exit 1
           fi
-          if [ ! -s release/allowed_signers ]; then
-            echo "::error::release/allowed_signers is not committed; no release is drafted"
-            exit 1
-          fi
           key="$RUNNER_TEMP/release-signing-key"
+          trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" | tr -d '\r' > "$key")
           sh scripts/release-sign.sh sign "$key" out/dist
           rm -f "$key"
-          sh scripts/release-sign.sh verify release/allowed_signers out/dist
-          cp release/allowed_signers out/allowed_signers
       - name: remove the signing key file
         if: always()
         run: rm -f "$RUNNER_TEMP/release-signing-key"
-      - name: assemble the artifact
-        env:
-          VERSION: ${{ steps.mode.outputs.version }}
+      - name: verify with release/allowed_signers
         run: |
-          cp install.sh install.ps1 out/dist/
-          git archive --format=tar.gz --prefix="pqcheck-${VERSION#v}/" -o "out/pqcheck-${VERSION#v}.tar.gz" HEAD
-          ssh-keygen -Y verify -f out/allowed_signers -I pqcheck-release -n pqcheck-release \
-            -s out/dist/SHA256SUMS.sig < out/dist/SHA256SUMS
-          (cd out/dist && sha256sum -c SHA256SUMS)
-          echo "== SHA256SUMS"
-          cat out/dist/SHA256SUMS
+          sh scripts/release-sign.sh verify release/allowed_signers out/dist
+          cp release/allowed_signers out/allowed_signers
           ls -l out out/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -134,8 +194,43 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # The sign job's ancestor check in a dry run, with the same checkout and
+  # no environment or secret: origin/main resolves, its merge base with
+  # HEAD passes, and a commit not on main or a missing ref is refused.
+  ancestor-dry-run:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: release-ancestor.sh, positive and negative
+        env:
+          GIT_AUTHOR_NAME: dry run
+          GIT_AUTHOR_EMAIL: dry-run@example.invalid
+          GIT_COMMITTER_NAME: dry run
+          GIT_COMMITTER_EMAIL: dry-run@example.invalid
+        run: |
+          git rev-parse --verify origin/main
+          sh scripts/release-ancestor.sh "$(git merge-base HEAD origin/main)" origin/main
+          echo "positive: the merge base of HEAD and origin/main passes"
+          other=$(git commit-tree "HEAD^{tree}" -m 'dry run: a commit that is not on main')
+          if sh scripts/release-ancestor.sh "$other" origin/main; then
+            echo "a commit not on main passed"; exit 1
+          fi
+          echo "negative: a commit not on main is refused"
+          if sh scripts/release-ancestor.sh HEAD origin/no-such-branch; then
+            echo "a missing ref passed"; exit 1
+          fi
+          echo "negative: a missing ref is refused"
+
+  # In a dry run sign is skipped and install takes the build's own
+  # "release"; it never runs after a red build or a red sign job.
   install:
-    needs: build
+    needs: [build, sign]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && needs.build.outputs.mode == 'dry-run')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +247,8 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -441,6 +538,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         with:
           go-version-file: go.mod
+          cache: false
       - name: rebuild on Windows and compare
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
@@ -454,7 +552,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build, install]
+    needs: [build, sign, install]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -478,6 +576,8 @@ jobs:
           sha256sum -c SHA256SUMS
           ssh-keygen -Y verify -f ../allowed_signers -I pqcheck-release -n pqcheck-release \
             -s SHA256SUMS.sig < SHA256SUMS
+          # $flags is one word or empty (scripts/release-flags.sh).
+          # shellcheck disable=SC2086
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag $flags \
             --title "pqcheck $TAG" \
             --notes "Draft made by the release workflow. Check SHA256SUMS and SHA256SUMS.sig as README, Install shows. Publishing needs owner approval; see docs/RELEASING.md." \

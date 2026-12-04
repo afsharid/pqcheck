@@ -42,11 +42,8 @@ mkdir -m 700 "$HOME/pqcheck-release"
 ssh-keygen -t ed25519 -N '' -C pqcheck-release -f "$HOME/pqcheck-release/key"
 ```
 
-Store the private key as the repository secret the workflow reads:
-
-```sh
-gh secret set RELEASE_SIGNING_KEY --repo afsharid/pqcheck < "$HOME/pqcheck-release/key"
-```
+The workflow reads the private key as the secret `RELEASE_SIGNING_KEY` of
+the environment `release`; "The environment release" below stores it there.
 
 Write the public key to `release/allowed_signers` and commit that file
 through a pull request like any other change:
@@ -61,6 +58,41 @@ git commit -m 'release: add the release signing key'
 Without the secret or without `release/allowed_signers`, a tag run stops
 with an error before it makes a draft.
 
+## The environment release
+
+**Owner approval required. Not run by the workflow or by any script.**
+
+Only the job `sign` of the release workflow names the environment
+`release`, and only its signing step reads `RELEASE_SIGNING_KEY`. These
+commands create the environment, allow it for `v*` tags only, store the key
+as its secret and remove a repository-level secret of the same name, which
+every job of every workflow could otherwise read.
+
+On GitHub Free, environments and environment secrets work in public
+repositories only; a private repository needs GitHub Pro (docs/FACTS.md,
+"GitHub Actions environments and plans"). Run them after "Make the
+repository public", or on GitHub Pro.
+
+```sh
+printf '%s\n' '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' |
+  gh api --method PUT repos/afsharid/pqcheck/environments/release --input -
+gh api --method POST repos/afsharid/pqcheck/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+gh secret set RELEASE_SIGNING_KEY --env release --repo afsharid/pqcheck < "$HOME/pqcheck-release/key"
+gh secret delete RELEASE_SIGNING_KEY --repo afsharid/pqcheck
+```
+
+Not verified (docs/FACTS.md, "Unverified"):
+
+- whether the tag rule `v*` matches the tag `v0.1.0`: GitHub matches the
+  rule against `GITHUB_REF`, which for a tag is `refs/tags/v0.1.0`, and
+  `*` does not match `/`. Push a candidate tag first ("A release candidate
+  first"); if the sign job is refused by the environment's rule, the
+  pattern has to change;
+- how the sign job behaves in a private repository on GitHub Free, where
+  environments cannot be configured: it may run without the environment's
+  secret and stop at "the RELEASE_SIGNING_KEY secret is not set", or fail
+  before its first step. Either way no draft is made.
+
 ## Tag and draft
 
 ```sh
@@ -74,7 +106,9 @@ The tag must look like `v1.2.3` or `v1.2.3-rc.1`. The release workflow then:
 
 1. builds the six binaries and `SHA256SUMS`, checks that a second build is
    identical and that a different version is not;
-2. signs `SHA256SUMS` and checks the signature;
+2. in the job `sign`, which runs in the environment `release` and builds
+   nothing, checks that the tagged commit is on `main`, checks the build's
+   digests, signs `SHA256SUMS` and checks the signature;
 3. on macOS, Linux and Windows, installs the build with `install.sh` or
    `install.ps1`, with Homebrew from a local tap on macOS and with winget
    from local manifests on Windows, and runs `pqcheck version` and

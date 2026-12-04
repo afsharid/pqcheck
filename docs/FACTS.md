@@ -2854,10 +2854,51 @@ tag `v2.106.1` (commit `9171e63e7e6028db976bd064d9f65ce62c93d2ff`).
   (`cli/cli` tag `v2.106.1`, `pkg/cmd/release/shared/fetch.go` L31-L32;
   they hold the API's `draft` and `prerelease`, L50-L51):
   https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/release/shared/fetch.go#L25-L51
+- actions/checkout v4.4.0 (commit
+  11d5960a326750d5838078e36cf38b85af677262), `action.yml` L52-L54 and
+  L74-L76: `persist-credentials` "Whether to configure the token or SSH
+  key with the local git config", `default: true`; `fetch-depth` "Number
+  of commits to fetch. 0 indicates all history for all branches and
+  tags.", `default: 1`. README L9: "The auth token is persisted in the
+  local git config. [...] Set `persist-credentials: false` to opt-out."
+  `src/git-source-provider.ts` L172-L178: with `fetchDepth <= 0` it fetches
+  `refHelper.getRefSpecForAllHistory`, which is (`src/ref-helper.ts` L69-L70)
+  `['+refs/heads/*:refs/remotes/origin/*', tagsRefSpec]`, so `origin/main`
+  exists in such a checkout whatever ref triggered the run.
+  https://github.com/actions/checkout/blob/11d5960a326750d5838078e36cf38b85af677262/action.yml#L52-L76
+  https://github.com/actions/checkout/blob/11d5960a326750d5838078e36cf38b85af677262/src/ref-helper.ts#L69-L70
+- actions/setup-go v5.6.0 (commit
+  40f1582b2485089dde7abd97c1529aa768e1baff), `action.yml` L15-L17:
+  `cache`, "Used to specify whether caching is needed.", `default: true`.
+  https://github.com/actions/setup-go/blob/40f1582b2485089dde7abd97c1529aa768e1baff/action.yml#L15-L17
+- `gh secret delete <secret-name>` with `-e, --env` "Delete a secret for
+  an environment"; without it, the repository secret (`cli/cli` tag
+  `v2.106.1`, `pkg/cmd/secret/delete/delete.go` L40, L83).
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/secret/delete/delete.go#L40-L84
+- `gh api`: `-X, --method` (default `GET`), `-f, --raw-field`, `-F,
+  --field`, `--input <file>` ("use "-" to read from standard input")
+  (`cli/cli` tag `v2.106.1`, `pkg/cmd/api/api.go` L299-L307).
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/api/api.go#L299-L307
 
 ## Unverified
 
 Check each before relying on it.
+
+- An environment's deployment tag rule `v*`: whether it matches a tag
+  push of `v0.1.0`. GitHub says the rule "is matched against the
+  `GITHUB_REF`" (for a tag `refs/tags/v0.1.0`) and that wildcards do not
+  match `/` (section "GitHub Actions environments and plans"); its own
+  examples use tag names. Not observed; RELEASING.md asks for a candidate
+  tag first.
+- A job with `environment: release` in a private repository on GitHub
+  Free, where environments cannot be configured: not observed whether the
+  job runs (without environment secrets) or fails at once. Also not
+  observed: whether a job that is skipped by its `if:` creates the
+  environment it names (the docs speak of "running a workflow that
+  references an environment").
+- On a tag push, whether `GITHUB_SHA` is the tag object or the commit for
+  an annotated tag: not looked up. `scripts/release-ancestor.sh` resolves
+  its argument with `^{commit}`, so both work.
 
 - `ReplaceFileW` on a config with the read-only attribute, and on one
   another process holds open without `FILE_SHARE_DELETE`: expected to
