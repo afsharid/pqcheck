@@ -200,8 +200,9 @@ such as `\x1b`, `\n`, `\u202e` and `\U000e0041`, in every field.
 A certificate name or a server's algorithm list therefore cannot move the
 cursor, recolour the terminal or start a line of its own. `fix`,
 `--apply` and `--undo` show paths, environment values, what ssh reports
-and error messages the same way, the path in the diff header included;
-the diff's lines are the config file's own and are shown as they are. `--json` is
+and error messages the same way, the path in the diff header included,
+and the diff's lines too, a TAB excepted (the file pqcheck writes keeps
+its own bytes). `--json` is
 unchanged: Go's encoder escapes characters below U+0020 and U+2028 and
 U+2029 and replaces bytes that are not UTF-8 with U+FFFD; DEL, C1 and the
 bidirectional controls stay as they are inside JSON strings, for the
