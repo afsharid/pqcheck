@@ -2387,7 +2387,9 @@ to bf412c8 ran in this run. Line numbers are from each job's plain log.
     expected pattern.` lines (429-431), `manifest files: 3, Manifest
     Warning lines: 3` (line 434), `winget validate exit -1978335192:
     succeeded with only the schema header warning, once per file,
-    accepted` (line 435). No `Manifest Error` line in the log.
+    accepted` (line 435). winget printed no `Manifest Error` line; the one
+    match for `Manifest Error` in the log is the step's own script text at
+    line 357 (`$out -notmatch 'Manifest Error'`).
 - CI job 144752153252 (`check (windows-latest)`, image
   `windows-2025-vs2026`) ran install.ps1 under both `powershell` and
   `pwsh` (`installers` in internal/release/install_test.go): `--- PASS:
@@ -2397,6 +2399,26 @@ to bf412c8 ran in this run. Line numbers are from each job's plain log.
   (line 785), `ok github.com/afsharid/pqcheck/internal/release 47.339s`
   (line 861). The test asserts "no single line" or "not a SHA-256",
   "nothing installed", and no target written.
+
+### fix refuses a HOME elsewhere, real ssh (CI run 47285833491, head ee2d216)
+
+CI run <https://github.com/afsharid/pqcheck/actions/runs/47285833491>,
+`head_sha` ee2d216d2eb653fee6ace7690a0c296ac4c519c1 (`gh api
+repos/afsharid/pqcheck/actions/runs/47285833491`), step "fix refuses a
+HOME elsewhere" (the version of the step at ee2d216). Line numbers are
+from each job's plain log (`gh api .../actions/jobs/<id>/logs`).
+
+- Job 144882156605, `check (macos-latest)`, conclusion `success`: line
+  14041 `pqcheck fix --apply: refused: HOME is
+  /Users/runner/work/_temp/elsewhere, but ssh reports the home
+  /Users/runner (user config /Users/runner/.ssh/config); ssh takes its
+  home from the account database, not from HOME. ...`, line 14042
+  `exit code: 1`.
+- Job 144882156737, `check (ubuntu-latest)`, conclusion `success`: line
+  14023 the same with `/home/runner/work/_temp/elsewhere`, `/home/runner`
+  and `/home/runner/.ssh/config`; line 14024 `exit code: 1`.
+- Job 144882156227, `check (windows-latest)`, conclusion `failure`: the
+  step does not run on Windows (see "Unverified").
 
 ### Absent items (read and observed 2026-12-04, go1.27.4)
 
@@ -2638,6 +2660,10 @@ Check each before relying on it.
   reserved; a change there would show as a read error or a value, which
   keeps the finding counted, or as "does not exist" while a value exists,
   which would not.
+- The environment home rule of `fix` on Windows (HOME, else USERPROFILE,
+  against the home Win32-OpenSSH or Git's ssh reports) is covered by unit
+  tests with a fake ssh and `scanGOOS` only; the CI step with the real ssh
+  runs on macOS and Linux, not on Windows.
 - WireGuard on Linux with a wireguard-tools build whose `RUNSTATEDIR` is
   neither `/run` nor `/var/run`, and a wireguard-go interface whose socket
   lies elsewhere: not looked for.
