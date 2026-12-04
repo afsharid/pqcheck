@@ -76,7 +76,7 @@ func TestReleaseTagRule(t *testing.T) {
 // The workflow checks the tag with the same script, so the rule has one source.
 func TestReleaseWorkflowTagRule(t *testing.T) {
 	wf := workflowFile(t, "release.yml")
-	if !strings.Contains(wf, `if ! sh scripts/release-tag.sh "$REF_NAME"; then`) {
+	if !strings.Contains(step(t, job(t, wf, "build"), "mode and version"), `if ! sh scripts/release-tag.sh "$REF_NAME"; then`) {
 		t.Error(`release.yml does not check the tag with scripts/release-tag.sh`)
 	}
 	if strings.Contains(wf, `v[0-9]+\.`) {

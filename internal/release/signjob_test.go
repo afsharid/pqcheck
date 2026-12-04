@@ -90,6 +90,13 @@ func TestReleaseAncestor(t *testing.T) {
 	}
 }
 
+// installIf and releaseIf are the whole if: lines of the install and
+// release jobs.
+const (
+	installIf = "    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && needs.build.outputs.mode == 'dry-run')) }}"
+	releaseIf = "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+)
+
 func TestReleaseWorkflowSignJob(t *testing.T) {
 	wf := workflowFile(t, "release.yml")
 	defer func() {
@@ -99,7 +106,7 @@ func TestReleaseWorkflowSignJob(t *testing.T) {
 	}()
 
 	build := job(t, wf, "build")
-	if strings.Contains(build, "secrets.") {
+	if secretRefs(build) != 0 {
 		t.Error("the build job references a secret")
 	}
 	for _, j := range []string{"build", "install", "release", "sign", "ancestor-dry-run"} {
@@ -143,12 +150,16 @@ func TestReleaseWorkflowSignJob(t *testing.T) {
 		"umask 077",
 		`sh scripts/release-sign.sh sign "$key" out/dist`,
 		`rm -f "$key"`,
+		"      - name: remove the signing key file\n        if: always()\n        run: rm -f \"$RUNNER_TEMP/release-signing-key\"\n",
 		"sh scripts/release-sign.sh verify release/allowed_signers out/dist",
 		"actions/upload-artifact@",
 	)
 	// The secret is named once in the whole workflow, in the env of the
 	// one step that signs.
-	if n := strings.Count(wf, "secrets."); n != 1 {
+	if n := secretRefs(job(t, wf, "sign")) + secretRefs(job(t, wf, "build")) + secretRefs(job(t, wf, "install")) + secretRefs(job(t, wf, "release")) + secretRefs(job(t, wf, "ancestor-dry-run")); n != 1 {
+		t.Errorf("%d secret references in the jobs of release.yml, want 1", n)
+	}
+	if n := secretRefs(uncomment(wf)); n != 1 {
 		t.Errorf("%d secret references in release.yml, want 1", n)
 	}
 	key := step(t, sign, "sign SHA256SUMS (release key)")
@@ -175,9 +186,17 @@ func TestReleaseWorkflowSignJob(t *testing.T) {
 	if !strings.Contains(job(t, wf, "release"), "    needs: [build, sign, install]\n") {
 		t.Error("the release job does not wait for sign")
 	}
+	// The whole if: line, word for word: a dropped !cancelled(), a moved
+	// parenthesis or a lost tag gate is a different line.
+	if got := jobIf(install); !strings.HasPrefix(got, installIf+"\n") {
+		t.Errorf("install job's if: is\n%s\nwant first\n%s", got, installIf)
+	}
+	if got := jobIf(job(t, wf, "release")); got != releaseIf {
+		t.Errorf("release job's if: is\n%s\nwant only\n%s", got, releaseIf)
+	}
 
 	dry := job(t, wf, "ancestor-dry-run")
-	if strings.Contains(dry, "secrets.") || strings.Contains(dry, "environment") {
+	if secretRefs(dry) != 0 || strings.Contains(dry, "environment") {
 		t.Error("the dry-run ancestor job touches a secret or an environment")
 	}
 	inOrder(t, "dry-run ancestor job", dry,

@@ -103,15 +103,40 @@ func step(t *testing.T, j, name string) string {
 // inOrder fails unless each of want is in s, each after the one before.
 func inOrder(t *testing.T, what, s string, want ...string) {
 	t.Helper()
+	if w, before, ok := findInOrder(s, want...); !ok {
+		t.Errorf("%s: %q missing or not after %q", what, w, before)
+	}
+}
+
+// findInOrder reports whether each of want is in s, each after the one
+// before; if not, it returns the first one missing and the text before.
+func findInOrder(s string, want ...string) (missing, before string, ok bool) {
 	at := 0
 	for _, w := range want {
 		i := strings.Index(s[at:], w)
 		if i < 0 {
-			t.Errorf("%s: %q missing or not after %q", what, w, s[:at])
-			return
+			return w, s[:at], false
 		}
 		at += i + len(w)
 	}
+	return "", "", true
+}
+
+// secretRefs counts the secret references in s.
+func secretRefs(s string) int {
+	return strings.Count(s, "secrets.")
+}
+
+// jobIf returns the if: lines of job text j, the job's own and its
+// steps', joined.
+func jobIf(j string) string {
+	var out []string
+	for _, l := range strings.Split(j, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(l, " "), "if: ") {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // W1 of round S: the Windows runner checks the workflows out with CRLF line
