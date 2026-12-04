@@ -1335,6 +1335,27 @@ pqcheck's rule (`knownHostsList`, `internal/sshcheck/client.go`;
   `<kh>`, `/missing` and `rel`, where ssh reads `rel` from its working
   directory (round U, U1 (a); S1 of round S had taken any missing join
   with no shorter join as missing).
+- A `%` anywhere in either value makes the result `unknown` before any
+  connection (round W, W1; before, an entry with a `%` was skipped, so a
+  revoking `<d>/100%/revoked` beside the server's `<kh>` gave `protected`).
+  Observed 2026-12-04, Docker `--network none`, in
+  `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
+  (`OpenSSH_10.0p2`): with the config `Host t`,
+  `  GlobalKnownHostsFile /tmp/kh /tmp/%h.kh /tmp/d/100%%/r` and
+  `  UserKnownHostsFile /tmp/kh /tmp/%h.kh /tmp/d/100%%/r`,
+  `ssh -F c -G t` prints
+
+  ```
+  globalknownhostsfile /tmp/kh /tmp/%h.kh /tmp/d/100%%/r
+  userknownhostsfile /tmp/kh /tmp/t.kh /tmp/d/100%/r
+  ```
+
+  and on 9.2 `UserKnownHostsFile /tmp/kh "/tmp/d/100%%/revoked"` prints
+  `userknownhostsfile /tmp/kh /tmp/d/100%/revoked`. The user list is
+  printed with its tokens expanded and `%%` as one `%`, the global list as
+  written, so a printed `%` is a literal one in a path ssh reads or a token
+  pqcheck cannot expand. How ssh treats a `%` in `GlobalKnownHostsFile`
+  when it connects was not observed; pqcheck does not depend on it.
 - OpenSSH accepts `none` in `UserKnownHostsFile` and `GlobalKnownHostsFile`
   only alone: "Allow \"none\" only in first position", an error otherwise
   ([readconf.c L1472-L1479 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L1472-L1479)).

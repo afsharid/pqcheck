@@ -209,8 +209,16 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	}
 	// OpenSSH takes "none" only as the whole value (readconf.c,
 	// docs/FACTS.md); beside another part it is part of a path with a
-	// space that pqcheck cannot place.
+	// space that pqcheck cannot place. ssh -G prints UserKnownHostsFile
+	// with its % tokens expanded and "%%" as one "%", and
+	// GlobalKnownHostsFile as written (docs/FACTS.md), so a "%" in either
+	// value is a literal one in a path ssh reads or a token pqcheck cannot
+	// expand; pqcheck does not guess which.
 	for _, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
+		if v := strings.Join(l, " "); strings.Contains(v, "%") {
+			kh.fail = fmt.Sprintf("the known_hosts value %q holds a %%, which is a literal %% in a path ssh reads or a %%-token pqcheck cannot expand; pqcheck does not guess which", v)
+			return kh
+		}
 		if len(l) > 1 && slices.ContainsFunc(l, func(p string) bool { return strings.EqualFold(p, "none") }) {
 			kh.fail = fmt.Sprintf("the known_hosts value %q has \"none\" beside a path, which OpenSSH accepts only alone, so it is a path with a space pqcheck cannot place", strings.Join(l, " "))
 			return kh
@@ -264,7 +272,7 @@ func knownHostsEntry(c Client, p, prev string, prevRead, global bool) (string, b
 	if strings.ContainsFunc(p, unicode.IsSpace) && strings.Join(strings.Fields(p), " ") != p {
 		return "", false, fmt.Sprintf("the known_hosts path %q has white space other than one space between its parts; ssh -G prints the paths unquoted, joined by one space, so pqcheck cannot tell which files ssh reads", p)
 	}
-	if strings.Contains(p, "%") || strings.EqualFold(p, "none") {
+	if strings.EqualFold(p, "none") {
 		return "", false, ""
 	}
 	local, ok := knownHostsPath(c, p)

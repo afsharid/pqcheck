@@ -508,10 +508,11 @@ Limits:
   `ssh_known_hosts2` after `ssh_known_hosts`) with no shorter join on disk;
   any other missing join makes the result `unknown` before any connection,
   because ssh could be reading another file, such as a relative path in its
-  working directory. A tab or a run of spaces in a known_hosts value, a path
-  that is not absolute, and a `none` beside another path (OpenSSH accepts
-  `none` only as the whole value) also make the result `unknown` before any
-  connection. A relative path is never opened.
+  working directory. A tab or a run of spaces in a known_hosts value, a `%`
+  in it (a literal one in a path ssh reads, or a token pqcheck cannot
+  expand), a path that is not absolute, and a `none` beside another path
+  (OpenSSH accepts `none` only as the whole value) also make the result
+  `unknown` before any connection. A relative path is never opened.
 - known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
   lines it cannot parse. A skipped line (for example an `@revoked` entry in a
   form it does not read) plays no part in the check. A file with no line it
