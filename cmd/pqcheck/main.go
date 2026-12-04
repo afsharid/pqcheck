@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/afsharid/pqcheck/internal/agecheck"
 	"github.com/afsharid/pqcheck/internal/browsercheck"
@@ -446,16 +447,48 @@ func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("pqcheck "+name, flag.ContinueOnError)
 	// The flag package writes an unknown flag's name as it is.
-	fs.SetOutput(escWriter{stderr})
+	fs.SetOutput(&escWriter{w: stderr})
 	return fs
 }
 
 // escWriter passes what is written through report.Escape, keeping the
-// newlines and TABs of the flag package's usage text.
-type escWriter struct{ w io.Writer }
+// newlines and TABs of the flag package's usage text. A character split
+// across two writes stays whole: an incomplete UTF-8 sequence at the end
+// of a write (one to three bytes) is held back and written with the next
+// write. flush writes a held tail; parse calls it when fs.Parse returns,
+// the last point at which the flag package writes.
+type escWriter struct {
+	w    io.Writer
+	tail []byte
+}
 
-func (e escWriter) Write(p []byte) (int, error) {
-	lines := strings.Split(string(p), "\n")
+func (e *escWriter) Write(p []byte) (int, error) {
+	b := append(append([]byte(nil), e.tail...), p...)
+	keep := incompleteTail(b)
+	if err := e.put(b[:len(b)-keep]); err != nil {
+		return 0, err
+	}
+	e.tail = b[len(b)-keep:]
+	return len(p), nil
+}
+
+// flush writes a held tail; Escape shows its bytes as \xHH.
+func (e *escWriter) flush() error {
+	if len(e.tail) == 0 {
+		return nil
+	}
+	if err := e.put(e.tail); err != nil {
+		return err
+	}
+	e.tail = nil
+	return nil
+}
+
+func (e *escWriter) put(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	lines := strings.Split(string(b), "\n")
 	for i, l := range lines {
 		cells := strings.Split(l, "\t")
 		for j, c := range cells {
@@ -463,14 +496,24 @@ func (e escWriter) Write(p []byte) (int, error) {
 		}
 		lines[i] = strings.Join(cells, "\t")
 	}
-	if _, err := io.WriteString(e.w, strings.Join(lines, "\n")); err != nil {
-		return 0, err
-	}
-	return len(p), nil
+	_, err := io.WriteString(e.w, strings.Join(lines, "\n"))
+	return err
 }
 
-// flush is a seam for U3 of round U; it writes nothing yet.
-func (e escWriter) flush() error { return nil }
+// incompleteTail returns the length of the UTF-8 sequence that starts in
+// the last three bytes of b and needs more bytes, or 0. A sequence that
+// cannot become valid is not held: Escape shows it at once.
+func incompleteTail(b []byte) int {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax+1; i-- {
+		if utf8.RuneStart(b[i]) {
+			if utf8.FullRune(b[i:]) {
+				return 0
+			}
+			return len(b) - i
+		}
+	}
+	return 0
+}
 
 // writeFailed reports an output write error, escaped: it can name a path.
 func writeFailed(stderr io.Writer, err error) {
@@ -482,7 +525,11 @@ func writeFailed(stderr io.Writer, err error) {
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
-		if err := fs.Parse(args); err != nil {
+		err := fs.Parse(args)
+		if e, ok := fs.Output().(*escWriter); ok {
+			_ = e.flush()
+		}
+		if err != nil {
 			return nil, err
 		}
 		args = fs.Args()
