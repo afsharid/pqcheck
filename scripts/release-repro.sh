@@ -28,6 +28,8 @@ commit=$(git -C "$root" rev-parse HEAD)
 modcache=$(cd "$root" && GOENV=off go env GOMODCACHE)
 work=$(mktemp -d "${TMPDIR:-/tmp}/pqcheck-repro.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 a=$work/a
 b=$work/second/build/with/a/longer/path
@@ -50,7 +52,11 @@ files="pqcheck_darwin_amd64 pqcheck_darwin_arm64 pqcheck_linux_amd64 pqcheck_lin
 # The comparison must be able to fail: a copy with one byte changed has
 # to compare as different, or this check proves nothing.
 cp "$a/out/pqcheck_linux_amd64" "$work/flipped"
-printf 'X' | dd of="$work/flipped" bs=1 seek=4096 conv=notrunc 2>/dev/null
+byte=$(dd if="$work/flipped" bs=1 skip=4096 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+[ -n "$byte" ] || { echo "release-repro: could not read byte 4096" >&2; exit 3; }
+# Write X there, or Y when the byte already is X (0x58).
+if [ "$byte" = 58 ]; then flip=Y; else flip=X; fi
+printf '%s' "$flip" | dd of="$work/flipped" bs=1 seek=4096 conv=notrunc 2>/dev/null
 if cmp -s "$a/out/pqcheck_linux_amd64" "$work/flipped"; then
 	echo "release-repro: cmp did not see a changed byte" >&2
 	exit 3

@@ -35,7 +35,7 @@ sign() {
 	key=$1
 	dir=$2
 	need "$dir"
-	case $(ssh-keygen -y -f "$key" 2>/dev/null | cut -d' ' -f1) in
+	case $(ssh-keygen -y -f "$key" </dev/null 2>/dev/null | cut -d' ' -f1) in
 	ssh-ed25519) ;;
 	*) die "the signing key is not a readable Ed25519 private key" ;;
 	esac
@@ -63,6 +63,8 @@ dry-run)
 	need "$2"
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/pqcheck-sign.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 	echo "DRY RUN: throwaway key, not a release key"
 	ssh-keygen -q -t ed25519 -N '' -C "pqcheck-release dry run" -f "$tmp/key" >/dev/null
 	sign "$tmp/key" "$2"
