@@ -162,7 +162,9 @@ func signJobProblems(wf string) []string {
 	if n := strings.Count(wf, "environment:"); n != 1 {
 		bad("%d environment references in release.yml, want 1 (the sign job)", n)
 	}
-	return p
+	// The allow-list: the sign job word for word, no environment and no
+	// secrets anywhere else (X4 of round X).
+	return append(p, workflowProblems(wf, true)...)
 }
 
 func TestReleaseWorkflowSignJob(t *testing.T) {
