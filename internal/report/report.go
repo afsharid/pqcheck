@@ -64,7 +64,7 @@ func ExitCode(findings []finding.Finding) int {
 		return ExitNotAll
 	}
 	for _, f := range findings {
-		if f.Status != finding.Protected {
+		if f.Status != finding.Protected && f.Status != finding.Capable {
 			return ExitNotAll
 		}
 	}

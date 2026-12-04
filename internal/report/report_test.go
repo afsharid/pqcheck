@@ -13,6 +13,7 @@ var sample = []finding.Finding{
 	{ID: "a", Title: "Item A", Status: finding.Protected, Evidence: "mlkem768x25519-sha256", Version: "OpenSSH_10.5p1", Client: "/usr/bin/ssh"},
 	{ID: "b", Title: "Item B", Status: finding.Unprotected, Evidence: "ecdh-sha2-nistp256", Detail: "d", Fix: "f"},
 	{ID: "c", Title: "Item C", Status: finding.Unknown, Detail: "ssh not found"},
+	{ID: "d", Title: "Item D", Status: finding.Capable, Evidence: "openssl list -kem-algorithms: X25519MLKEM768"},
 }
 
 // Both formats must carry the same findings: every ID, status and evidence
