@@ -1,8 +1,10 @@
 package release
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,7 +23,26 @@ const (
 
 // workflowDirProblems lists what in dir differs from workflowNames.
 func workflowDirProblems(dir string) []string {
-	return nil
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var p []string
+	found := map[string]bool{}
+	for _, e := range entries {
+		n := e.Name()
+		if slices.Contains(workflowNames, n) {
+			found[n] = e.Type().IsRegular()
+			continue
+		}
+		p = append(p, fmt.Sprintf("%q is there: %s", n, workflowAdded))
+	}
+	for _, n := range workflowNames {
+		if !found[n] {
+			p = append(p, fmt.Sprintf("%q %s", n, workflowMissing))
+		}
+	}
+	return p
 }
 
 func TestWorkflowDirHoldsExactlyTwoFiles(t *testing.T) {
