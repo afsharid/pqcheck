@@ -309,8 +309,10 @@ func absent(s machine.System) bool {
 	if !machine.AbsentOnPath(s, "gpg") || !machine.AbsentOnPath(s, "gpg2") {
 		return false
 	}
-	home := s.Getenv("GNUPGHOME")
-	if home == "" && s.GOOS == "windows" {
+	// base is checked as written; leaf is joined only when mapping onto
+	// s.Path, so a host separator never reaches IsAbs or IsNetwork.
+	base, leaf := s.Getenv("GNUPGHOME"), ""
+	if base == "" && s.GOOS == "windows" {
 		if s.RegRead == nil {
 			return false
 		}
@@ -319,20 +321,18 @@ func absent(s machine.System) bool {
 				return false
 			}
 		}
-		if a := s.Getenv("APPDATA"); a != "" {
-			home = filepath.Join(a, "gnupg")
-		}
-	} else if home == "" {
+		base, leaf = s.Getenv("APPDATA"), "gnupg"
+	} else if base == "" {
 		h, err := machine.HomeDir(s)
 		if err != nil {
 			return false
 		}
-		home = filepath.Join(h, ".gnupg")
+		base, leaf = h, ".gnupg"
 	}
-	if home == "" || machine.IsNetwork(s, home) || !machine.IsAbs(s, home) {
+	if base == "" || machine.IsNetwork(s, base) || !machine.IsAbs(s, base) {
 		return false
 	}
-	return machine.Missing(s.Path(home))
+	return machine.Missing(s.Path(base, leaf))
 }
 
 // keyboxd returns why the keys in home may be kept by keyboxd, or "".
