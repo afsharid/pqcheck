@@ -1,0 +1,186 @@
+package release
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// fakeGoScript stands in for go when scripts/release-build.sh runs in a
+// test: "go env GOVERSION" prints $FAKE_GO_VERSION, "go build -o f" writes
+// a small file naming GOOS and GOARCH, and every call appends its
+// arguments and the GO* variables it sees to $FAKE_GO_LOG.
+const fakeGoScript = `#!/bin/sh
+{ echo "go $*"; env | grep '^GO' | sort; echo; } >>"$FAKE_GO_LOG"
+case $1 in
+env) [ "$2" = GOVERSION ] && echo "$FAKE_GO_VERSION" ;;
+build)
+	o=
+	while [ $# -gt 0 ]; do
+		[ "$1" = -o ] && o=$2
+		shift
+	done
+	printf 'fake pqcheck %s %s\n' "$GOOS" "$GOARCH" >"$o"
+	;;
+esac
+`
+
+// toolchain returns the toolchain line of go.mod, such as go1.27.4.
+func toolchain(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(repoFile(t, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "toolchain "); ok {
+			return v
+		}
+	}
+	t.Fatal("go.mod has no toolchain line")
+	return ""
+}
+
+// fakeBuild runs scripts/release-build.sh with the fake go first on PATH
+// and the extra environment, and returns the output directory and the
+// fake go's log.
+func fakeBuild(t *testing.T, extra ...string) (out, log string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the release scripts run on Linux and macOS")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logf := filepath.Join(t.TempDir(), "go.log")
+	out = filepath.Join(t.TempDir(), "out")
+	env := baseEnv(t, t.TempDir(), append([]string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_GO_LOG=" + logf,
+		"FAKE_GO_VERSION=" + toolchain(t),
+	}, extra...)...)
+	o, err := runEnv(exec.Command("sh", repoFile(t, filepath.Join("scripts", "release-build.sh")), "v0.0.0", out), env)
+	if err != nil {
+		t.Fatalf("release-build.sh: %v\n%s", err, o)
+	}
+	b, err := os.ReadFile(logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, string(b)
+}
+
+func sha256File(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// Item 15 of round 3: install.sh and install.ps1 are in the signed
+// SHA256SUMS. release-build.sh copies them from its own checkout and
+// lists them after the six binaries: eight lines.
+func TestReleaseBuildListsInstallScripts(t *testing.T) {
+	out, _ := fakeBuild(t)
+	b, err := os.ReadFile(filepath.Join(out, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	want := append(append([]string{}, names...), "install.ps1", "install.sh")
+	if len(lines) != len(want) {
+		t.Fatalf("SHA256SUMS has %d lines, want %d:\n%s", len(lines), len(want), b)
+	}
+	for i, l := range lines {
+		h, n, ok := strings.Cut(l, "  ")
+		if !ok || n != want[i] {
+			t.Errorf("line %d is %q, want the one for %s", i+1, l, want[i])
+			continue
+		}
+		if got := sha256File(t, filepath.Join(out, n)); got != h {
+			t.Errorf("%s: SHA256SUMS says %s, the file is %s", n, h, got)
+		}
+	}
+	for _, s := range []string{"install.sh", "install.ps1"} {
+		a, _ := os.ReadFile(repoFile(t, s))
+		c, err := os.ReadFile(filepath.Join(out, s))
+		if err != nil || !bytes.Equal(a, c) {
+			t.Errorf("%s in the build differs from the checkout's (%v)", s, err)
+		}
+	}
+}
+
+// Every place that counts, copies or compares the release files agrees
+// on the eight lines.
+func TestReleaseFilesAgree(t *testing.T) {
+	wf := workflowFile(t, "release.yml")
+	if s := step(t, job(t, wf, "install"), "check SHA256SUMS and its signature"); !strings.Contains(s, `test "$(wc -l < SHA256SUMS)" -eq 8`) {
+		t.Error("the install job does not expect 8 lines in SHA256SUMS")
+	}
+	if strings.Contains(wf, "cp install.sh install.ps1") {
+		t.Error("the workflow still copies the install scripts next to SHA256SUMS")
+	}
+	if s := step(t, job(t, wf, "sign"), "check the build's digests"); !strings.Contains(s, `test "$(wc -l < out/dist/SHA256SUMS)" -eq 8`) {
+		t.Error("the sign job does not expect 8 lines in SHA256SUMS")
+	}
+	repro, err := os.ReadFile(repoFile(t, filepath.Join("scripts", "release-repro.sh")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(repro), `files="`+strings.Join(names, " ")+` install.ps1 install.sh SHA256SUMS"`) {
+		t.Error("release-repro.sh does not compare the install scripts")
+	}
+	attr, err := os.ReadFile(repoFile(t, ".gitattributes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(attr), "\ninstall.ps1 text eol=lf\n") {
+		t.Error(".gitattributes does not keep install.ps1 at LF, so a Windows rebuild could differ")
+	}
+}
+
+// README gives the signing key's SHA-256 fingerprint, computed here from
+// release/allowed_signers, and the check of install.sh against SHA256SUMS.
+func TestReadmeInstallScriptCheck(t *testing.T) {
+	data, err := os.ReadFile(repoFile(t, filepath.Join("release", "allowed_signers")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// allowed_signers puts the principal before the options; without it
+	// the line is in authorized_keys form.
+	_, rest, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(rest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := ssh.FingerprintSHA256(key)
+	readme, err := os.ReadFile(repoFile(t, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := string(readme)
+	if !strings.Contains(r, fp) {
+		t.Errorf("README lacks the signing key fingerprint %s", fp)
+	}
+	for _, w := range []string{
+		"grep ' install.sh$' SHA256SUMS | sha256sum -c",
+		"Get-FileHash install.ps1 -Algorithm SHA256",
+		"Select-String ' install.ps1$' SHA256SUMS",
+	} {
+		if !strings.Contains(r, w) {
+			t.Errorf("README lacks %q", w)
+		}
+	}
+}
