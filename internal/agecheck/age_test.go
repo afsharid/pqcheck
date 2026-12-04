@@ -350,7 +350,7 @@ func TestHomeNotAbsolute(t *testing.T) {
 	// needed.
 	for _, goos := range []string{"linux", "darwin"} {
 		var calls []string
-		s := newSys(t, goos, map[string]string{"XDG_CONFIG_HOME": "/x", "PASSAGE_IDENTITIES_FILE": "/p"}, &calls)
+		s := newSys(t, goos, map[string]string{"XDG_CONFIG_HOME": "/x", "PASSAGE_IDENTITIES_FILE": "/p", "PASSAGE_DIR": "/s"}, &calls)
 		s.Home = ""
 		write(t, s.Path("/x/sops/age/keys.txt"), pqLine+"\n")
 		write(t, s.Path("/p"), pqLine+"\n")
