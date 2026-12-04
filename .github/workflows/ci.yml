@@ -117,7 +117,8 @@ jobs:
           done
           exit 1
       # fix with HOME elsewhere: ssh reads the runner account's ~/.ssh, HOME
-      # names a temporary directory. fix --apply must refuse (non-zero) and
+      # names a fresh temporary directory outside the real home. fix --apply
+      # must refuse with exit 1, name both places, print no config line and
       # change nothing in either place: listing, modes, sizes, mtimes and
       # hashes are compared before and after.
       - name: fix refuses a HOME elsewhere
@@ -125,8 +126,14 @@ jobs:
         shell: bash
         run: |
           test -x /usr/bin/ssh
-          other="$RUNNER_TEMP/elsewhere"
-          mkdir -p "$other"
+          other=$(mktemp -d)
+          real_home=$(cd "$HOME" && pwd -P)
+          real_other=$(cd "$other" && pwd -P)
+          for o in "$other" "$real_other"; do
+            for h in "$HOME" "$real_home"; do
+              case "$o/" in "$h"/*) echo "FAIL: $other lies under $HOME"; exit 1;; esac
+            done
+          done
           hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
           # Full modification times: -T on macOS, --full-time on Linux.
           long() { if [ "$RUNNER_OS" = macOS ]; then ls -ldnT "$@"; else ls -ldn --full-time "$@"; fi; }
@@ -146,9 +153,12 @@ jobs:
           echo "exit code: $code"
           after=$(snap)
           echo "$after"
-          if [ "$code" -eq 0 ]; then echo "FAIL: fix --apply with HOME elsewhere exited 0"; exit 1; fi
+          if [ "$code" -ne 1 ]; then echo "FAIL: fix --apply with HOME elsewhere exited $code, want 1"; exit 1; fi
           if [ "$before" != "$after" ]; then echo "FAIL: something changed"; diff <(echo "$before") <(echo "$after") || true; exit 1; fi
-          if ! grep -qF "$other" <<<"$out" || ! grep -qF "$HOME" <<<"$out"; then echo "FAIL: the output does not name both homes"; exit 1; fi
+          for want in "refused:" "$HOME/.ssh/config" "$other"; do
+            if ! grep -qF -- "$want" <<<"$out"; then echo "FAIL: the output lacks $want"; exit 1; fi
+          done
+          if grep -qF KexAlgorithms <<<"$out"; then echo "FAIL: the output has a KexAlgorithms line"; exit 1; fi
           echo "refused, nothing changed"
       # The wrong-protected report on bd1f658: $HOME elsewhere or unset must
       # not make audit read the wrong user config. Real OpenSSH 10.0p2
