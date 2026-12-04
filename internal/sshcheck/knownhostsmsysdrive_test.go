@@ -1,6 +1,7 @@
 package sshcheck
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -51,6 +52,9 @@ func TestMSYSDriveUncleanNotMapped(t *testing.T) {
 
 // Outside Windows the same paths are POSIX paths, used as they are.
 func TestMSYSDriveUncleanPOSIX(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("knownHostsPath ends with the host's filepath.IsAbs, and on Windows a POSIX path such as /c/x is not absolute")
+	}
 	old := scanGOOS
 	scanGOOS = "linux"
 	defer func() { scanGOOS = old }()
