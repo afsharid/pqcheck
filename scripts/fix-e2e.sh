@@ -8,7 +8,9 @@
 # The written KexAlgorithms line must start with the first hybrid of the
 # client's built-in default: mlkem768x25519-sha256 on OpenSSH 10, an
 # sntrup761x25519-sha512 name on OpenSSH 9. A config the user breaks after
-# --apply is found by --undo and left alone.
+# --apply is found by --undo and left alone. With HOME pointing elsewhere,
+# fix, fix --apply and fix --undo refuse, name both homes and change
+# nothing, neither under /home/u/.ssh nor under the other HOME.
 #
 # Usage: scripts/fix-e2e.sh [image...]   (needs docker and go)
 set -eu
@@ -75,7 +77,6 @@ roundtrip() { # roundtrip <label> <printf body or empty for none> [HOME override
 		check "$label: new .ssh mode" 700 "$(stat -c %a /home/u/.ssh)"
 		check "$label: new config mode" 600 "$(stat -c %a /home/u/.ssh/config)"
 	fi
-	[ ! -e /tmp/other/.ssh ] && r=absent || r=present; check "$label: nothing under \$HOME=/tmp/other" absent "$r"
 	c=$(code "$envs pqcheck fix --undo"); check "$label: undo exit" 0 "$c"; show_on_fail 0 "$c"
 	if [ -n "$body" ]; then
 		cmp /tmp/orig /home/u/.ssh/config && r=identical || r=differs; check "$label: cmp after undo" identical "$r"
@@ -90,7 +91,35 @@ mkdir -p /tmp/other; chmod 777 /tmp/other
 named="Host pqcheck-named.example\n    KexAlgorithms ecdh-sha2-nistp256\n"
 roundtrip "existing config" "${named}Host *\n    KexAlgorithms curve25519-sha256\n"
 roundtrip "CRLF config" "Host *\r\n    KexAlgorithms curve25519-sha256\r\n"
-roundtrip "HOME elsewhere" "KexAlgorithms curve25519-sha256\n" "HOME=/tmp/other"
+
+# HOME elsewhere: ssh reads /home/u/.ssh/config (the account database),
+# HOME says /tmp/other. Each fix command refuses; listings, sizes, mtimes
+# and hashes of both trees stay the same.
+label="HOME elsewhere"
+snap() { find /home/u/.ssh /tmp/other -printf "%p %m %s %T@\n" | sort; find /home/u/.ssh /tmp/other -type f -exec sha256sum {} + | sort; }
+refused() { # refused <command>
+	before=$(snap)
+	c=$(code "HOME=/tmp/other $1"); [ "$c" != 0 ] && r=non-zero || r=0; check "$label: $1 exit" non-zero "$r"
+	check "$label: $1 exit is 1" 1 "$c"
+	grep -qF "/tmp/other" /tmp/fixout && grep -qF "/home/u" /tmp/fixout && r=yes || r=no
+	check "$label: $1 names both homes" yes "$r"
+	grep -q "KexAlgorithms" /tmp/fixout && r=yes || r=no; check "$label: $1 prints no diff or file content" no "$r"
+	[ "$(snap)" = "$before" ] && r=same || r=changed; check "$label: $1 changes nothing" same "$r"
+	cmp -s "$2" /home/u/.ssh/config && r=identical || r=differs; check "$label: $1 config byte-identical" identical "$r"
+	[ "$c" = 0 ] || [ "$r" = differs ] && sed "s/^/    out: /" /tmp/fixout || true
+}
+rm -rf /home/u/.ssh
+as_u "mkdir -m 700 /home/u/.ssh && printf \"KexAlgorithms curve25519-sha256\n\" > /home/u/.ssh/config"
+cp /home/u/.ssh/config /tmp/orig
+refused "pqcheck fix" /tmp/orig
+refused "pqcheck fix --apply" /tmp/orig
+# A valid backup and undo record under /home/u, written with the right HOME.
+c=$(code "pqcheck fix --apply"); check "$label: apply with HOME=/home/u exit" 0 "$c"; show_on_fail 0 "$c"
+cp /home/u/.ssh/config /tmp/applied
+refused "pqcheck fix --undo" /tmp/applied
+c=$(code "pqcheck fix --undo"); check "$label: undo with HOME=/home/u exit" 0 "$c"; show_on_fail 0 "$c"
+cmp -s /tmp/orig /home/u/.ssh/config && r=identical || r=differs; check "$label: cmp after undo" identical "$r"
+[ -z "$(ls -A /tmp/other)" ] && r=empty || r="not empty"; check "$label: /tmp/other" empty "$r"
 
 # After --apply the user adds a line ssh refuses: ssh no longer reads the
 # config, yet --undo finds it, sees it changed since --apply, leaves it
