@@ -883,11 +883,8 @@ func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err err
 		}
 		h, err := clientHome(ctx, fx.SSH)
 		if err != nil {
-			hint := "without --ssh it looks at the home of the account and of every client that reports one"
-			if aerr == nil {
-				hint = "without --ssh it looks at " + filepath.Join(acct, ".ssh", "config") + " and the homes the clients report"
-			}
-			return nil, nil, fmt.Errorf("%s does not report its home directory (%v), so pqcheck cannot tell which file it reads and restores nothing; run pqcheck fix --undo without --ssh: %s", fx.SSH, err, hint)
+			return nil, nil, fmt.Errorf("%s does not report its home directory (%v), so pqcheck cannot tell which file it reads and restores nothing; "+
+				"pqcheck fix --undo without --ssh looks in the home each client reports, and in your account's home only when no client reports one", fx.SSH, err)
 		}
 		return []string{filepath.Join(h, ".ssh", "config")}, nil, nil
 	}
@@ -954,17 +951,23 @@ func undoChecks(path string) (found bool, err error) {
 // nothing from a record or backup it does not accept.
 func (fx Fixer) Undo(ctx context.Context) int {
 	paths, notes, err := fx.undoTargets(ctx)
-	for _, n := range notes {
-		fmt.Fprintln(fx.Out, n)
+	printNotes := func() {
+		for _, n := range notes {
+			fmt.Fprintln(fx.Out, n)
+		}
 	}
 	if err != nil {
+		printNotes()
 		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", err)
 		return FixExitNotDone
 	}
+	// A refusal prints the refusal alone: the notes are about homes
+	// --undo would look at, and it looks at none.
 	if msg := homeMismatch(paths); msg != "" {
 		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
 		return FixExitNotDone
 	}
+	printNotes()
 	code, found := FixExitOK, false
 	worse := func(c int) {
 		if c > code {
