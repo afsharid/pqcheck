@@ -296,3 +296,21 @@ func TestUndoTargetsAccountHomeWindowsEnv(t *testing.T) {
 		t.Fatalf("USERPROFILE elsewhere: %q", msg)
 	}
 }
+
+// sameDir on paths that cannot be stat'ed: under the Windows rules the
+// comparison ignores case, as Windows does; under the POSIX rules it does
+// not.
+func TestSameDirFallbackCase(t *testing.T) {
+	old := scanGOOS
+	t.Cleanup(func() { scanGOOS = old })
+	a, b := "C:/NoSuchDir-pqcheck/Home/", "c:/nosuchdir-pqcheck/home"
+	for _, tc := range []struct {
+		goos string
+		want bool
+	}{{"windows", true}, {"linux", false}, {"darwin", false}} {
+		scanGOOS = tc.goos
+		if got := sameDir(a, b); got != tc.want {
+			t.Errorf("%s: sameDir(%q, %q) = %v, want %v", tc.goos, a, b, got, tc.want)
+		}
+	}
+}
