@@ -233,8 +233,10 @@ func stubFix(t *testing.T, code int) (*string, *string) {
 // The fix exit codes in --help are the contract; this pins them and the
 // flags that pick the mode.
 func TestFixArgsAndExitCodes(t *testing.T) {
-	for _, want := range []string{"fix exit codes: 0 done or nothing to change, 1 some config not changed,", "2 usage error or output that\ncould not be written, 3 a file operation failed part way"} {
-		if !strings.Contains(usage, want) {
+	// Compared with white space collapsed: the text may wrap anywhere.
+	flat := strings.Join(strings.Fields(usage), " ")
+	for _, want := range []string{"fix exit codes: 0 done or nothing to change, 1 some config not changed,", "2 usage error or output that could not be written, 3 a file operation failed part way"} {
+		if !strings.Contains(flat, want) {
 			t.Fatalf("usage no longer states %q", want)
 		}
 	}

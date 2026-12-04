@@ -197,9 +197,9 @@ console as SIGTERM) roll the write back, stop before any further file and
 exit 1, or 3 if the rollback failed; a second signal does not stop the
 rollback.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,
-refused or rolled back, or no backup to undo, 2 usage error or output that
-could not be written, 3 a file operation failed part way (the message names
-the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
+refused or rolled back, or no backup or no usable undo record to undo, 2
+usage error or output that could not be written, 3 a file operation failed
+part way (the message names the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
 After a signal, 1 means the write was rolled back and 3 that the rollback
 failed. A closed stdout is output that could not be written, for every
 command; it does not end pqcheck with SIGPIPE.
