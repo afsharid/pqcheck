@@ -167,6 +167,17 @@ it sets absent; the disk checks, the browser check and `verify` never do.
 `status`, `evidence` (always present, empty when nothing was observed) and,
 when set, `version`, `client`, `detail`, `fix` and `absent`.
 
+Text output shows control characters (C0, DEL, C1), the bidirectional
+controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the
+line and paragraph separators U+2028 and U+2029, and bytes that are not
+UTF-8 as visible escapes such as `\x1b`, `\n` and `\u202e`, in every field.
+A certificate name or a server's algorithm list therefore cannot move the
+cursor, recolour the terminal or start a line of its own. `--json` is
+unchanged: Go's encoder escapes characters below U+0020 and U+2028 and
+U+2029 and replaces bytes that are not UTF-8 with U+FFFD; DEL, C1 and the
+bidirectional controls stay as they are inside JSON strings, for the
+program that reads them to handle.
+
 ## `audit` for SSH
 
 - Every ssh client found gets its own finding with its absolute path: each

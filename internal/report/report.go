@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -44,7 +45,7 @@ func Render(w io.Writer, findings []finding.Finding, format Format) error {
 	}
 	var b strings.Builder
 	for _, f := range findings {
-		fmt.Fprintf(&b, "[%s] %s\n", f.Status, f.Title)
+		fmt.Fprintf(&b, "[%s] %s\n", Escape(string(f.Status)), Escape(f.Title))
 		if f.Absent {
 			field(&b, "absent", AbsentNote)
 		}
@@ -60,8 +61,56 @@ func Render(w io.Writer, findings []finding.Finding, format Format) error {
 
 func field(b *strings.Builder, name, value string) {
 	if value != "" {
-		fmt.Fprintf(b, "  %-9s %s\n", name+":", value)
+		fmt.Fprintf(b, "  %-9s %s\n", name+":", Escape(value))
 	}
+}
+
+// Escape returns s as text output shows it. Values can hold bytes from the
+// network (a certificate name, a server's algorithm list) or from local
+// files; a terminal would act on some of them. Escape shows C0 controls,
+// DEL, C1 controls, the bidirectional controls U+061C, U+200E, U+200F,
+// U+202A to U+202E and U+2066 to U+2069, the separators U+2028 and U+2029,
+// and each byte that is not UTF-8 as a visible Go-style escape: \n, \r, \t,
+// \xHH, \uHHHH. Everything else, the backslash included, is unchanged, so
+// a value never starts a line of its own: the line breaks of text output
+// come from Render only.
+func Escape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case escaped(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteString(s[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// escaped reports whether Escape shows r, a valid rune at or above U+0080,
+// as \uHHHH.
+func escaped(r rune) bool {
+	switch {
+	case r >= 0x80 && r <= 0x9f, // C1 controls
+		r == 0x061c, r == 0x200e, r == 0x200f, // ALM, LRM, RLM
+		r >= 0x202a && r <= 0x202e, // LRE, RLE, PDF, LRO, RLO
+		r >= 0x2066 && r <= 0x2069, // LRI, RLI, FSI, PDI
+		r == 0x2028, r == 0x2029:   // line and paragraph separators
+		return true
+	}
+	return false
 }
 
 // ExitCode returns ExitUnprotected when some finding is unprotected, else
