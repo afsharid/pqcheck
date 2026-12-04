@@ -23,9 +23,10 @@ jobs:
       # -v keeps the real-ssh Match exec test's per-client log in the output.
       - run: go test -v -count=1 ./...
         env:
-          # TestKnownHostsAgainstRealSSH fails instead of skipping when ssh
-          # is missing on Linux and macOS; it skips on Windows.
-          PQCHECK_REQUIRE_SSH: ${{ runner.os != 'Windows' && '1' || '' }}
+          # The real-ssh known_hosts tests fail instead of skipping when no
+          # OpenSSH client is found. On Windows they run against the ssh on
+          # PATH, System32's OpenSSH and Git for Windows' ssh.
+          PQCHECK_REQUIRE_SSH: '1'
       # Built even when a step above failed, so the evidence steps below
       # still run; the job stays red.
       - if: ${{ !cancelled() }}
