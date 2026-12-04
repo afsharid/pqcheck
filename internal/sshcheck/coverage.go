@@ -51,7 +51,15 @@ func parseReadReport(stderr string) readReport {
 	var r readReport
 	readSeen := false
 	for _, line := range strings.Split(stderr, "\n") {
-		line = strings.TrimRight(line, "\r")
+		// ssh ends each line it logs on stderr with "\r\n" on every
+		// system (log.c do_log; docs/FACTS.md "A CR at the end of a config
+		// file name"). Outside Windows a file name may end in a CR, which
+		// comes before that one and stays; a Windows file name holds none.
+		if scanGOOS == "windows" {
+			line = strings.TrimRight(line, "\r")
+		} else {
+			line = strings.TrimSuffix(line, "\r")
+		}
 		if isReleaseLine(line) && !readSeen {
 			r.understood = true
 		}

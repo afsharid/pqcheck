@@ -1406,6 +1406,21 @@ pqcheck's rule (round W, W2; `knownHostsFiles` and `knownHostsEntry`,
   `internal/sshcheck/client.go`). Before round X the CR was removed on
   every system, `/tmp/rev` was skipped as missing and the result was
   `protected`.
+- A CR at the end of a config file name: ssh ends every line it logs on
+  stderr with `\r\n` on every system, and a file name that ends in a CR is
+  logged with that CR before its own (round Y, Y7). Observed 2026-12-04,
+  Docker `--network none`, in `buildpack-deps:bookworm-scm`
+  (`OpenSSH_9.2p1`) and `golang:1.27` (`OpenSSH_10.0p2`): with config files
+  `<dir>/cfg` (`Port 2222`) and `<dir>/cfg<CR>` (`Port 2223`),
+  `ssh -v -G -F <file> h` logs `debug1: Reading configuration data
+  <dir>/cfg\r\n` and `... <dir>/cfg\r\r\n` (`od -c`), and `ssh -G` prints
+  `port 2222` and `port 2223`. macOS `/usr/bin/ssh` (`OpenSSH_10.5p1`) logs
+  `debug1: Reading configuration data /dev/null\r\n` for `-F /dev/null`.
+  pqcheck removes exactly one CR at the end of a logged line outside
+  Windows and every CR on Windows, whose file names hold none
+  (`parseReadReport`, `internal/sshcheck/coverage.go`). Before round Y every
+  CR was removed on every system, and `<dir>/cfg` was looked up for
+  `<dir>/cfg<CR>`.
 - `ssh -G` prints a `~` in `GlobalKnownHostsFile` unexpanded, and ssh
   expands it when it connects with the account's home directory, not
   `$HOME` (round X, X2). Observed 2026-12-04 in the same two images and
