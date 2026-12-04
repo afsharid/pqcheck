@@ -381,7 +381,7 @@ func TestThresholdBoundaries(t *testing.T) {
 	}
 }
 
-// No table row and no version ever gives protected.
+// No table row and no version ever gives protected or capable.
 func TestNeverProtected(t *testing.T) {
 	for _, b := range browserTable {
 		if b.Threshold > 0 && b.Source == "" {
@@ -390,8 +390,8 @@ func TestNeverProtected(t *testing.T) {
 		for m := 0; m <= 400; m++ {
 			for _, v := range []string{"", ".0", ".0.1.2", ".0esr", "x"} {
 				ver := strconv.Itoa(m) + v
-				if f := judge(install{key: b.Key, version: ver}); f.Status == finding.Protected {
-					t.Fatalf("%s %s: protected", b.Key, ver)
+				if f := judge(install{key: b.Key, version: ver}); f.Status == finding.Protected || f.Status == finding.Capable {
+					t.Fatalf("%s %s: %s", b.Key, ver, f.Status)
 				}
 			}
 		}

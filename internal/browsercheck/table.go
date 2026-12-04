@@ -2,7 +2,7 @@
 // versions without starting them, opening a connection or writing a file.
 //
 // A version number is not an observation of a handshake, so no finding from
-// this package is ever protected: below the sourced threshold a browser is
+// this package is ever protected or capable: below the sourced threshold a browser is
 // unprotected, at or above it unknown.
 package browsercheck
 

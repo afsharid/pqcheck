@@ -90,7 +90,7 @@ func merge(in []install) []install {
 	return out
 }
 
-// judge applies the table. A version never gives protected.
+// judge applies the table. A version never gives protected or capable.
 func judge(in install) finding.Finding {
 	b := byKey(in.key)
 	f := finding.Finding{

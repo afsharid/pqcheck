@@ -61,8 +61,8 @@ func newSys(t *testing.T, goos string, env map[string]string, r *reply, calls *[
 func check(t *testing.T, fs []finding.Finding) {
 	t.Helper()
 	for _, f := range fs {
-		if f.Status == finding.Protected {
-			t.Fatalf("messaging finding is protected: %+v", f)
+		if f.Status == finding.Protected || f.Status == finding.Capable {
+			t.Fatalf("messaging finding is %s: %+v", f.Status, f)
 		}
 		if !strings.HasPrefix(f.ID, "messaging.") || !strings.Contains(f.Detail, "pqcheck cannot see") {
 			t.Fatalf("%+v", f)
