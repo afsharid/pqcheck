@@ -157,7 +157,7 @@ func TestFixFakeApplyTargetNotRegular(t *testing.T) {
 			if left := backupEntries(t, home); len(left) != 0 {
 				t.Errorf("left %v", left)
 			}
-			says(t, out.String(), []string{cfg + " is not a regular file"}, nil)
+			says(t, out.String(), []string{spell(cfg) + " is not a regular file"}, nil)
 		})
 	}
 }
