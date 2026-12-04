@@ -10,6 +10,18 @@ import (
 	"testing"
 )
 
+// wingetManifestVersion is the winget manifest schema the templates use:
+// the version winget-pkgs accepts that is nearest to what the CI runner's
+// winget knows (docs/FACTS.md, "Packaging").
+const wingetManifestVersion = "1.12.0"
+
+// wingetTypes maps each template to its manifest type.
+var wingetTypes = map[string]string{
+	"winget/afsharid.pqcheck.yaml":              "version",
+	"winget/afsharid.pqcheck.installer.yaml":    "installer",
+	"winget/afsharid.pqcheck.locale.en-US.yaml": "defaultLocale",
+}
+
 func packagingArgs(t *testing.T) (sums string, args []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -73,15 +85,15 @@ func TestPackaging(t *testing.T) {
 		t.Errorf("formula keeps a template field:\n%s", rb)
 	}
 
-	// Required fields from the winget 1.28.0 schemas (see docs/FACTS.md).
+	// Required fields from the winget schemas (see docs/FACTS.md).
 	required := map[string][]string{
 		"winget/afsharid.pqcheck.yaml": {
 			"PackageIdentifier: afsharid.pqcheck", "PackageVersion: 1.2.3",
-			"DefaultLocale: en-US", "ManifestType: version", "ManifestVersion: 1.28.0",
+			"DefaultLocale: en-US", "ManifestType: version", "ManifestVersion: " + wingetManifestVersion + "\n",
 		},
 		"winget/afsharid.pqcheck.installer.yaml": {
 			"PackageIdentifier: afsharid.pqcheck", "PackageVersion: 1.2.3",
-			"InstallerType: portable", "ManifestType: installer", "ManifestVersion: 1.28.0",
+			"InstallerType: portable", "ManifestType: installer", "ManifestVersion: " + wingetManifestVersion + "\n",
 			"- Architecture: x64\n  InstallerUrl: https://github.com/afsharid/pqcheck/releases/download/v1.2.3/pqcheck_windows_amd64.exe\n  InstallerSha256: " + strings.ToUpper(fmt.Sprintf("%064x", 0xa4)) + "\n",
 			"- Architecture: arm64\n  InstallerUrl: https://github.com/afsharid/pqcheck/releases/download/v1.2.3/pqcheck_windows_arm64.exe\n  InstallerSha256: " + strings.ToUpper(fmt.Sprintf("%064x", 0xa5)) + "\n",
 		},
@@ -89,13 +101,17 @@ func TestPackaging(t *testing.T) {
 			"PackageIdentifier: afsharid.pqcheck", "PackageVersion: 1.2.3",
 			"PackageLocale: en-US", "Publisher: afsharid\n", "PackageName: pqcheck",
 			"License: Apache-2.0", "ShortDescription: ", "ManifestType: defaultLocale",
-			"ManifestVersion: 1.28.0",
+			"ManifestVersion: " + wingetManifestVersion + "\n",
 		},
 	}
 	for rel, wants := range required {
 		s := read(rel)
-		if !strings.Contains(s, "$schema=https://aka.ms/winget-manifest.") || !strings.Contains(s, ".1.28.0.schema.json") {
-			t.Errorf("%s: no 1.28.0 schema line", rel)
+		schema := "# yaml-language-server: $schema=https://aka.ms/winget-manifest." + wingetTypes[rel] + "." + wingetManifestVersion + ".schema.json\n"
+		if !strings.HasPrefix(s, schema) {
+			t.Errorf("%s: first line is not %q", rel, schema)
+		}
+		if n := strings.Count(s, "ManifestVersion: "); n != 1 {
+			t.Errorf("%s: %d ManifestVersion lines, want 1", rel, n)
 		}
 		for _, w := range wants {
 			if !strings.Contains(s, w) {
