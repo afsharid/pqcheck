@@ -269,6 +269,9 @@ func TestFixFakeRecordCrashBeforeRename(t *testing.T) {
 	exclWrite = func(f *os.File, data []byte) (int, error) {
 		if strings.HasSuffix(f.Name(), ".json") {
 			f.Write(data[:len(data)/2])
+			// A crash closes the handle; an open one keeps Windows from
+			// removing the file, and the test's directory, afterwards.
+			f.Close()
 			panic(crash{})
 		}
 		return old(f, data)
