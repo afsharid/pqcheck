@@ -228,7 +228,9 @@ func TestVerifyKnownHostsAmbiguousJoinIsUnknown(t *testing.T) {
 	}
 	t.Chdir(cwd)
 	doubled := write("a  b/revoked", revoked)
-	tabbed := write("c d\te/revoked", revoked)
+	// The refusal of a tab never touches the disk, so the path is not
+	// created: Windows cannot create a name with a tab (W5 of round W).
+	tabbed := b + "/c d\te/revoked"
 	write("hosts dir/hosts", nil)
 	for _, tc := range []struct{ name, value string }{
 		{"(a) missing absolute path, then a relative one", kh + " " + b + "/missing relative_revoked"},
