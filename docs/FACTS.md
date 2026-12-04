@@ -1641,6 +1641,17 @@ space, vertical tab, form feed or CR inside the host field therefore does
 not end it, and pqcheck's upper-case check looks at the whole field. That
 real ssh refuses `[*]:P,!a<byte>b,![LocalHost]:P` for these four bytes
 was observed by the reviewer (10.0p2, `--network none`), not re-run here.
+Only spaces and tabs are skipped at the start of a line, too:
+[hostfile.c L819-L821](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L821)
+skips `' '` and `'\t'` before it tests for `#`, x/crypto's
+`trimSpace` trims `" \t"` only, and Go's `bufio.ScanLines`, which
+`knownhosts` reads with, drops only a CR at the end of a line (`dropCR`,
+read in the Go 1.27 source). A line that starts with a CR and goes on
+with `#` or `|1|` is therefore a host line to both, and pqcheck no longer
+skips it as a comment or a hashed name (round Z, E1b). That real ssh
+refuses `\r#,![LocalHost]:P,[*]:P`, ` \r#,…` and `\r|1|x,…` and accepts
+`\r#,[*]:P` was observed by the reviewer (10.0p2, `--network none`), not
+re-run here.
 
 ### An unexpanded `~` on Windows (2026-12-04)
 
