@@ -192,6 +192,13 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - Windows' own OpenSSH runs `Match exec` with `system(cmd)` and ignores
   `SHELL`: see "Win32-OpenSSH" below. pqcheck therefore scans the config files
   for `Match ... exec` before it runs `ssh -G`, on every system.
+- Stopping ssh (round S, S4; `go doc os/exec.Cmd`, go1.27.4, read
+  2026-12-04): "By default, CommandContext sets Cancel to call the Kill
+  method on the command's Process", and after `WaitDelay` a child that has
+  not exited "will be terminated using os.Process.Kill", then the pipes are
+  closed. Both act on ssh's own process only; `runSSH` sets no process
+  group. `TestRunSSHWaitDelay` (POSIX) observes a grandchild that a fake
+  ssh started still running after `runSSH` returned.
 
 ### Win32-OpenSSH (read 2026-12-03)
 
