@@ -2,9 +2,11 @@ package sshcheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +119,99 @@ func TestFixFakeCrashEveryStep(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// onReplaceWith replaces the ReplaceFileW call for one test.
+func onReplaceWith(t *testing.T, fn func(replaced, replacement, backup string) error) {
+	t.Helper()
+	old := replaceWith
+	replaceWith = fn
+	t.Cleanup(func() { replaceWith = old })
+}
+
+// FAKE ssh, every system, the Windows style. ReplaceFileW fails in each
+// documented way: the config is put back or named, never lost, and no
+// temporary file stays.
+func TestFixFakeReplaceFailures(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		fn   func(replaced, replacement, backup string) error
+		code int
+		want string
+	}{
+		{"both keep their names (1175, 1176)", func(string, string, string) error {
+			return errors.New("injected ERROR_UNABLE_TO_REMOVE_REPLACED")
+		}, FixExitNotDone, "the file is as it was"},
+		{"the old file at the backup name (1177)", func(replaced, _, backup string) error {
+			if err := os.Rename(replaced, backup); err != nil {
+				return err
+			}
+			return errors.New("injected ERROR_UNABLE_TO_MOVE_REPLACEMENT_2")
+		}, FixExitNotDone, "pqcheck put the file back as it was"},
+		{"the old file at the backup name, another at the config's", func(replaced, _, backup string) error {
+			if err := os.Rename(replaced, backup); err != nil {
+				return err
+			}
+			os.WriteFile(replaced, []byte("# appeared\n"), 0o600)
+			return errors.New("injected ERROR_UNABLE_TO_MOVE_REPLACEMENT_2")
+		}, FixExitFileOp, "the file as it was may be"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			windowsStyle(t)
+			home, fx, out := oneFake(t)
+			cfg := writeCfg(t, home, recOrig)
+			onReplaceWith(t, c.fn)
+			code := fx.Apply(ctx)
+			if code != c.code || !strings.Contains(out.String(), c.want) {
+				t.Fatalf("exit %d, want %d and %q\n%s", code, c.code, c.want, out)
+			}
+			temps, _ := filepath.Glob(filepath.Join(home, ".ssh", ".pqcheck-*"))
+			if c.code == FixExitNotDone {
+				if got := readStr(t, cfg); got != recOrig {
+					t.Fatalf("config %q", got)
+				}
+				if left := backupEntries(t, home); len(left) != 0 || len(temps) != 0 {
+					t.Fatalf("left %v and %v", left, temps)
+				}
+				return
+			}
+			// The old file stays at the backup name, which the message names.
+			if len(temps) != 1 || readStr(t, temps[0]) != recOrig || !strings.Contains(out.String(), temps[0]) || !strings.Contains(out.String(), "CHECK") {
+				t.Fatalf("temporary files %q\n%s", temps, out)
+			}
+			if left := backupEntries(t, home); len(left) != 2 {
+				t.Fatalf("backup and record not kept: %v", left)
+			}
+		})
+	}
+}
+
+// FAKE ssh, every system, the Windows style. ReplaceFileW fails during
+// --undo: the written file and the record stay, and a later --undo works.
+func TestFixFakeReplaceFailsOnUndo(t *testing.T) {
+	ctx := context.Background()
+	windowsStyle(t)
+	home, fx, out := oneFake(t)
+	cfg := writeCfg(t, home, recOrig)
+	if code := fx.Apply(ctx); code != FixExitOK {
+		t.Fatalf("apply exit %d\n%s", code, out)
+	}
+	written := readStr(t, cfg)
+	old := replaceWith
+	replaceWith = func(string, string, string) error { return errors.New("injected failure") }
+	code := fx.Undo(ctx)
+	replaceWith = old
+	if code != FixExitFileOp || readStr(t, cfg) != written || !strings.Contains(out.String(), "the file is as it was") {
+		t.Fatalf("exit %d, config %q\n%s", code, readStr(t, cfg), out)
+	}
+	if left := backupEntries(t, home); len(left) != 2 {
+		t.Fatalf("backup and record not kept: %v", left)
+	}
+	out.Reset()
+	if code := fx.Undo(ctx); code != FixExitOK || readStr(t, cfg) != recOrig {
+		t.Fatalf("undo again: exit %d, config %q\n%s", code, readStr(t, cfg), out)
 	}
 }
