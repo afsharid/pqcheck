@@ -135,6 +135,7 @@ type knownHosts struct {
 	// fail, when set, says why pqcheck cannot tell which known_hosts files
 	// the client reads; the result is unknown and nothing is contacted.
 	fail string
+	seen string // with fail, what pqcheck saw in a file, for Evidence
 }
 
 // knownHostsPath maps a known_hosts path from ssh -G to one this process
@@ -332,6 +333,11 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		return kh
 	}
 	for _, p := range files {
+		if n := nulLine(p); n > 0 {
+			kh.seen = fmt.Sprintf("the known_hosts file %q line %d holds a NUL byte; ssh and pqcheck may read this file differently, so the host key was not checked", p, n)
+			kh.fail = "OpenSSH reads a known_hosts line only up to a NUL byte and the library pqcheck uses reads past it, so pqcheck does not use a file with a NUL, even in a comment"
+			return kh
+		}
 		if fail := upperCaseHostField(p); fail != "" {
 			kh.fail = fail
 			return kh
@@ -355,6 +361,17 @@ func asciiLower(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// nulLine returns the line number of the first NUL byte in the file p, or
+// 0 when there is none or the file cannot be read (upperCaseHostField
+// then says so).
+func nulLine(p string) int {
+	data, err := os.ReadFile(p)
+	if i := strings.IndexByte(string(data), 0); err == nil && i >= 0 {
+		return strings.Count(string(data[:i]), "\n") + 1
+	}
+	return 0
 }
 
 // upperCaseHostField returns why pqcheck does not use the known_hosts file
@@ -665,6 +682,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 
 	kh := loadKnownHosts(c, hostname, port)
 	if kh.fail != "" {
+		f.Evidence = kh.seen
 		f.Detail = kh.fail + "; it connected nowhere"
 		return f
 	}

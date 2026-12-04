@@ -1653,6 +1653,30 @@ refuses `\r#,![LocalHost]:P,[*]:P`, ` \r#,…` and `\r|1|x,…` and accepts
 `\r#,[*]:P` was observed by the reviewer (10.0p2, `--network none`), not
 re-run here.
 
+A NUL byte (round N1). OpenSSH at the commit above reads each line with
+`getline` and then walks it as a C string, so a NUL ends the line for it:
+the host field loop stops at `'\0'` and a line with no key after it is
+"truncated" and skipped
+([hostfile.c L804-L845](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L845)).
+x/crypto v0.59.0 `knownhosts` works on Go byte slices and reads past a
+NUL. Observed here, `golang:1.27` (`OpenSSH_10.0p2 Debian-7+deb13u4`),
+`--network none`, the server on a `ProxyCommand` pipe, `ssh -F <cfg> -o
+BatchMode=yes -o StrictHostKeyChecking=yes t true` with `UserKnownHostsFile
+<kh>`, `GlobalKnownHostsFile /dev/null`, line 1 `# comment` (a "Permission
+denied" line means the host key was accepted):
+
+| known_hosts line 2 | ssh |
+|---|---|
+| `*,t <key>` | `Permission denied (password)`, accepted |
+| `*,x<NUL>y <key>` | `No ED25519 host key is known for t …`, `Host key verification failed`, refused |
+| `* <key> note<NUL>x` | `Permission denied (password)`, accepted |
+| `<NUL>* <key>` | `No ED25519 host key is known for t …`, refused |
+
+From round N1, a NUL byte anywhere in a known_hosts file `verify ssh`
+reads makes the result `unknown` before connecting, the evidence naming
+the file and the line of the first NUL. A NUL only in a comment, which ssh
+accepts, is `unknown` too: the cost of not modelling where ssh stops.
+
 ### An unexpanded `~` on Windows (2026-12-04)
 
 `ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key

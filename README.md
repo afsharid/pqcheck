@@ -510,6 +510,10 @@ Limits:
   upper-case letter makes the result `unknown` before any connection; the
   message names the file and line. As in OpenSSH, the host field ends at
   the first space or tab only.
+- OpenSSH reads a known_hosts line only up to a NUL byte; the library
+  pqcheck uses reads past it. A known_hosts file with a NUL byte anywhere,
+  even in a comment ssh would accept, makes the result `unknown` before any
+  connection; the evidence names the file and line.
 - It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it
