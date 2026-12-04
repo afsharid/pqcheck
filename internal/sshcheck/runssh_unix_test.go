@@ -81,6 +81,15 @@ func TestRunSSHWaitDelay(t *testing.T) {
 		<-done
 	}
 	t.Logf("returned after %v", time.Since(start))
+	// pqcheck stops ssh, not what ssh started (README): the grandchild
+	// is still there.
+	if b, err := os.ReadFile(pidFile); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Errorf("the grandchild %d is gone after runSSH returned (%v); README says it can keep running", pid, err)
+			}
+		}
+	}
 	killPidFile(t, pidFile)
 }
 
