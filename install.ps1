@@ -14,6 +14,11 @@
 # administrator rights and changes no PATH. It does not check the
 # release signature (see README, "Install"). Errors are thrown rather
 # than exiting, so a window that ran it through iex stays open.
+#
+# It follows at most 10 redirects itself and checks each one against the
+# PQCHECK_BASE_URL rule before it connects: https stays https, and a
+# local http base never leaves 127.0.0.1 or localhost. It uses only .NET
+# and cmdlets present in both Windows PowerShell 5.1 and PowerShell 7.
 
 function Install-Pqcheck {
     $ErrorActionPreference = 'Stop'
@@ -29,10 +34,15 @@ function Install-Pqcheck {
     if ($version -ne 'latest' -and $version -cnotmatch '^v[0-9][0-9A-Za-z.+-]*\z') {
         throw "pqcheck install: PQCHECK_VERSION must be latest or a tag such as v0.1.0: $version"
     }
-    # https anywhere; plain http only to this machine, for testing.
-    if ($base -cmatch '^https://([0-9A-Za-z.:-]+)(/.*)?\z') {
+    # https anywhere; plain http only to this machine, for testing. Every
+    # redirect must pass the same rule.
+    $httpsRule = '^https://[0-9A-Za-z.:-]+(/.*)?\z'
+    $localRule = '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?\z'
+    if ($base -cmatch $httpsRule) {
+        $rule = $httpsRule
         $local = $false
-    } elseif ($base -cmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?\z') {
+    } elseif ($base -cmatch $localRule) {
+        $rule = $localRule
         $local = $true
     } else {
         throw "pqcheck install: PQCHECK_BASE_URL must be https, or http to 127.0.0.1 or localhost: $base"
@@ -70,6 +80,49 @@ function Install-Pqcheck {
     }
     if ($version -eq 'latest') { $url = "$base/latest/download" } else { $url = "$base/download/$version" }
 
+    # Get-File saves one URL to a file. It follows redirects itself, so
+    # Windows PowerShell 5.1 and PowerShell 7 behave the same, and refuses
+    # a hop that breaks the rule before connecting to it.
+    function Get-File([string]$from, [string]$to) {
+        $next = $from
+        for ($hop = 0; $hop -le 10; $hop++) {
+            if ($next -cnotmatch $rule) {
+                if ($hop -eq 0) { throw "$next breaks the PQCHECK_BASE_URL rule" }
+                throw "refusing a redirect to $next, which breaks the PQCHECK_BASE_URL rule"
+            }
+            $uri = [Uri]$next
+            $req = [Net.WebRequest]::Create($uri)
+            $req.AllowAutoRedirect = $false
+            $req.UserAgent = 'pqcheck-install'
+            $resp = $null
+            try {
+                try {
+                    $resp = $req.GetResponse()
+                } catch {
+                    # Some runtimes throw on a 3xx when they do not follow it.
+                    $e = $_.Exception
+                    while ($e -and -not ($e -is [Net.WebException])) { $e = $e.InnerException }
+                    if ($e -and $e.Response) { $resp = $e.Response } else { throw }
+                }
+                $code = [int]$resp.StatusCode
+                if ($code -ge 300 -and $code -le 399) {
+                    $loc = $resp.GetResponseHeader('Location')
+                    if (-not $loc) { throw "HTTP $code from $next without a Location" }
+                    $next = ([Uri]::new($uri, $loc)).AbsoluteUri
+                    continue
+                }
+                if ($code -lt 200 -or $code -gt 299) { throw "HTTP $code from $next" }
+                $body = $resp.GetResponseStream()
+                $file = [IO.File]::Create($to)
+                try { $body.CopyTo($file) } finally { $file.Dispose(); $body.Dispose() }
+                return
+            } finally {
+                if ($resp) { $resp.Close() }
+            }
+        }
+        throw "more than 10 redirects from $from"
+    }
+
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pqcheck-' + [Guid]::NewGuid().ToString('N'))
     $part = $null
     New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -77,7 +130,7 @@ function Install-Pqcheck {
         foreach ($f in @('SHA256SUMS', $name)) {
             Write-Output "fetching $url/$f"
             try {
-                Invoke-WebRequest -UseBasicParsing -Uri "$url/$f" -OutFile (Join-Path $tmp $f)
+                Get-File "$url/$f" (Join-Path $tmp $f)
             } catch {
                 throw "pqcheck install: could not fetch $url/$f; nothing installed ($($_.Exception.Message))"
             }

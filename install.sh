@@ -161,7 +161,8 @@ fail() {
 fetch() {
 	echo "fetching $1"
 	if [ "$scheme" = http ]; then
-		curl --proto '=http' -sSfL -o "$2" "$1" || fail "could not fetch $1; nothing installed"
+		# A local test server: follow no redirect, so none can leave it.
+		curl --proto '=http' -sSfL --max-redirs 0 -o "$2" "$1" || fail "could not fetch $1; nothing installed"
 	else
 		curl --proto '=https' --tlsv1.2 -sSfL -o "$2" "$1" || fail "could not fetch $1; nothing installed"
 	fi

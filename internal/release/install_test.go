@@ -29,10 +29,15 @@ var names = []string{
 }
 
 // fakeRelease is a release served from 127.0.0.1 under both
-// /latest/download/ and /download/<tag>/. The handler runs on the
-// server's goroutines and reaches the test only through the network,
-// which the race detector cannot see, so mu guards files and sums: the
-// handler reads them under mu and a test changes them through spoil.
+// /latest/download/ and /download/<tag>/. Four prefixes redirect:
+// /hop/<rest> to the relative Location /<rest>, /abs/<rest> to the
+// absolute http://<host>/<rest>, /away/<rest> to
+// http://redirect.invalid/<rest>, and /loop/<rest> to itself.
+//
+// The handler runs on the server's goroutines and reaches the test only
+// through the network, which the race detector cannot see, so mu guards
+// files and sums: the handler reads them under mu and a test changes them
+// through spoil.
 type fakeRelease struct {
 	mu    sync.Mutex
 	files map[string][]byte
@@ -55,6 +60,21 @@ func newFakeRelease(t *testing.T, tag string) *fakeRelease {
 	r.sums = []byte(strings.Join(lines, "\n") + "\n")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.hits.Add(1)
+		p := req.URL.Path
+		switch {
+		case strings.HasPrefix(p, "/hop/"):
+			http.Redirect(w, req, strings.TrimPrefix(p, "/hop"), http.StatusFound)
+			return
+		case strings.HasPrefix(p, "/abs/"):
+			http.Redirect(w, req, "http://"+req.Host+strings.TrimPrefix(p, "/abs"), http.StatusFound)
+			return
+		case strings.HasPrefix(p, "/away/"):
+			http.Redirect(w, req, "http://redirect.invalid"+strings.TrimPrefix(p, "/away"), http.StatusFound)
+			return
+		case strings.HasPrefix(p, "/loop/"):
+			http.Redirect(w, req, p, http.StatusFound)
+			return
+		}
 		var name string
 		switch {
 		case strings.HasPrefix(req.URL.Path, "/latest/download/"):
@@ -376,6 +396,57 @@ func TestInstallRefusesBadRelease(t *testing.T) {
 					}
 					noLeftovers(t, dir, in.target)
 				}
+			})
+		}
+	}
+}
+
+// install.ps1 follows a redirect that keeps to the PQCHECK_BASE_URL rule,
+// at most 10 of them; install.sh follows none for a local http base.
+// Either way a refused redirect installs nothing and says so.
+func TestInstallRedirects(t *testing.T) {
+	for _, in := range installers(t) {
+		ps := !strings.HasPrefix(in.script, "sh")
+		cases := []struct {
+			name, path string
+			ok         bool
+			want       string
+		}{
+			{"local to local", "/abs/hop", ps, "redirect"},
+			{"local to elsewhere", "/away", false, "redirect"},
+			{"loop", "/loop", false, "redirect"},
+		}
+		if ps {
+			cases[1].want = "redirect.invalid"
+			cases[2].want = "more than 10 redirects"
+		}
+		for _, c := range cases {
+			t.Run(in.script+"/"+c.name, func(t *testing.T) {
+				r := newFakeRelease(t, "v1.2.3")
+				dir := t.TempDir()
+				target := filepath.Join(dir, in.target)
+				out, err := in.run(t, baseEnv(t, dir, "PQCHECK_BASE_URL="+r.url+c.path))
+				if c.ok {
+					if err != nil {
+						t.Fatalf("install failed: %v\n%s", err, out)
+					}
+					got, err := os.ReadFile(target)
+					if err != nil || !bytes.Equal(got, r.files[hostName(t)]) {
+						t.Errorf("installed %q, %v", got, err)
+					}
+					noLeftovers(t, dir, in.target)
+					return
+				}
+				if err == nil {
+					t.Fatalf("install succeeded:\n%s", out)
+				}
+				if !strings.Contains(out, c.want) || !strings.Contains(out, "nothing installed") {
+					t.Errorf("output lacks %q and \"nothing installed\":\n%s", c.want, out)
+				}
+				if _, err := os.Stat(target); !os.IsNotExist(err) {
+					t.Errorf("target exists after a refused redirect (%v)", err)
+				}
+				noLeftovers(t, dir, in.target)
 			})
 		}
 	}
