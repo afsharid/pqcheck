@@ -781,8 +781,12 @@ func restore(m manifest, target, recPath string) (leftover, done string, err err
 	case err != nil:
 		return "", "", errChanged
 	case m.Existed && sum(cur) == m.Original:
+		bak := filepath.Join(bdir, m.Backup)
 		done = fmt.Sprintf("already undone: %s has the content it had before --apply; pqcheck removed the backup and the undo record", target)
-		return "", done, finish(m, sshDir, filepath.Join(bdir, m.Backup), recPath)
+		if _, err := os.Lstat(bak); errors.Is(err, os.ErrNotExist) {
+			done = fmt.Sprintf("already undone: %s has the content it had before --apply; pqcheck removed the undo record (the backup %s was already gone)", target, bak)
+		}
+		return "", done, finish(m, sshDir, bak, recPath)
 	case sum(cur) != m.Written:
 		return "", "", errChanged
 	}
