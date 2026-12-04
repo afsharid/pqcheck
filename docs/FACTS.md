@@ -2419,6 +2419,24 @@ from each job's plain log (`gh api .../actions/jobs/<id>/logs`).
   and `/home/runner/.ssh/config`; line 14024 `exit code: 1`.
 - Job 144882156227, `check (windows-latest)`, conclusion `failure`: the
   step does not run on Windows (see "Unverified").
+- Where the step's directory lands. CI run
+  <https://github.com/afsharid/pqcheck/actions/runs/47294154244>,
+  `head_sha` 45b1bafbfa5a43485728d94e7ed41e8c99a88d1d, step version
+  `other=$(TMPDIR=/tmp mktemp -d)`: job 144909476179, `check
+  (macos-latest)`, line 14139 `pqcheck fix --apply: refused: HOME is
+  /var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/tmp.rwjtzAcD2T, ...`;
+  job 144909476578, `check (ubuntu-latest)`, line 14117 `... HOME is
+  /tmp/tmp.uLWKjoqbzN, ...`. So macOS `mktemp -d` with no template ignored
+  `TMPDIR`. `man mktemp` on macOS (Darwin 27.2): "If no arguments are
+  passed or if only the -d flag is passed mktemp behaves as if -t tmp was
+  supplied", and `-t` uses "_CS_DARWIN_USER_TEMP_DIR configuration
+  variable if available", falling back to `TMPDIR` only when it is not.
+  With an absolute template the name is under `/tmp`: on macOS
+  `TMPDIR=/var/elsewhere mktemp -u -d /tmp/pqcheck-elsewhere.XXXXXX`
+  printed `/tmp/pqcheck-elsewhere.TbbLsJ` (`-u` creates nothing); on
+  Linux (Docker `golang:1.27`, `--network none`, `TMPDIR=$HOME/tt`) the
+  step printed `HOME is /tmp/pqcheck-elsewhere.WhsOkK`, exit 0, and left
+  nothing in `/tmp`.
 
 ### Absent items (read and observed 2026-12-04, go1.27.4)
 
