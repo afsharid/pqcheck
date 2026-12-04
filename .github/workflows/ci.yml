@@ -54,7 +54,9 @@ jobs:
           echo "home entries: $(wc -l < "$RUNNER_TEMP/home-before.txt") before, $(wc -l < "$RUNNER_TEMP/home-after.txt") after; changes:"
           diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt" || true
           echo "exit code: $code"
-          if [ "$code" -ge 2 ]; then exit 1; fi
+          # 0, 1 (something unprotected) and 4 (something unknown) are
+          # results; 2, 3 or anything else fails.
+          case $code in 0 | 1 | 4) ;; *) exit 1 ;; esac
           py=$(command -v python3 || command -v python)
           # No key-shaped text (age, PEM or OpenPGP private key, 32-byte
           # base64 key such as WireGuard's) may be in the output. This runs
@@ -79,6 +81,7 @@ jobs:
           for f in d:
               print(f"{f['status']:12} {f['id']:20} {f.get('evidence', '')[:150]}")
           bad = [f["id"] for f in d if f["status"] not in ("protected", "capable", "unprotected", "unknown")]
+          assert not [f["id"] for f in d if f.get("absent") and f["status"] != "unknown"], "absent on a status other than unknown"
           assert not bad, f"bad status: {bad}"
           empty = [f["id"] for f in d if f["status"] in ("protected", "capable") and not f.get("evidence")]
           assert not empty, f"protected or capable without evidence: {empty}"
@@ -182,7 +185,7 @@ jobs:
           test ! -e "$HOME/.ssh/config"
           if [ $had_dir = no ]; then test ! -e "$HOME/.ssh"; fi
           echo "macOS runner round trip ok"
-      # Information only: the server may change. Exit 0 or 1 passes.
+      # Information only: the server may change. Exit 0, 1 or 4 passes.
       - name: verify tls github.com (information)
         shell: bash
         run: |
@@ -190,7 +193,7 @@ jobs:
           ./pqcheck-ci verify tls github.com
           code=$?
           echo "exit code: $code"
-          if [ "$code" -ge 2 ]; then exit 1; fi
+          case $code in 0 | 1 | 4) ;; *) exit 1 ;; esac
       # The bash step above finds Git for Windows' ssh first. This one shows
       # every ssh on PATH and the Windows OpenSSH client itself.
       - name: Windows ssh clients
@@ -239,7 +242,7 @@ jobs:
           ./pqcheck-ci.exe audit --json > audit-pwsh.json
           $code = $LASTEXITCODE
           Write-Output "exit code: $code"
-          if ($code -ge 2) { exit 1 }
+          if ($code -notin 0, 1, 4) { exit 1 }
           $d = Get-Content audit-pwsh.json -Raw | ConvertFrom-Json
           # Expected on this image: the built-in client classical, Git's
           # hybrid. An unknown for either means a check misread it.
