@@ -306,3 +306,61 @@ func TestUndoSSHDocumented(t *testing.T) {
 		}
 	}
 }
+
+// Item 10 of review 1: "help" asks for help only as the command or right
+// after it. Elsewhere it is an argument: verify ssh and verify tls take it
+// as the host name. Flags -h, -help and --help ask for help anywhere before
+// "--". The stubs connect nowhere.
+func TestHelpWordOnlyAfterCommand(t *testing.T) {
+	oldSSH, oldTLS := verifySSH, verifyTLS
+	t.Cleanup(func() { verifySSH, verifyTLS = oldSSH, oldTLS })
+	var host string
+	verifySSH = func(_ context.Context, h, _ string, _ io.Writer) finding.Finding {
+		host = "ssh " + h
+		return finding.Finding{ID: "ssh.verify", Status: finding.Unknown}
+	}
+	verifyTLS = func(_ context.Context, h string, _ io.Writer) finding.Finding {
+		host = "tls " + h
+		return finding.Finding{ID: "tls.verify", Status: finding.Unknown}
+	}
+	ran, _ := stubFix(t, 0)
+	stubAudit(t, finding.Finding{Status: finding.Protected, Evidence: "e"})
+
+	for _, c := range []struct {
+		args []string
+		host string
+	}{
+		{[]string{"verify", "ssh", "help"}, "ssh help"},
+		{[]string{"verify", "ssh", "--json", "help"}, "ssh help"},
+		{[]string{"verify", "tls", "help"}, "tls help"},
+		{[]string{"verify", "tls", "help", "--json"}, "tls help"},
+	} {
+		host = ""
+		code, out, errOut := runArgs(c.args...)
+		if host != c.host || code != 4 || strings.Contains(out, "Exit codes of audit and verify:") {
+			t.Errorf("%v: verified %q (want %q), exit %d (want 4), help printed %v, stderr %q", c.args, host, c.host, code, strings.Contains(out, "Exit codes"), errOut)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"help"}, {"audit", "help"}, {"verify", "help"}, {"fix", "help"}, {"version", "help"},
+		{"verify", "ssh", "-help"}, {"verify", "ssh", "host", "--help"}, {"verify", "tls", "-h", "host"},
+		{"fix", "--apply", "-h"}, {"audit", "--json", "--help"},
+	} {
+		host, *ran = "", ""
+		code, out, _ := runArgs(args...)
+		if code != 0 || !strings.Contains(out, "Exit codes of audit and verify:") || host != "" || *ran != "" {
+			t.Errorf("%v: exit %d, verified %q, fix ran %q; want the help", args, code, host, *ran)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"audit", "--json", "help"}, {"fix", "--apply", "help"}, {"fix", "--undo", "help"}, {"version", "--json", "help"},
+	} {
+		host, *ran = "", ""
+		code, out, _ := runArgs(args...)
+		if code != 2 || strings.Contains(out, "Exit codes of audit and verify:") || *ran != "" {
+			t.Errorf("%v: exit %d, fix ran %q, help printed %v; want a usage error (2)", args, code, *ran, strings.Contains(out, "Exit codes"))
+		}
+	}
+}
