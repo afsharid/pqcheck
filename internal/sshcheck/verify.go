@@ -136,6 +136,16 @@ type knownHosts struct {
 	// the client reads; the result is unknown and nothing is contacted.
 	fail string
 	seen string // with fail, what pqcheck saw in a file, for Evidence
+	// files maps the name of the copy cb read to the known_hosts file.
+	files map[string]string
+}
+
+// file returns the known_hosts file the copy name came from.
+func (kh knownHosts) file(name string) string {
+	if p, ok := kh.files[name]; ok {
+		return p
+	}
+	return name
 }
 
 // knownHostsPath maps a known_hosts path from ssh -G to one this process
@@ -311,6 +321,7 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		kh.name = net.JoinHostPort(asciiLower(c.HostKeyAlias), "22")
 	}
 	var files []string
+	var data [][]byte
 	for i, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
 		list, fail := knownHostsFiles(c, i, strings.Join(l, " "))
 		if fail != "" {
@@ -318,13 +329,14 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 			return kh
 		}
 		for _, p := range list {
-			local, read, fail := knownHostsEntry(c, p)
+			local, b, read, fail := knownHostsEntry(c, p)
 			if fail != "" {
 				kh.fail = fail
 				return kh
 			}
 			if read {
 				files = append(files, local)
+				data = append(data, b)
 			}
 		}
 	}
@@ -332,24 +344,52 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		kh.note = "no known_hosts file found"
 		return kh
 	}
-	for _, p := range files {
-		if n := nulLine(p); n > 0 {
-			kh.seen = fmt.Sprintf("the known_hosts file %q line %d holds a NUL byte; ssh and pqcheck may read this file differently, so the host key was not checked", p, n)
-			kh.fail = "OpenSSH reads a known_hosts line only up to a NUL byte and the library pqcheck uses reads past it, so pqcheck does not use a file with a NUL, even in a comment"
-			return kh
-		}
-		if fail := upperCaseHostField(p); fail != "" {
-			kh.fail = fail
+	for i, p := range files {
+		if n, why := khBadLine(data[i]); n > 0 {
+			at := fmt.Sprintf("the known_hosts file %q line %d %s", p, n, why)
+			kh.seen = at + "; ssh and pqcheck may read this file differently, so the host key was not checked"
+			kh.fail = at + "; pqcheck uses a known_hosts file only when every line has a form OpenSSH and the library pqcheck uses read the same way (docs/FACTS.md \"known_hosts line format\")"
 			return kh
 		}
 	}
-	cb, err := knownhosts.New(files...)
+	cb, names, err := knownHostsCopy(files, data)
 	if err != nil {
 		kh.note = "known_hosts could not be read: " + err.Error()
 		return kh
 	}
-	kh.cb = cb
+	kh.cb, kh.files = cb, names
 	return kh
+}
+
+// knownHostsCopy hands x/crypto's knownhosts private copies of the bytes
+// pqcheck checked, so a file that changes after the check is not read
+// again: knownhosts.New reads only named files. The copies go in a new
+// directory only this process can read, and are removed once parsed. The
+// returned map turns a copy's name back into the file it came from.
+func knownHostsCopy(files []string, data [][]byte) (ssh.HostKeyCallback, map[string]string, error) {
+	dir, err := os.MkdirTemp("", "pqcheck-known_hosts-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(dir)
+	names := map[string]string{}
+	copies := make([]string, len(files))
+	for i, p := range files {
+		copies[i] = filepath.Join(dir, fmt.Sprintf("%d", i))
+		names[copies[i]] = p
+		if err := os.WriteFile(copies[i], data[i], 0o600); err != nil {
+			return nil, nil, err
+		}
+	}
+	cb, err := knownhosts.New(copies...)
+	if err != nil {
+		msg := err.Error()
+		for c, p := range names {
+			msg = strings.ReplaceAll(msg, c, p)
+		}
+		return nil, nil, errors.New(msg)
+	}
+	return cb, names, nil
 }
 
 // asciiLower lowercases A to Z only, as OpenSSH's lowercase() does in the
@@ -363,75 +403,32 @@ func asciiLower(s string) string {
 	}, s)
 }
 
-// nulLine returns the line number of the first NUL byte in the file p, or
-// 0 when there is none or the file cannot be read (upperCaseHostField
-// then says so).
-func nulLine(p string) int {
-	data, err := os.ReadFile(p)
-	if i := strings.IndexByte(string(data), 0); err == nil && i >= 0 {
-		return strings.Count(string(data[:i]), "\n") + 1
-	}
-	return 0
-}
-
-// upperCaseHostField returns why pqcheck does not use the known_hosts file
-// p when a line's host field, not hashed ("|1|"), holds an ASCII upper-case
-// letter: OpenSSH matches the patterns lowercased (match.c match_hostname)
-// and x/crypto's knownhosts does not, so the two may disagree on which
-// lines name the host (docs/FACTS.md "Upper case in known_hosts"). The
-// host field is the first field, or the one after a "@" marker; blank and
-// comment lines are skipped. Fields are split on ASCII space and tab only,
-// and only those are skipped at the start of a line, as OpenSSH
-// (hostfile.c) and x/crypto's knownhosts do, so another space byte inside
-// the host field does not hide what follows it, and a line that starts
-// with a CR is a host line, not a comment or a hashed name.
-func upperCaseHostField(p string) string {
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return fmt.Sprintf("the known_hosts file %q cannot be read (%v)", p, err)
-	}
-	for n, line := range strings.Split(string(data), "\n") {
-		fields := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
-		if len(fields) > 0 && strings.HasPrefix(fields[0], "@") {
-			fields = fields[1:]
-		}
-		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") || strings.HasPrefix(fields[0], "|1|") {
-			continue
-		}
-		if strings.ContainsFunc(fields[0], func(r rune) bool { return r >= 'A' && r <= 'Z' }) {
-			return fmt.Sprintf("the known_hosts file %q line %d has an upper-case letter in its host field; OpenSSH matches host names lowercased and the library pqcheck uses does not, so pqcheck does not use the file", p, n+1)
-		}
-	}
-	return ""
-}
-
 // knownHostsEntry looks at one known_hosts path p of a list
-// knownHostsFiles returned. It returns the local path and true when
-// pqcheck reads p, or the reason the result must be unknown. A file that
-// is not there is skipped, as ssh skips it; one that is there must be a
-// regular file pqcheck can open. A relative path is never opened, read or
-// looked at (knownHostsPath).
-func knownHostsEntry(c Client, p string) (string, bool, string) {
+// knownHostsFiles returned. It returns the local path, the file's bytes
+// and true when pqcheck reads p, or the reason the result must be unknown.
+// A file that is not there is skipped, as ssh skips it; one that is there
+// must be a regular file pqcheck can read. This is the only read of the
+// file. A relative path is never opened, read or looked at
+// (knownHostsPath).
+func knownHostsEntry(c Client, p string) (string, []byte, bool, string) {
 	local, why := knownHostsPath(c, p)
 	if why != "" {
-		return "", false, fmt.Sprintf("the known_hosts path %q %s, so pqcheck does not open it", p, why)
+		return "", nil, false, fmt.Sprintf("the known_hosts path %q %s, so pqcheck does not open it", p, why)
 	}
 	fi, err := os.Stat(local)
 	if err != nil {
-		return "", false, ""
+		return "", nil, false, ""
 	}
+	var data []byte
 	if !fi.Mode().IsRegular() {
 		err = errors.New("not a regular file")
 	} else {
-		var fh *os.File
-		if fh, err = os.Open(local); err == nil {
-			fh.Close()
-		}
+		data, err = os.ReadFile(local)
 	}
 	if err != nil {
-		return "", false, fmt.Sprintf("the known_hosts path %q cannot be read (%v)", p, err)
+		return "", nil, false, fmt.Sprintf("the known_hosts path %q cannot be read (%v)", p, err)
 	}
-	return local, true, ""
+	return local, data, true, ""
 }
 
 // knownTypes returns the key types known_hosts holds for the host. It asks
@@ -480,7 +477,7 @@ func (kh knownHosts) check(remote net.Addr, key ssh.PublicKey) hostCheck {
 		for _, w := range ke.Want {
 			if w.Key.Type() == key.Type() {
 				return hostCheck{khConflict, "WARNING: known_hosts holds a different " + key.Type() +
-					" key for this host (" + w.Filename + fmt.Sprintf(" line %d", w.Line) + "); the server may not be the one you know"}
+					" key for this host (" + kh.file(w.Filename) + fmt.Sprintf(" line %d", w.Line) + "); the server may not be the one you know"}
 			}
 			types = append(types, w.Key.Type())
 		}

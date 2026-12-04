@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh/knownhosts"
-
-	"github.com/afsharid/pqcheck/internal/finding"
 )
 
 // E1b of round Z. OpenSSH (hostfile.c) skips only spaces and tabs at the
@@ -36,16 +34,19 @@ func TestVerifyKnownHostsLeadingCRIsHostLine(t *testing.T) {
 	}
 }
 
-// Guard: the same leading CR without an upper-case letter is read as
-// before, so ssh and pqcheck both accept the key.
+// The same leading CR without an upper-case letter, which ssh and
+// x/crypto both read, is refused too: pqcheck reads no line with a
+// control byte (docs/FACTS.md "known_hosts line format").
 func TestVerifyKnownHostsLeadingCRLowerCase(t *testing.T) {
 	s := startServer(t, hybrid)
 	_, port, _ := net.SplitHostPort(s.addr)
 	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, s.hostKey), "x ")
 	kh := knownHostsFile(t, "# comment", "\r#,[*]:"+port+" "+key)
 	c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
-	if r := caseRun(t, s, c); r.f.Status != finding.Protected || r.dials != 1 {
-		t.Errorf("leading CR, lower case: status %s, dials %d, evidence %q, detail %q; want protected and one connection",
-			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+	before := s.accepted.Load()
+	r := caseRun(t, s, c)
+	wantNoConnection(t, "leading CR, lower case", s, before, r)
+	if want := fmt.Sprintf("%q line 2 holds the control byte 0x0d", kh); !strings.Contains(r.f.Evidence, want) {
+		t.Errorf("leading CR, lower case: evidence %q does not say %s", r.f.Evidence, want)
 	}
 }
