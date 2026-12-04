@@ -135,31 +135,36 @@ type knownHosts struct {
 	fail string
 }
 
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[1:])
-		}
-	}
-	return p
-}
-
 // knownHostsPath maps a known_hosts path from ssh -G to one this process
-// may open: "~" expanded and, on Windows, the forms of scanner.localPath. A
-// path starting with two slashes on Windows can name a network share and is
-// refused. The result must be absolute; a relative path is never opened.
-func knownHostsPath(c Client, p string) (string, bool) {
-	p = expandHome(p)
+// may open, or says why it does not (a clause after the path). A leading
+// "~" or "~/" is the account's home directory (lookupAccountHome), which
+// ssh expands it to (tilde_expand_paths, docs/FACTS.md), never $HOME;
+// "~user" and Windows' "~\" are not expanded. On Windows the result takes
+// the forms of scanner.localPath; a path starting with two slashes can
+// name a network share and is refused. The result must be absolute; a
+// relative path is never opened.
+func knownHostsPath(c Client, p string) (string, string) {
+	const unmapped = "is not an absolute path pqcheck can map"
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := lookupAccountHome()
+		if err != nil {
+			return "", fmt.Sprintf("starts with ~, which ssh expands to the account's home directory, and pqcheck cannot look that up (%v)", err)
+		}
+		p = filepath.Join(home, p[1:])
+	}
 	if scanGOOS == "windows" {
 		if len(p) >= 2 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\') {
-			return "", false
+			return "", unmapped
 		}
 		var ok bool
 		if p, ok = (&scanner{sshPath: c.sshPath}).localPath(p); !ok {
-			return "", false
+			return "", unmapped
 		}
 	}
-	return p, filepath.IsAbs(p)
+	if !filepath.IsAbs(p) {
+		return "", unmapped
+	}
+	return p, ""
 }
 
 // maxKnownHostsParts bounds the single-space parts of one known_hosts
@@ -247,16 +252,16 @@ func knownHostsFiles(c Client, i int, v string) ([]string, string) {
 		if !startsPath(p) {
 			return nil, fmt.Sprintf("the known_hosts value %q has the part %q, which does not start an absolute path; %s, and %s", v, p, knownHostsSetBy(c, i), tail)
 		}
-		if _, ok := knownHostsPath(c, p); !ok {
-			return nil, fmt.Sprintf("the known_hosts path %q is not an absolute path pqcheck can map, so pqcheck does not open it", p)
+		if _, why := knownHostsPath(c, p); why != "" {
+			return nil, fmt.Sprintf("the known_hosts path %q %s, so pqcheck does not open it", p, why)
 		}
 	}
 	for a := range parts {
 		for b := a + 2; b <= len(parts); b++ {
 			q := strings.Join(parts[a:b], " ")
-			local, ok := knownHostsPath(c, q)
-			if !ok {
-				return nil, fmt.Sprintf("the known_hosts value %q may hold the path %q, which pqcheck cannot map; %s, and %s", v, q, knownHostsSetBy(c, i), tail)
+			local, why := knownHostsPath(c, q)
+			if why != "" {
+				return nil, fmt.Sprintf("the known_hosts value %q may hold the path %q, which pqcheck cannot use: it %s; %s, and %s", v, q, why, knownHostsSetBy(c, i), tail)
 			}
 			if _, err := os.Lstat(local); err == nil {
 				return nil, fmt.Sprintf("the known_hosts value %q may hold the path %q, which exists; %s, and %s", v, q, knownHostsSetBy(c, i), tail)
@@ -312,9 +317,9 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 // regular file pqcheck can open. A relative path is never opened, read or
 // looked at (knownHostsPath).
 func knownHostsEntry(c Client, p string) (string, bool, string) {
-	local, ok := knownHostsPath(c, p)
-	if !ok {
-		return "", false, fmt.Sprintf("the known_hosts path %q is not an absolute path pqcheck can map, so pqcheck does not open it", p)
+	local, why := knownHostsPath(c, p)
+	if why != "" {
+		return "", false, fmt.Sprintf("the known_hosts path %q %s, so pqcheck does not open it", p, why)
 	}
 	fi, err := os.Stat(local)
 	if err != nil {

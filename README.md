@@ -506,10 +506,14 @@ Limits:
   and no join of adjacent parts may exist on disk; then each part is one
   file. Anything else makes the result `unknown` before any connection:
   a part that does not start a path, a join that exists or cannot be
-  looked at, more than 64 parts, a tab or a run of spaces, a `%` (a
+  looked at, more than 64 parts, a tab, a run of spaces or (outside
+  Windows) a CR at the end, a `%` (a
   literal one in a path ssh reads, or a token pqcheck cannot expand), and
   a `none` beside another path (OpenSSH accepts `none` only as the whole
-  value). A relative path is never opened. The cost: a path with a space
+  value). A relative path is never opened. A leading `~` is the
+  account's home directory from the account database, which ssh expands
+  it to, never `$HOME`; when pqcheck cannot look that up the result is
+  `unknown` before any connection, and `~user` is `unknown` too. The cost: a path with a space
   set in a config file is `unknown` even when it is one existing file. The
   limit: pqcheck sees config files, not an `-o UserKnownHostsFile=...` that
   a wrapper ssh (given with `--ssh` or found on `PATH`) adds itself.

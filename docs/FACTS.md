@@ -1406,6 +1406,24 @@ pqcheck's rule (round W, W2; `knownHostsFiles` and `knownHostsEntry`,
   `internal/sshcheck/client.go`). Before round X the CR was removed on
   every system, `/tmp/rev` was skipped as missing and the result was
   `protected`.
+- `ssh -G` prints a `~` in `GlobalKnownHostsFile` unexpanded, and ssh
+  expands it when it connects with the account's home directory, not
+  `$HOME` (round X, X2). Observed 2026-12-04 in the same two images and
+  with the same server, as root (`pw_dir` `/root`) with `HOME=/tmp/other`:
+  `GlobalKnownHostsFile /tmp/kh ~/.ssh/revoked` prints
+  `globalknownhostsfile /tmp/kh ~/.ssh/revoked`; with an `@revoked` line
+  for the server's key in `/root/.ssh/revoked` only, ssh prints
+  `WARNING: REVOKED HOST KEY DETECTED!`; with it in
+  `/tmp/other/.ssh/revoked` only, ssh goes on to authentication. With
+  `-F none` and the same `HOME`, ssh prints
+  `userknownhostsfile /root/.ssh/known_hosts /root/.ssh/known_hosts2`.
+  pqcheck expands a leading `~` or `~/` in either list with
+  `lookupAccountHome` only and is `unknown` before any connection when
+  that lookup fails (`knownHostsPath`, `internal/sshcheck/verify.go`).
+  Before round X it used `os.UserHomeDir` (`$HOME`), looked under
+  `/tmp/other`, skipped the missing file and gave `protected`. On Windows
+  `lookupAccountHome` reads the profile directory; which home Git for
+  Windows' ssh expands `~` to in the global list was not observed.
 
 With the default pair and no `known_hosts2`, a home with a space therefore
 reads `known_hosts` and goes on; with neither file there is no known_hosts
