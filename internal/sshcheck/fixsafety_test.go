@@ -397,7 +397,7 @@ func TestWriteStyle(t *testing.T) {
 		exists bool
 		want   string
 	}{
-		{"windows", true, styleInPlace}, {"windows", false, styleCreate},
+		{"windows", true, "replace"}, {"windows", false, styleCreate},
 		{"linux", true, styleRename}, {"darwin", true, styleRename}, {"linux", false, styleCreate},
 	} {
 		if got := writeStyle(c.goos, c.exists); got != c.want {

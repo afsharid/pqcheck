@@ -213,6 +213,10 @@ var (
 	}{overwrite, (*os.File).Close}
 )
 
+// crashPoint runs at each step of a write between which pqcheck could
+// die. Tests make it panic there to see what such a crash leaves.
+var crashPoint = func(step string) {}
+
 // replaceFile puts data at path. want is the sha256 the file must still
 // have right before the replacement, or "" when path must not exist; id is
 // the file as pqcheck checked it (nil: not checked), which path must still
@@ -252,6 +256,7 @@ func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 	if err := f.Close(); err != nil {
 		return dropTemp(tmp), err
 	}
+	crashPoint("temp written")
 	return tmp, nil
 }
 
@@ -329,6 +334,7 @@ func renameOver(path, want string, id os.FileInfo, data []byte, perm os.FileMode
 	if err := os.Rename(tmp, path); err != nil {
 		return dropTemp(tmp), err
 	}
+	crashPoint("renamed")
 	return "", nil
 }
 
@@ -342,6 +348,7 @@ func createNew(path string, data []byte, perm os.FileMode) (string, error) {
 	}
 	beforeReplace(path)
 	err = os.Link(tmp, path)
+	crashPoint("linked")
 	left := dropTemp(tmp)
 	if errors.Is(err, fs.ErrExist) {
 		return left, errAppeared
@@ -413,9 +420,11 @@ func overwrite(f *os.File, data []byte) error {
 	if err := f.Truncate(0); err != nil {
 		return err
 	}
+	crashPoint("in place: truncated")
 	if _, err := f.WriteAt(data, 0); err != nil {
 		return err
 	}
+	crashPoint("in place: written")
 	return f.Sync()
 }
 

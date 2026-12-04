@@ -23,8 +23,7 @@ func icacls(t *testing.T, args ...string) string {
 }
 
 // B7. Windows only (CI). A config with its own ACL (inheritance off, explicit
-// grants) keeps that ACL through --apply and --undo: pqcheck rewrites the
-// existing file in place.
+// grants) keeps that ACL through --apply and --undo (README, step 3).
 func TestFixFakeKeepsACLWindows(t *testing.T) {
 	user := os.Getenv("USERNAME")
 	if user == "" {
