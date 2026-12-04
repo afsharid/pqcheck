@@ -26,7 +26,7 @@ func runArgs(args ...string) (code int, stdout, stderr string) {
 
 // The exit codes in the usage text are the contract; this table pins them.
 func TestUsageStatesExitCodes(t *testing.T) {
-	want := "Exit codes: 0 every item protected, 1 some item unprotected or unknown,\n2 usage error or output that could not be written."
+	want := "Exit codes of audit and verify: 0 no item unprotected and no counted item\nunknown, 1 some item unprotected (1 outranks 4), 4 no item unprotected but\nsome counted item unknown, or no item at all, 2 usage error or output that\ncould not be written."
 	if !strings.Contains(usage, want) {
 		t.Fatalf("usage text no longer states %q", want)
 	}
@@ -34,16 +34,22 @@ func TestUsageStatesExitCodes(t *testing.T) {
 
 func TestAuditExitCodes(t *testing.T) {
 	p := finding.Finding{ID: "p", Status: finding.Protected, Evidence: "e"}
+	c := finding.Finding{ID: "c", Status: finding.Capable, Evidence: "e"}
 	u := finding.Finding{ID: "u", Status: finding.Unprotected, Evidence: "e"}
 	k := finding.Finding{ID: "k", Status: finding.Unknown}
+	a := finding.Finding{ID: "a", Status: finding.Unknown, Absent: true}
 	cases := []struct {
 		name string
 		in   []finding.Finding
 		want int
 	}{
 		{"all protected", []finding.Finding{p}, 0},
+		{"capable", []finding.Finding{p, c}, 0},
+		{"absent only", []finding.Finding{a}, 0},
 		{"unprotected", []finding.Finding{p, u}, 1},
-		{"unknown", []finding.Finding{p, k}, 1},
+		{"unprotected and unknown", []finding.Finding{k, u, a}, 1},
+		{"unknown", []finding.Finding{p, k}, 4},
+		{"none", nil, 4},
 	}
 	for _, c := range cases {
 		for _, args := range [][]string{{"audit"}, {"audit", "--json"}, {"audit", "-json"}} {
@@ -105,7 +111,7 @@ func TestHelpExitsZero(t *testing.T) {
 		{"verify", "tls", "--help"}, {"verify", "tls", "example.com", "-h"},
 	} {
 		code, out, _ := runArgs(args...)
-		if code != 0 || !strings.Contains(out, "Exit codes:") {
+		if code != 0 || !strings.Contains(out, "Exit codes of audit and verify:") {
 			t.Errorf("%v: exit %d, output %q", args, code, out)
 		}
 	}

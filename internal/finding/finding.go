@@ -34,4 +34,9 @@ type Finding struct {
 	Client string `json:"client,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Fix    string `json:"fix,omitempty"`
+	// Absent is set, with Status Unknown, only when the check positively
+	// observed that the item is not installed (no ssh client, no openssl,
+	// no Signal, ...). An absent item is not counted in the exit code. An
+	// item that exists but could not be observed is never Absent.
+	Absent bool `json:"absent,omitempty"`
 }
