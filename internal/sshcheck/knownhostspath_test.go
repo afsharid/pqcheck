@@ -84,15 +84,82 @@ func TestVerifyRelativeKnownHostsIsUnknown(t *testing.T) {
 	}
 }
 
-// A path rejoined from parts that does not exist or cannot be read makes
-// the result unknown, not "no known_hosts file".
+// A path rejoined from parts that does not exist, while a shorter join of
+// its parts does ("no" here), makes the result unknown, not "no known_hosts
+// file" (S1 of round S narrowed this from any missing rejoined path).
 func TestVerifyJoinedKnownHostsMissingIsUnknown(t *testing.T) {
 	s := startServer(t, hybrid)
-	missing := filepath.Join(t.TempDir(), "no such", "known_hosts")
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "no"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(base, "no such", "known_hosts")
 	c := s.client(t, hybrid)
 	c.UserKnownHosts = append(c.UserKnownHosts, ParseG("userknownhostsfile "+filepath.ToSlash(missing)+"\n").UserKnownHosts...)
 	r := verifyWith(t, s, c, nil)
 	if r.f.Status != finding.Unknown || r.dials != 0 {
 		t.Fatalf("status %s, dials %d, detail %q; want unknown and no connection", r.f.Status, r.dials, r.f.Detail)
+	}
+}
+
+// S1 of round S. With a space in the home, ssh -G prints OpenSSH's default
+// pair ".../known_hosts .../known_hosts2" and pqcheck rejoins each. A
+// rejoined path that does not exist is a missing file, as an unsplit one
+// is, when no shorter join of its parts exists either; then ssh would read
+// nothing at any reading of the line.
+func TestVerifyDefaultPairWithSpace(t *testing.T) {
+	s := startServer(t, hybrid)
+	dir := filepath.Join(t.TempDir(), "Jane Doe", ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kh := filepath.Join(dir, "known_hosts")
+	pair := filepath.ToSlash(kh) + " " + filepath.ToSlash(kh) + "2"
+
+	// known_hosts holds the host, known_hosts2 does not exist.
+	if err := os.WriteFile(kh, []byte(s.line()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := s.client(t, hybrid)
+	c.UserKnownHosts = ParseG("userknownhostsfile " + pair + "\n").UserKnownHosts
+	r := verifyWith(t, s, c, nil)
+	if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "host key matches known_hosts") {
+		t.Errorf("known_hosts2 missing: got %s, dials %d, evidence %q, detail %q; want protected with a known_hosts match",
+			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+	}
+
+	// Neither exists: as without a space, no known_hosts file is found.
+	if err := os.Remove(kh); err != nil {
+		t.Fatal(err)
+	}
+	r = verifyWith(t, s, c, nil)
+	if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "no known_hosts file found") {
+		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want protected, host key not checked",
+			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+	}
+}
+
+// S1 of round S. A rejoined path that does not exist, while a shorter join
+// of its parts does, leaves it open which file ssh reads: unknown, nothing
+// contacted, and the part after the space, a relative path, is not opened.
+func TestVerifyJoinedKnownHostsPrefixExistsIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "Jane"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cwd, "Doe"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "Doe", "known_hosts"), []byte(s.line()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+	c := s.client(t, hybrid)
+	c.UserKnownHosts = ParseG("userknownhostsfile " + filepath.ToSlash(filepath.Join(base, "Jane")) + " Doe/known_hosts\n").UserKnownHosts
+	r := verifyWith(t, s, c, nil)
+	if r.f.Status != finding.Unknown || r.dials != 0 || strings.Contains(r.log, "connecting to") {
+		t.Errorf("status %s, dials %d, detail %q; want unknown and no connection", r.f.Status, r.dials, r.f.Detail)
 	}
 }
