@@ -241,6 +241,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 
 	var seen []string   // evidence per file read
 	var blocks []string // why a file was not judged
+	empty := 0          // files read that hold no identity
 	total := counts{by: map[string]int{}}
 	done := readSet{paths: map[string]bool{}}
 	for _, l := range locations {
@@ -277,6 +278,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 		c := classify(data)
 		if c.total() == 0 {
 			notes = append(notes, l.tool+": "+p+" holds no identity")
+			empty++
 			continue
 		}
 		seen = append(seen, fmt.Sprintf("%s: %s", p, c))
@@ -300,6 +302,10 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 			parts = append(parts, "read: "+strings.Join(seen, "; "))
 		}
 		f.Fix = guide.Fix("check where your age identities are kept", guideName)
+		// Absent: no PATH entry has an age, and every location was looked
+		// at and has no file (unset or does not exist).
+		f.Absent = len(bins) == 0 && len(seen) == 0 && len(blocks) == 0 && empty == 0 &&
+			machine.AbsentOnPath(s, "age")
 	}
 	f.Detail = strings.Join(parts, "; ") + ". " + limits
 	return []finding.Finding{f}

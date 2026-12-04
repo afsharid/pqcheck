@@ -150,6 +150,24 @@ func sameNames(ifs []iface, list string) bool {
 	return true
 }
 
+// absent reports a positive observation that WireGuard is not installed: no
+// PATH entry has a wg at all, and the app that ships no wg on PATH is not
+// there either (WireGuard.app on macOS; the WireGuard folder under
+// %ProgramFiles% on Windows, which must then be an absolute path).
+func absent(s machine.System) bool {
+	if !machine.AbsentOnPath(s, "wg") {
+		return false
+	}
+	switch s.GOOS {
+	case "darwin":
+		return machine.Missing(s.Path("/Applications/WireGuard.app"))
+	case "windows":
+		pf := s.Getenv("ProgramFiles")
+		return machine.IsAbs(s, pf) && machine.Missing(s.Path(pf, "WireGuard"))
+	}
+	return true
+}
+
 // Audit returns one finding.
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	f := finding.Finding{ID: ID, Title: Title, Status: finding.Unknown}
@@ -160,6 +178,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	}
 	bins := machine.Executables(s, "wg", 1)
 	if len(bins) == 0 {
+		f.Absent = absent(s)
 		return unknown("no wg executable on PATH")
 	}
 	f.Client = bins[0]

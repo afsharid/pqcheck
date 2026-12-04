@@ -122,6 +122,8 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 
 	bins := machine.Executables(s, "gpg", 4)
 	if len(bins) == 0 {
+		// Absent only when no PATH entry has a gpg at all.
+		f.Absent = machine.AbsentOnPath(s, "gpg")
 		return unknown("no gpg executable on PATH")
 	}
 	family := ""

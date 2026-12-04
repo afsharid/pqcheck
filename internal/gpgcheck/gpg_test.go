@@ -247,8 +247,18 @@ func TestNoGPG(t *testing.T) {
 	f := &fake{}
 	s := sys(t, "linux", f)
 	os.Remove(s.Path("/usr/bin/gpg"))
-	if got := one(t, s); got.Status != finding.Unknown || !strings.Contains(got.Detail, "no gpg executable on PATH") || len(f.calls) != 0 {
+	// PATH also has a relative entry: no observation that gpg is absent.
+	if got := one(t, s); got.Status != finding.Unknown || got.Absent || !strings.Contains(got.Detail, "no gpg executable on PATH") || len(f.calls) != 0 {
 		t.Fatalf("%+v %q", got, f.calls)
+	}
+	s.Getenv = func(k string) string {
+		if k == "PATH" {
+			return "/usr/bin"
+		}
+		return ""
+	}
+	if got := one(t, s); got.Status != finding.Unknown || !got.Absent || len(f.calls) != 0 {
+		t.Fatalf("absolute PATH without gpg: %+v %q", got, f.calls)
 	}
 }
 

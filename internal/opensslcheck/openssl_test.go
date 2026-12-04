@@ -210,8 +210,43 @@ func TestToolMissing(t *testing.T) {
 		if got.Status != finding.Unknown || got.Client != "" || !strings.Contains(got.Detail, "no openssl") {
 			t.Errorf("%s: %+v", goos, got)
 		}
+		// The relative entry has one: not an observation that none exists.
+		if got.Absent {
+			t.Errorf("%s: absent with an openssl in a relative PATH entry", goos)
+		}
 		if len(f.calls) != 0 {
 			t.Errorf("%s: ran %q", goos, f.calls)
+		}
+	}
+}
+
+// Absent needs every PATH entry absolute and none holding an openssl,
+// executable or not.
+func TestToolAbsent(t *testing.T) {
+	for _, goos := range goosList {
+		for _, c := range []struct {
+			path string
+			want bool
+		}{
+			{"/empty:/also", true},
+			{"/empty:/plain", false},
+			{"", false},
+		} {
+			f := &fake{}
+			s := sys(t, goos, c.path, f)
+			// /plain holds a file named openssl that is not executable.
+			name := "openssl"
+			if goos == "windows" {
+				name += ".exe"
+			}
+			os.MkdirAll(s.Path("/plain"), 0o755)
+			if err := os.WriteFile(s.Path("/plain", name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := Audit(context.Background(), s)
+			if len(got) != 1 || got[0].Status != finding.Unknown || got[0].Absent != c.want {
+				t.Errorf("%s PATH %q: %+v, want absent %v", goos, c.path, got, c.want)
+			}
 		}
 	}
 }

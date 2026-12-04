@@ -56,7 +56,8 @@ const limits = "This shows what this openssl binary can do, not what any connect
 	"is proven with `pqcheck verify tls <host>`."
 
 // Audit returns one finding per distinct openssl executable on PATH, or one
-// unknown finding when there is none.
+// unknown finding when there is none: absent when no PATH entry has an
+// openssl at all (machine.AbsentOnPath).
 func Audit(ctx context.Context, s machine.System) []finding.Finding {
 	bins := executables(s)
 	if len(bins) == 0 {
@@ -64,6 +65,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 			ID: ID, Title: Title, Status: finding.Unknown,
 			Detail: "no openssl executable found on PATH. " + limits,
 			Fix:    guide.Fix("nothing to do unless you use openssl", "openssl"),
+			Absent: machine.AbsentOnPath(s, "openssl"),
 		}}
 	}
 	var out []finding.Finding

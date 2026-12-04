@@ -168,8 +168,46 @@ func TestAudit(t *testing.T) {
 func TestNoWG(t *testing.T) {
 	f := &fake{}
 	g := Audit(context.Background(), sys(t, "linux", f, true))[0]
-	if g.Status != finding.Unknown || !strings.Contains(g.Detail, "no wg executable") || len(f.calls) != 0 {
+	// PATH also has a relative entry: no observation that wg is absent.
+	if g.Status != finding.Unknown || g.Absent || !strings.Contains(g.Detail, "no wg executable") || len(f.calls) != 0 {
 		t.Fatalf("got %+v, calls %q", g, f.calls)
+	}
+}
+
+// Absent: no PATH entry has a wg, and on macOS no WireGuard.app, on Windows
+// no WireGuard folder under an absolute %ProgramFiles%.
+func TestWGAbsent(t *testing.T) {
+	for _, c := range []struct {
+		goos, app, pf string
+		want          bool
+	}{
+		{"linux", "", "", true},
+		{"darwin", "", "", true},
+		{"darwin", "/Applications/WireGuard.app", "", false},
+		// Tests root Windows paths in a temporary directory: "/x" is absolute.
+		{"windows", "", "/Program Files", true},
+		{"windows", "/Program Files/WireGuard", "/Program Files", false},
+		{"windows", "", "", false},
+		{"windows", "", "Program Files", false},
+	} {
+		f := &fake{}
+		s := sys(t, c.goos, f, true)
+		if c.app != "" {
+			os.MkdirAll(s.Path(c.app), 0o755)
+		}
+		s.Getenv = func(k string) string {
+			switch k {
+			case "PATH":
+				return "/usr/bin"
+			case "ProgramFiles":
+				return c.pf
+			}
+			return ""
+		}
+		g := Audit(context.Background(), s)[0]
+		if g.Status != finding.Unknown || g.Absent != c.want || len(f.calls) != 0 {
+			t.Errorf("%s app %q ProgramFiles %q: %+v, want absent %v", c.goos, c.app, c.pf, g, c.want)
+		}
 	}
 }
 
