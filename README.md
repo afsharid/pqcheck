@@ -373,6 +373,15 @@ item have no automatic fix; `fix` says so.
 
 What it writes, and where:
 
+- First, `fix`, `fix --apply` and `fix --undo` compare the home of every
+  user config they would show, write or restore with the environment home
+  (`$HOME`; on Windows `%USERPROFILE%` when `HOME` is empty). When that is
+  empty, relative, or not the directory above `.ssh` of each file, they
+  show, write and restore nothing (no diff, no backup, no directory), print
+  one warning naming both homes, and exit 1. ssh takes its home from the
+  account database, not from `$HOME`, so with `$HOME` moved (for a test,
+  say) pqcheck would otherwise change your real config. Run it again with
+  `HOME` set to the home ssh reports to change that file.
 - The file is the user config the client reports reading with
   `ssh -v -G` (`<home>/.ssh/config`). When there is none yet, the home is
   the one the client reports in `ssh -F none -G` (its `userknownhostsfile`,
