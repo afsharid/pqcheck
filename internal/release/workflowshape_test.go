@@ -69,6 +69,29 @@ const signJobWant = `  sign:
           retention-days: 3
           if-no-files-found: error`
 
+// onCI and onRelease are the on: blocks of ci.yml and release.yml, with
+// no comment or blank line: the events that run each workflow (Z2 of
+// round Z). A change to the events is a change to this text.
+const (
+	onCI      = "on:\n  push:\n    branches: [main]\n  pull_request:"
+	onRelease = `on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .gitattributes
+      - go.mod
+      - install.sh
+      - install.ps1
+      - internal/release/**
+      - packaging/**
+      - release/**
+      - scripts/install-e2e.sh
+      - scripts/release-*.sh
+  workflow_dispatch:
+  push:
+    tags: ["v*"]`
+)
+
 // Keys allowed at the top of a workflow and in a job other than sign. A
 // key not listed here, environment and defaults among them, is a problem,
 // in whatever form it is written.
@@ -76,8 +99,13 @@ var (
 	topKeys = map[string]bool{"name": true, "on": true, "permissions": true, "concurrency": true, "jobs": true}
 	jobKeys = map[string]bool{"if": true, "needs": true, "runs-on": true, "timeout-minutes": true,
 		"outputs": true, "steps": true, "strategy": true, "env": true, "permissions": true}
-	plainKey  = regexp.MustCompile(`^([a-z][a-z-]*):( |$)`)
-	jobHeader = regexp.MustCompile(`^  ([A-Za-z_][A-Za-z0-9_-]*):$`)
+	plainKey = regexp.MustCompile(`^([a-z][a-z-]*):( |$)`)
+	// yamlEscape is a double-quoted escape that names a character by its
+	// code, and lineJoin a \ at a line end with the next line's indent,
+	// which a double-quoted scalar drops (Z2 of round Z).
+	yamlEscape = regexp.MustCompile(`\\[xuU]`)
+	lineJoin   = regexp.MustCompile(`\\\n[ \t]*`)
+	jobHeader  = regexp.MustCompile(`^  ([A-Za-z_][A-Za-z0-9_-]*):$`)
 )
 
 // workflowProblems reads workflow text wf as written in this repository,
@@ -92,7 +120,11 @@ var (
 //   - the word secrets, in any case and comments included, appears only
 //     in the sign job, as often as in signJobWant;
 //   - no line holds a CR: readText has turned CRLF into LF, and YAML
-//     reads a CR on its own as a line break.
+//     reads a CR on its own as a line break;
+//   - no line holds a \x, \u or \U escape, and joining the lines that
+//     end in \ spells no more secrets or ${{ than the text shows;
+//   - the on: block, without its comment and blank lines, is onWant for
+//     the workflow (onRelease when sign is true, else onCI).
 //
 // A # line inside a run: | block is script text that Actions expands, so
 // the secrets count reads every line.
@@ -105,7 +137,8 @@ func workflowProblems(wf string, sign bool) []string {
 	}
 	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
 
-	var signLines, signRaw []string
+	var signLines, signRaw, onLines []string
+	inOn := false
 	outside := 0
 	inJobs, job, first := false, "", false
 	seen := map[string]bool{}
@@ -115,6 +148,15 @@ func workflowProblems(wf string, sign bool) []string {
 		// at LF only, so a CR could hide a line from them (Z1 of round Z).
 		if strings.Contains(l, "\r") {
 			bad("line %d: a CR that does not end a line, which YAML reads as a line break: %q", n, l)
+		}
+		if yamlEscape.MatchString(l) {
+			bad("line %d: a YAML escape (\\x, \\u or \\U) can hide a name from these checks; if one is really needed, the checks must be updated: %q", n, l)
+		}
+		if !commentOrBlank(l) && indent(l) == 0 {
+			inOn = strings.HasPrefix(l, "on:")
+		}
+		if inOn && !commentOrBlank(l) {
+			onLines = append(onLines, l)
 		}
 		inSign := job == "sign"
 		if !commentOrBlank(l) {
@@ -176,6 +218,18 @@ func workflowProblems(wf string, sign bool) []string {
 	}
 	if outside != 0 {
 		bad("%d uses of secrets outside the sign job, in any case and comments included, want 0", outside)
+	}
+	onWant := onCI
+	if sign {
+		onWant = onRelease
+	}
+	if got := strings.Join(onLines, "\n"); got != onWant {
+		bad("the on: block is\n%s\nwant\n%s", got, onWant)
+	}
+	j := lineJoin.ReplaceAllString(wf, "")
+	if strings.Count(strings.ToLower(j), "secrets") != strings.Count(strings.ToLower(wf), "secrets") ||
+		strings.Count(j, "${{") != strings.Count(wf, "${{") {
+		bad("a \\ at a line end, joined to the next line, spells secrets or ${{ the text does not show")
 	}
 	if !sign {
 		return p
