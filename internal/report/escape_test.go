@@ -56,6 +56,29 @@ func TestTextEscapesControls(t *testing.T) {
 	}
 }
 
+// S5 of round S. Invisible format characters a terminal draws as nothing
+// are shown too: the tag characters U+E0000 to U+E007F, the interlinear
+// annotation characters U+FFF9 to U+FFFB, ZERO WIDTH SPACE U+200B, WORD
+// JOINER U+2060, ZERO WIDTH NO-BREAK SPACE U+FEFF and MONGOLIAN VOWEL
+// SEPARATOR U+180E. ZWNJ U+200C and ZWJ U+200D stay: scripts and emoji
+// need them. A rune above U+FFFF is shown as \UHHHHHHHH.
+func TestTextEscapesInvisibleFormat(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"\U000e0000\U000e0041\U000e007f", `\U000e0000\U000e0041\U000e007f`},
+		{"\ufff9\ufffa\ufffb", `\ufff9\ufffa\ufffb`},
+		{"a\u200bb", `a\u200bb`},
+		{"\u2060", `\u2060`},
+		{"\ufeff", `\ufeff`},
+		{"\u180e", `\u180e`},
+		{"\u200c\u200d", "\u200c\u200d"},
+		{"\U000e0080 \ufff8 \ufffc \U0001f600", "\U000e0080 \ufff8 \ufffc \U0001f600"},
+	} {
+		if got := detailLine(t, tc.in); got != tc.want {
+			t.Errorf("detail %q printed as %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // Every text value goes through the escape, and no value can start a line
 // of its own: a newline inside a value cannot forge a finding.
 func TestTextEscapesEveryField(t *testing.T) {
