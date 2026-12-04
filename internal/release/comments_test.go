@@ -5,9 +5,40 @@ import (
 	"testing"
 )
 
-// uncomment drops comments from workflow text.
+// uncomment drops comments from workflow text, YAML and shell alike: a
+// line whose first non-blank character is # goes whole, and a # after a
+// blank outside quotes ends its line. A # inside a word, such as
+// ${VERSION#v} or $#, stays.
 func uncomment(s string) string {
-	return s
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(l, " \t"), "#") {
+			continue
+		}
+		out = append(out, cutComment(l))
+	}
+	return strings.Join(out, "\n")
+}
+
+// cutComment returns l up to a # that follows a blank outside quotes.
+func cutComment(l string) string {
+	var q byte
+	for i := 0; i < len(l); i++ {
+		c := l[i]
+		switch {
+		case q == '"' && c == '\\':
+			i++
+		case q != 0:
+			if c == q {
+				q = 0
+			}
+		case c == '\'' || c == '"':
+			q = c
+		case c == '#' && i > 0 && (l[i-1] == ' ' || l[i-1] == '\t'):
+			return strings.TrimRight(l[:i], " \t")
+		}
+	}
+	return l
 }
 
 // T3 of round T: a check written out as a comment, YAML or shell, does

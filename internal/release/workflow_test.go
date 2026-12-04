@@ -3,6 +3,7 @@ package release
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -29,10 +30,11 @@ func workflowFile(t *testing.T, name string) string {
 	return readText(t, repoFile(t, filepath.Join(".github", "workflows", name)))
 }
 
-// job returns the lines of job id in wf, its header included.
+// job returns the lines of job id in wf, its header included, without
+// comments (uncomment).
 func job(t *testing.T, wf, id string) string {
 	t.Helper()
-	lines := strings.Split(wf, "\n")
+	lines := strings.Split(uncomment(wf), "\n")
 	in, start := false, -1
 	for i, l := range lines {
 		if l == "jobs:" {
@@ -58,12 +60,13 @@ func job(t *testing.T, wf, id string) string {
 	return strings.Join(lines[start:], "\n")
 }
 
-// steps returns the steps of a job, each as its own text.
+// steps returns the steps of a job, each as its own text, without
+// comments.
 func steps(j string) []string {
 	var out []string
 	var cur []string
 	in := false
-	for _, l := range strings.Split(j, "\n") {
+	for _, l := range strings.Split(uncomment(j), "\n") {
 		if l == "    steps:" {
 			in = true
 			continue
@@ -108,9 +111,11 @@ func inOrder(t *testing.T, what, s string, want ...string) {
 	}
 }
 
-// findInOrder reports whether each of want is in s, each after the one
-// before; if not, it returns the first one missing and the text before.
+// findInOrder reports whether each of want is in s without its comments,
+// each after the one before; if not, it returns the first one missing and
+// the text before.
 func findInOrder(s string, want ...string) (missing, before string, ok bool) {
+	s = uncomment(s)
 	at := 0
 	for _, w := range want {
 		i := strings.Index(s[at:], w)
@@ -122,16 +127,19 @@ func findInOrder(s string, want ...string) (missing, before string, ok bool) {
 	return "", "", true
 }
 
-// secretRefs counts the secret references in s.
+// secretRefs counts the secret references in s without its comments,
+// in the property form secrets.NAME and the index form secrets['NAME'].
 func secretRefs(s string) int {
-	return strings.Count(s, "secrets.")
+	return len(secretRef.FindAllString(uncomment(s), -1))
 }
 
-// jobIf returns the if: lines of job text j, the job's own and its
-// steps', joined.
+var secretRef = regexp.MustCompile(`\bsecrets\s*(\.|\[)`)
+
+// jobIf returns the if: lines of job text j without comments, the job's
+// own and its steps', joined.
 func jobIf(j string) string {
 	var out []string
-	for _, l := range strings.Split(j, "\n") {
+	for _, l := range strings.Split(uncomment(j), "\n") {
 		if strings.HasPrefix(strings.TrimLeft(l, " "), "if: ") {
 			out = append(out, l)
 		}
