@@ -9,11 +9,6 @@ for SSH, `verify ssh` and `verify tls` work; other items follow
 
 ## Install
 
-No release of pqcheck is published yet, and pqcheck is in neither Homebrew
-nor winget. Until the first release, the download commands below fail;
-build from source instead (see "Build"). The rest of this section
-describes how installing will work once a release exists.
-
 Each release holds six binaries (macOS, Linux and Windows, each for amd64
 and arm64), the two install scripts, a `SHA256SUMS` file that lists the
 SHA-256 of all eight, and its signature `SHA256SUMS.sig`.

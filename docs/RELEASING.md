@@ -189,10 +189,9 @@ gh release edit v0.1.0 --repo afsharid/pqcheck --draft=false
 Afterwards, run the install command from README, "Install", on a machine
 of each system, then `pqcheck audit`.
 
-Once the repository is public and the release is published, remove from
-README, "Install", the paragraph that starts "No release of pqcheck is
-published yet", in a normal pull request. Keep the rest of that section;
-its download commands now work.
+README, "Install", gives download commands for the latest published
+release; they fail until the repository is public and a release is
+published, so take the two steps above one after the other.
 
 ## Homebrew and winget
 
