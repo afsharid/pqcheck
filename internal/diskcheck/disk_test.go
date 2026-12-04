@@ -42,7 +42,14 @@ func newSys(t *testing.T, goos string, env map[string]string, out string, err er
 			*calls = append(*calls, call{name, args})
 			return []byte(out), err
 		},
-		RegRead: func(string, string) (string, error) { return "", errors.New("absent") },
+		// The registry agrees with the environment's SystemRoot when it
+		// has one; bitLocker runs manage-bde only when the registry was read.
+		RegRead: func(string, string) (string, error) {
+			if r := env["SystemRoot"]; r != "" {
+				return r, nil
+			}
+			return "", errors.New("absent")
+		},
 	}
 }
 
@@ -209,8 +216,8 @@ func TestBitLockerSystemRoot(t *testing.T) {
 		"dot-dot slash":    {root: "/win/../x", detail: "not in a form"},
 		"registry differs": {root: "/win", reg: `D:\Windows`, detail: "differs from the registry"},
 		"registry matches": {root: "/win", reg: `/WIN\`, runs: true},
-		"registry unread":  {root: "/win", regErr: errors.New("access denied"), runs: true},
-		"registry not set": {root: "/win", regErr: errors.New("absent"), runs: true},
+		"registry unread":  {root: "/win", regErr: errors.New("access denied"), detail: "registry could not be read"},
+		"registry not set": {root: "/win", regErr: errors.New("absent"), detail: "registry could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var calls []call
@@ -232,6 +239,22 @@ func TestBitLockerSystemRoot(t *testing.T) {
 				t.Fatalf("registry reads %q", asked)
 			}
 		})
+	}
+}
+
+// Item 13 of review 1: without the registry pqcheck cannot tell the
+// machine's SystemRoot from the environment's, so manage-bde is not run.
+func TestBitLockerNoRegistryRunsNothing(t *testing.T) {
+	var calls []call
+	s := newSys(t, "windows", map[string]string{"SystemRoot": "/win", "SystemDrive": "C:"}, bdeOn, nil, &calls)
+	s.RegRead = nil
+	write(t, s.Path(`/win\System32\manage-bde.exe`), "")
+	f := one(t, s)
+	if f.Status != finding.Unknown || len(calls) != 0 {
+		t.Fatalf("status %s, manage-bde calls %+v; want unknown and none", f.Status, calls)
+	}
+	if !strings.Contains(f.Detail, "registry could not be read") {
+		t.Fatalf("detail %q", f.Detail)
 	}
 }
 
