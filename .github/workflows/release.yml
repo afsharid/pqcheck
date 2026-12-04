@@ -329,7 +329,8 @@ jobs:
       # winget must be present and working on this image: a missing or
       # broken winget fails the job; it is never skipped. winget validate
       # exits 0x8A150028 (-1978335192) for "succeeded with warnings"; only
-      # the schema header warning is accepted (see docs/FACTS.md).
+      # the schema header warning, once per manifest file and with no
+      # Manifest Error, is accepted (see docs/FACTS.md).
       - name: winget validate and install (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -352,8 +353,10 @@ jobs:
           if ($code -ne 0) {
             $warnings = @($out -split "`r?`n" | Where-Object { $_ -match 'Manifest Warning:' })
             $other = @($warnings | Where-Object { $_ -notmatch '^\s*Manifest Warning: The schema header URL does not match the expected pattern\.' })
-            if ($code -eq -1978335192 -and $out -match 'Manifest validation succeeded' -and $warnings.Count -gt 0 -and $other.Count -eq 0) {
-              Write-Output "winget validate exit ${code}: succeeded with only the schema header warning, accepted"
+            $files = @(Get-ChildItem -Path $manifest -File).Count
+            Write-Output "manifest files: $files, Manifest Warning lines: $($warnings.Count)"
+            if ($code -eq -1978335192 -and $out -match 'Manifest validation succeeded' -and $out -notmatch 'Manifest Error' -and $warnings.Count -gt 0 -and $warnings.Count -eq $files -and $other.Count -eq 0) {
+              Write-Output "winget validate exit ${code}: succeeded with only the schema header warning, once per file, accepted"
             } else {
               Write-Output "FAIL: winget validate exit $code"; Show-WingetLog; exit 1
             }
