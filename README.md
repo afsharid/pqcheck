@@ -312,7 +312,8 @@ Each finding below without an automatic fix links its guide in
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
-  administrator, else `unknown`) or `/proc/self/mountinfo` and
+  administrator, else `unknown`; run only from the `SystemRoot` the
+  registry names, so a registry that cannot be read is `unknown`) or `/proc/self/mountinfo` and
   `/sys/class/block` (Linux, no program runs; a btrfs root counts only if
   every member device listed in `/sys/fs/btrfs/<uuid>/devices` is LUKS). Other volumes, the cipher,
   key storage and recovery escrow are not inspected. A device that a

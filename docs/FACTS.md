@@ -1470,8 +1470,9 @@ A `SystemRoot` that is a network path (two leading slashes or
 backslashes), has a `..` element, or differs, ignoring case and a
 trailing separator, from the REG_SZ value
 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `SystemRoot` is
-`unknown` and manage-bde is not run. When that value cannot be read, the
-environment's `SystemRoot` is used as before (see "Unverified"). Output
+`unknown` and manage-bde is not run. When that value cannot be read (or
+there is no registry reader), the finding is `unknown` and manage-bde is not
+run either (review 1, item 13; `TestBitLockerNoRegistryRunsNothing`). Output
 that holds a NUL byte but has an odd length is not decoded and is
 `unknown`.
 
@@ -2946,8 +2947,7 @@ Check each before relying on it.
   BitLocker"); other Windows versions and images are not observed, and no
   Microsoft primary document was read. A value that is missing, of another
   type or unreadable has not been seen on a real system; then
-  `disk.bitlocker` falls back to the environment's `SystemRoot`, which
-  whoever starts pqcheck can set.
+  `disk.bitlocker` is `unknown` and does not run manage-bde.
 - `manage-bde -status` on an encrypted volume: the strings `Protection On`
   and `Fully Encrypted` have not been observed (only `Protection Off` and
   `Fully Decrypted`, run 47197062702), nor the byte encoding pqcheck
