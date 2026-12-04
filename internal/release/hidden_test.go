@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -52,16 +53,55 @@ func TestHiddenIn(t *testing.T) {
 	}
 }
 
+// trackedFiles returns the files of the tree at root, relative and
+// slash-separated.
+func trackedFiles(root string) ([]string, error) {
+	out, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+}
+
+// H1 of round T: a source copy without .git, such as git archive gives,
+// still lists its files. A .git directory that git cannot read is skipped
+// like any other .git.
+func TestTrackedFilesWithoutGit(t *testing.T) {
+	for _, dotgit := range []bool{false, true} {
+		root := t.TempDir()
+		files := []string{"a.txt", "sub/b.txt", "sub/.git/HEAD"}
+		if dotgit {
+			files = append(files, ".git/config")
+		}
+		for _, f := range files {
+			p := filepath.Join(root, filepath.FromSlash(f))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := trackedFiles(root)
+		if err != nil {
+			t.Errorf(".git %v: %v", dotgit, err)
+			continue
+		}
+		sort.Strings(got)
+		if want := []string{"a.txt", "sub/b.txt"}; strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf(".git %v: trackedFiles = %q, want %q", dotgit, got, want)
+		}
+	}
+}
+
 // S12 of round S: no tracked text file (one without a NUL byte) holds a
 // hidden character raw.
 func TestTrackedFilesNoHiddenCharacters(t *testing.T) {
 	root := repoFile(t, ".")
-	cmd := exec.Command("git", "-C", root, "ls-files", "-z")
-	out, err := cmd.Output()
+	names, err := trackedFiles(root)
 	if err != nil {
-		t.Fatalf("git ls-files: %v", err)
+		t.Fatal(err)
 	}
-	names := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	if len(names) < 10 {
 		t.Fatalf("git ls-files listed %d files", len(names))
 	}
