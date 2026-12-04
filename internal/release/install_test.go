@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -28,8 +29,12 @@ var names = []string{
 }
 
 // fakeRelease is a release served from 127.0.0.1 under both
-// /latest/download/ and /download/<tag>/.
+// /latest/download/ and /download/<tag>/. The handler runs on the
+// server's goroutines and reaches the test only through the network,
+// which the race detector cannot see, so mu guards files and sums: the
+// handler reads them under mu and a test changes them through spoil.
 type fakeRelease struct {
+	mu    sync.Mutex
 	files map[string][]byte
 	sums  []byte
 	hits  atomic.Int64
@@ -60,11 +65,12 @@ func newFakeRelease(t *testing.T, tag string) *fakeRelease {
 			http.NotFound(w, req)
 			return
 		}
-		if name == "SHA256SUMS" {
-			w.Write(r.sums)
-			return
-		}
+		r.mu.Lock()
 		b, ok := r.files[name]
+		if name == "SHA256SUMS" {
+			b, ok = r.sums, true
+		}
+		r.mu.Unlock()
 		if !ok {
 			http.NotFound(w, req)
 			return
@@ -74,6 +80,13 @@ func newFakeRelease(t *testing.T, tag string) *fakeRelease {
 	t.Cleanup(srv.Close)
 	r.url = srv.URL
 	return r
+}
+
+// spoil changes the served files under mu.
+func (r *fakeRelease) spoil(f func(r *fakeRelease)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f(r)
 }
 
 // hostName is the release binary the scripts pick on this machine.
@@ -309,7 +322,8 @@ func TestInstallRefusesBadRelease(t *testing.T) {
 		for _, c := range cases {
 			t.Run(in.script+"/"+c.name, func(t *testing.T) {
 				r := newFakeRelease(t, "v1.2.3")
-				c.spoil(r, hostName(t))
+				host := hostName(t)
+				r.spoil(func(r *fakeRelease) { c.spoil(r, host) })
 				for _, fresh := range []bool{true, false} {
 					dir := t.TempDir()
 					target := filepath.Join(dir, in.target)
