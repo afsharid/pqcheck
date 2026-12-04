@@ -1749,6 +1749,23 @@ the rule. The comparison covers ed25519 host keys and an ed25519 CA,
 IPv4, and ports other than 22; the other key types and IPv6 patterns
 rest on the sources above, not on a run.
 
+Measured: `TestKnownHostsRealSSHWrites` (same file) lets the client write
+the entry itself into an empty `UserKnownHostsFile` with
+`StrictHostKeyChecking=accept-new`, against the test's server on
+127.0.0.1, with the comparison's isolation options. Run on 2026-12-04,
+`--network none` for the two images, the test binary built with
+`go test -c`. Each client wrote one line, LF-terminated, the rule
+accepted it and pqcheck said `protected` with the file:
+
+| client | `HashKnownHosts=no` | `HashKnownHosts=yes` |
+|---|---|---|
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | `[127.0.0.1]:44057 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEpu…l1Ob\n` | `\|1\|jtEvsMtg9iZz6YmBu5l1cPKbvu0=\|ZxQr4zowkND+GqMXpxn4iGF3gAM= ssh-ed25519 AAAA…l1Ob\n` |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | `[127.0.0.1]:43653 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMnC…uXU\n` | `\|1\|k5RcEEqdiEJwr1I5SMSikY+vQtk=\|W8BStH6i5UKnr1/5Ox4VbMC1HTc= ssh-ed25519 AAAA…uXU\n` |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | `[127.0.0.1]:55213 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOOM…X/f5\n` | `\|1\|D3b9EymvltlnybKCx6vcytD1YL4=\|7rxCw9kNMY9zCzyKrYEuFm9kB7k= ssh-ed25519 AAAA…X/f5\n` |
+
+The keys are the test server's, made fresh for each run; `…` shortens
+them here.
+
 ### An unexpanded `~` on Windows (2026-12-04)
 
 `ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key
