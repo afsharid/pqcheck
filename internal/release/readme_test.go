@@ -26,3 +26,22 @@ func TestReadmeReleaseState(t *testing.T) {
 		t.Errorf("README.md claims a published release: %q", m)
 	}
 }
+
+// T5 of round T: README's Windows check of install.ps1 downloads it
+// first, in the same block, as the POSIX example does with install.sh.
+func TestReadmeWindowsInstallScriptDownload(t *testing.T) {
+	r := readText(t, repoFile(t, "README.md"))
+	const hash = "Get-FileHash install.ps1 -Algorithm SHA256"
+	i := strings.Index(r, hash)
+	if i < 0 {
+		t.Fatalf("README lacks %q", hash)
+	}
+	start := strings.LastIndex(r[:i], "```powershell\n")
+	if start < 0 {
+		t.Fatalf("%q is not in a PowerShell block", hash)
+	}
+	inOrder(t, "README, Windows install script check", r[start:i+len(hash)],
+		"Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 https://github.com/afsharid/pqcheck/releases/download/v0.1.0/install.ps1\n",
+		hash,
+	)
+}
