@@ -3,7 +3,11 @@ package sshcheck
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -39,22 +43,33 @@ func caseRun(t *testing.T, s *testServer, c Client) run {
 }
 
 // (a) An unhashed host field with an ASCII upper-case letter is unknown
-// before connecting, and the message names the file and the line.
+// before connecting, and the message names the file and the line as it
+// prints it (%q, which doubles a backslash). Outside Windows a file name
+// with a backslash shows that quoting on every system.
 func TestVerifyKnownHostsUpperCaseIsUnknown(t *testing.T) {
 	s := startServer(t, hybrid)
 	_, port, _ := net.SplitHostPort(s.addr)
 	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, s.hostKey), "x ")
+	names := []string{"known_hosts"}
+	if runtime.GOOS != "windows" {
+		names = append(names, `known\hosts`)
+	}
 	for _, tc := range []struct{ name, line string }{
 		{"negated name", "[*]:" + port + ",![LocalHost]:" + port + " " + key},
 		{"after a marker", "@revoked [Localhost]:" + port + " " + key},
 	} {
-		kh := knownHostsFile(t, "# A Comment", "", "[*]:"+port+" "+key, tc.line)
-		c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
-		before := s.accepted.Load()
-		r := caseRun(t, s, c)
-		wantNoConnection(t, tc.name, s, before, r)
-		if !strings.Contains(r.f.Detail, kh) || !strings.Contains(r.f.Detail, "line 4") {
-			t.Errorf("%s: detail %q does not name %s line 4", tc.name, r.f.Detail, kh)
+		for _, name := range names {
+			kh := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(kh, []byte("# A Comment\n\n[*]:"+port+" "+key+"\n"+tc.line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
+			before := s.accepted.Load()
+			r := caseRun(t, s, c)
+			wantNoConnection(t, tc.name, s, before, r)
+			if want := fmt.Sprintf("%q line 4", kh); !strings.Contains(r.f.Detail, want) {
+				t.Errorf("%s: detail %q does not name %s", tc.name, r.f.Detail, want)
+			}
 		}
 	}
 }
