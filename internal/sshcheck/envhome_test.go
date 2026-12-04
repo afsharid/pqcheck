@@ -184,3 +184,26 @@ func TestEnvHome(t *testing.T) {
 		}
 	}
 }
+
+// The refusal for an empty environment home, in both wordings: the
+// Windows text runs here too, not only on a Windows runner.
+func TestHomeMismatchUnsetWording(t *testing.T) {
+	old := scanGOOS
+	t.Cleanup(func() { scanGOOS = old })
+	cfg := filepath.Join(t.TempDir(), ".ssh", "config")
+	for _, tc := range []struct{ goos, what, vars string }{
+		{"linux", "refused: HOME is not set, but ssh reports", "not from HOME. "},
+		{"darwin", "refused: HOME is not set, but ssh reports", "not from HOME. "},
+		{"windows", "refused: HOME and USERPROFILE are not set, but ssh reports", "not from HOME and USERPROFILE. "},
+	} {
+		scanGOOS = tc.goos
+		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
+		got := homeMismatch([]string{cfg})
+		for _, want := range []string{tc.what, "not set", tc.vars, filepath.Dir(filepath.Dir(cfg))} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: message lacks %q:\n%s", tc.goos, want, got)
+			}
+		}
+	}
+}

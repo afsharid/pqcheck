@@ -32,7 +32,7 @@ func homeMismatch(paths []string) string {
 	env, name := envHome()
 	vars, unset := "HOME", "HOME is not set"
 	if scanGOOS == "windows" {
-		vars, unset = "HOME and USERPROFILE", "neither HOME nor USERPROFILE is set"
+		vars, unset = "HOME and USERPROFILE", "HOME and USERPROFILE are not set"
 	}
 	var homes []string
 	for _, p := range paths {
