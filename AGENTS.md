@@ -16,16 +16,21 @@ On Windows, where `make` is absent: `go vet ./... && go test ./... && go build .
 
 ## Evidence rule
 
-Every check returns a `finding.Finding` with one of three statuses.
+Every check returns a `finding.Finding` with one of four statuses.
 
-- `protected`: the check observed post-quantum protection. `Evidence` holds the
-  observed value: a negotiated group, an effective config line, a key header.
+- `protected`: the check observed post-quantum protection in use. `Evidence`
+  holds the observed value: a negotiated group, a key header, an observed state
+  that leaves no classical-only path.
+- `capable`: the check observed that the software can use, or is set to offer,
+  post-quantum protection, and observed no use of it. `Evidence` holds the
+  observed value: an effective config line, a listed algorithm.
 - `unprotected`: the check observed classical-only protection. `Evidence` holds
   the observed value.
 - `unknown`: the check could not observe either. This is a valid result. Return
   it whenever the tool is missing, the command fails or the output is unparsed.
 
-A version number alone supports `unknown` or `unprotected`, never `protected`.
+A version number alone supports `unknown` or `unprotected`, never `protected`
+or `capable`. A setting or a capability supports `capable`, never `protected`.
 A wrong `protected` harms the user more than a missing check does.
 
 ## Command contracts
