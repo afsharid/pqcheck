@@ -24,6 +24,9 @@ func looseDirRun(t *testing.T, r fixRun, fx Fixer, out *strings.Builder, home, d
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if fi, err := os.Stat(dir); err != nil || modeBits(fi.Mode()) != modeBits(mode) {
+		t.Skipf("the system did not set mode %04o on %s (%v)", modeBits(mode), dir, err)
+	}
 	before := snapshot(t, home)
 	out.Reset()
 	code := r.run(fx)
@@ -40,9 +43,16 @@ func looseDirRun(t *testing.T, r fixRun, fx Fixer, out *strings.Builder, home, d
 	}
 }
 
-// modeBits is mode as chmod writes it, the sticky bit included.
+// modeBits is mode as chmod writes it, the setuid, setgid and sticky
+// bits included.
 func modeBits(m os.FileMode) uint32 {
 	b := uint32(m.Perm())
+	if m&os.ModeSetuid != 0 {
+		b |= 0o4000
+	}
+	if m&os.ModeSetgid != 0 {
+		b |= 0o2000
+	}
 	if m&os.ModeSticky != 0 {
 		b |= 0o1000
 	}
@@ -67,7 +77,8 @@ func TestFixFakeLooseSSHDirRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX modes; Windows is out of scope (README)")
 	}
-	for _, mode := range []os.FileMode{0o770, 0o707, 0o777, 0o730 | os.ModeSticky, 0o777 | os.ModeSticky} {
+	// S10 of round S: the setuid and setgid bits are in the mode shown.
+	for _, mode := range []os.FileMode{0o770, 0o707, 0o777, 0o730 | os.ModeSticky, 0o777 | os.ModeSticky, 0o770 | os.ModeSetgid, 0o777 | os.ModeSetuid, 0o777 | os.ModeSetuid | os.ModeSetgid | os.ModeSticky} {
 		for _, r := range fixRuns {
 			t.Run(fmt.Sprintf("%04o/%s", modeBits(mode), r.name), func(t *testing.T) {
 				home, fx, out := setupFor(t, r)
