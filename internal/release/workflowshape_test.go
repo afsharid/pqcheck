@@ -90,7 +90,9 @@ var (
 //   - when sign is true, the job sign is signJobWant without its comment
 //     and blank lines, and a comment line in it holds no ${{;
 //   - the word secrets, in any case and comments included, appears only
-//     in the sign job, as often as in signJobWant.
+//     in the sign job, as often as in signJobWant;
+//   - no line holds a CR: readText has turned CRLF into LF, and YAML
+//     reads a CR on its own as a line break.
 //
 // A # line inside a run: | block is script text that Actions expands, so
 // the secrets count reads every line.
@@ -109,6 +111,11 @@ func workflowProblems(wf string, sign bool) []string {
 	seen := map[string]bool{}
 	for i, l := range strings.Split(wf, "\n") {
 		n := i + 1
+		// YAML reads a CR on its own as a line break; these checks split
+		// at LF only, so a CR could hide a line from them (Z1 of round Z).
+		if strings.Contains(l, "\r") {
+			bad("line %d: a CR that does not end a line, which YAML reads as a line break: %q", n, l)
+		}
 		inSign := job == "sign"
 		if !commentOrBlank(l) {
 			if strings.HasPrefix(strings.TrimLeft(l, " "), "\t") {
