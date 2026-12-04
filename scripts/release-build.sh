@@ -48,6 +48,11 @@ esac
 unset GOFLAGS GOEXPERIMENT GODEBUG GOARM GO386 GOMIPS GOMIPS64 GOPPC64 GORISCV64 GOWASM GOOS GOARCH
 export GOENV=off GOWORK=off GO111MODULE=on CGO_ENABLED=0 GOTOOLCHAIN="$tc"
 export GOAMD64=v1 GOARM64=v8.0 GOFIPS140=off GOFLAGS=-mod=readonly
+# Modules come from Go's default proxy and are checked against Go's
+# default checksum database, with no exceptions: the values go itself
+# uses when none is set (docs/FACTS.md, "Release build and toolchain").
+export GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org
+export GONOSUMDB= GOINSECURE= GOPRIVATE= GONOPROXY=
 
 got=$(go env GOVERSION)
 [ "$got" = "$tc" ] || die "go runs $got, want $tc"

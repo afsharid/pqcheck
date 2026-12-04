@@ -2115,6 +2115,17 @@ place that was skipped.
   a25bca518ea51f3aabe9ed5d867bb315830b3e2671ce967fcc3df87b2bfca6a7  pqcheck_windows_arm64.exe
   ```
 
+- Go's module source defaults (observed 2026-12-04 on this Mac, go1.27.4):
+  `env -i PATH="$PATH" HOME=/tmp/pqgohome GOENV=off GOTOOLCHAIN=local go env
+  GOPROXY GOSUMDB GONOSUMDB GOINSECURE GOPRIVATE GONOPROXY` prints
+  `https://proxy.golang.org,direct`, `sum.golang.org` and four empty
+  lines. `go help environment`: `GOPRIVATE, GONOPROXY, GONOSUMDB`
+  "Comma-separated list of glob patterns [...] of module path prefixes
+  that should always be fetched directly or that should not be compared
+  against the checksum database"; https://go.dev/ref/mod#private-modules.
+  `scripts/release-build.sh` exports these six values, so a caller's
+  `GOPROXY=off`, `GOSUMDB=off` or `GONOSUMDB=*` does not reach the build
+  (`TestReleaseBuildPinsModuleSources`).
 - actions/upload-artifact README (commit
   cf430e030ddbb5b0abf93d22962f4752f3646cd9, v7.0.2), "Permission Loss":
   "File permissions are not maintained during zipped artifact upload. All
