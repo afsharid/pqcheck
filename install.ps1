@@ -137,12 +137,15 @@ function Install-Pqcheck {
             }
         }
 
-        $text = [IO.File]::ReadAllText((Join-Path $tmp 'SHA256SUMS'))
-        # Like install.sh: count every two-field line naming this binary,
-        # then check that the one digest is lowercase hex.
+        # Decoded from the bytes, so a byte order mark stays in the text,
+        # and split on spaces and tabs only, so a CR stays in the name:
+        # like install.sh's awk, a BOM or CRLF file then matches no line.
+        # Count every two-field line naming this binary, then check that
+        # the one digest is lowercase hex.
+        $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $tmp 'SHA256SUMS')))
         $want = @()
         foreach ($line in $text.Split("`n")) {
-            $fields = $line.Split([char[]]" `t`r", [StringSplitOptions]::RemoveEmptyEntries)
+            $fields = $line.Split([char[]]" `t", [StringSplitOptions]::RemoveEmptyEntries)
             if ($fields.Count -eq 2 -and $fields[1] -ceq $name) { $want += $fields[0] }
         }
         if ($want.Count -ne 1) {

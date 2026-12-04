@@ -365,6 +365,17 @@ func TestInstallRefusesBadRelease(t *testing.T) {
 			sum := sha256.Sum256(r.files[host])
 			r.sums = []byte(hex.EncodeToString(sum[:]) + "  " + host + "\n" + strings.Repeat("z", 64) + "  " + host + "\n")
 		}, "no single line"},
+		// The release writes LF and no byte order mark; both scripts
+		// refuse a file that an editor or a transfer changed. A CR stays
+		// in the name, so no line names the binary.
+		{"CRLF line ends", func(r *fakeRelease, host string) {
+			r.sums = []byte(strings.ReplaceAll(string(r.sums), "\n", "\r\n"))
+		}, "no single line"},
+		// The binary's line comes first, so the mark stays in its digest.
+		{"byte order mark", func(r *fakeRelease, host string) {
+			sum := sha256.Sum256(r.files[host])
+			r.sums = []byte("\xef\xbb\xbf" + hex.EncodeToString(sum[:]) + "  " + host + "\n")
+		}, "not a SHA-256"},
 	}
 	for _, in := range installers(t) {
 		for _, c := range cases {
