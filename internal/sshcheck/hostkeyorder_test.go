@@ -147,8 +147,9 @@ func hkaResolve(t *testing.T, s *testServer, hka, kh string, extra ...string) (C
 }
 
 // (3) A host key algorithm x/crypto does not know, which the server lists
-// and ssh may negotiate: before the negotiated one in the client's order,
-// or of a key type known_hosts holds. The result is unknown and names it.
+// and ssh may negotiate: before the negotiated one in the client's order.
+// The result is unknown and names it. A known_hosts line of a sk type is
+// refused even earlier: the file is unknown before any connection.
 func TestVerifyDroppedHostKeyAlgorithmIsUnknown(t *testing.T) {
 	ed, sk := newEd25519(t), newSK(t)
 	s := startServerKeys(t, []ssh.Signer{sk, ed}, hybrid)
@@ -161,13 +162,17 @@ func TestVerifyDroppedHostKeyAlgorithmIsUnknown(t *testing.T) {
 	}{
 		{"set first", hka, knownHostsFile(t, edLine), "HostKeyAlgorithms " + hka + "\n", false},
 		{"set first, no scan", hka, knownHostsFile(t, edLine), "", true},
-		{"default list, known_hosts holds the type", defaultHostKeyAlgos, knownHostsFile(t, edLine, skLine), "", false},
 	} {
 		r := hkaRun(t, s, tc.hka, tc.kh, tc.cfg, tc.skip)
 		if r.f.Status != finding.Unknown || r.dials != 1 || !strings.Contains(r.f.Evidence, skEd25519) {
 			t.Errorf("%s: status %s, dials %d, evidence %q, detail %q; want unknown naming %s",
 				tc.name, r.f.Status, r.dials, r.f.Evidence, r.f.Detail, skEd25519)
 		}
+	}
+	r := hkaRun(t, s, defaultHostKeyAlgos, knownHostsFile(t, edLine, skLine), "", false)
+	if r.f.Status != finding.Unknown || r.dials != 0 || !strings.Contains(r.f.Evidence, skEd25519) {
+		t.Errorf("known_hosts holds a sk line: status %s, dials %d, evidence %q, detail %q; want unknown before connecting, naming %s",
+			r.f.Status, r.dials, r.f.Evidence, r.f.Detail, skEd25519)
 	}
 }
 

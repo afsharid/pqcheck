@@ -31,9 +31,13 @@ const khMaxPattern = 255
 // knownhosts.go parseLine).
 var khMarkers = []string{"@cert-authority", "@revoked"}
 
-// khKeyTypes are the key types pqcheck reads in a known_hosts line: plain
-// public key types OpenSSH (sshkey.c) and x/crypto (keys.go parsePubKey)
-// both parse. ssh-dss, ML-DSA and certificate types are left out
+// khKeyTypes are the key types pqcheck reads in a known_hosts line. The
+// rule: no key type pqcheck cannot offer in a handshake stays on the
+// list (x/crypto common.go supportedHostKeyAlgos, insecureHostKeyAlgos,
+// verify.go offerable). OpenSSH (sshkey.c) and x/crypto (keys.go
+// parsePubKey) must also parse the type the same way: the sk- types fail
+// both rules (a sk key's application string is read to a NUL by OpenSSH,
+// past it by x/crypto), and so do ssh-dss, ML-DSA and certificate types
 // (docs/FACTS.md "known_hosts line format").
 var khKeyTypes = []string{
 	ssh.KeyAlgoED25519,
@@ -41,8 +45,6 @@ var khKeyTypes = []string{
 	ssh.KeyAlgoECDSA384,
 	ssh.KeyAlgoECDSA521,
 	ssh.KeyAlgoRSA,
-	ssh.KeyAlgoSKED25519,
-	ssh.KeyAlgoSKECDSA256,
 }
 
 // khBadLine returns the 1-based number of the first line of data that
@@ -114,6 +116,11 @@ func khLine(l string) string {
 	key, err := ssh.ParsePublicKey(raw)
 	if err != nil || key.Type() != typ {
 		return "has a key that does not parse as its key type"
+	}
+	if !bytes.Equal(key.Marshal(), raw) {
+		// x/crypto accepts encodings it does not write back (an mpint
+		// with leading zero bytes); only the canonical bytes are read.
+		return "has a key that does not re-encode to the bytes it was read from"
 	}
 	return ""
 }
