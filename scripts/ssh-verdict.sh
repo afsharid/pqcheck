@@ -2,8 +2,9 @@
 # Prints "<label>: <status> (<evidence>)", the ssh.kex status `audit --json`
 # gives one client, and exits 0 when it is the wanted status.
 #
-# audit exits 1 when it finds something unprotected, so 0 and 1 are both
-# results; 2 or more (usage error, crash) fails. The audit output goes to a
+# audit exits 1 when it finds something unprotected and 4 when it finds
+# something unknown, so 0, 1 and 4 are results; 2, 3 or anything else
+# (usage error, crash) fails. The audit output goes to a
 # file and its exit code is read apart from any pipe, so the CI shells
 # (bash --noprofile --norc -e -o pipefail) do not stop before the line.
 #
@@ -21,8 +22,8 @@ set +e
 code=$?
 set -e
 echo "$label: audit exit $code"
-if [ "$code" -ge 2 ]; then
-	echo "$label: FAIL audit exit $code (2 or more is an error); its output:" >&2
+if [ "$code" -ne 0 ] && [ "$code" -ne 1 ] && [ "$code" -ne 4 ]; then
+	echo "$label: FAIL audit exit $code (only 0, 1 and 4 are results); its output:" >&2
 	cat "$out" >&2
 	exit 1
 fi
