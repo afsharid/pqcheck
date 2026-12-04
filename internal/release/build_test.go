@@ -36,11 +36,7 @@ esac
 // toolchain returns the toolchain line of go.mod, such as go1.27.4.
 func toolchain(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(repoFile(t, "go.mod"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, l := range strings.Split(string(b), "\n") {
+	for _, l := range strings.Split(readText(t, repoFile(t, "go.mod")), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "toolchain "); ok {
 			return v
 		}
@@ -142,11 +138,8 @@ func TestReleaseFilesAgree(t *testing.T) {
 	if !strings.Contains(string(repro), `files="`+strings.Join(names, " ")+` install.ps1 install.sh SHA256SUMS"`) {
 		t.Error("release-repro.sh does not compare the install scripts")
 	}
-	attr, err := os.ReadFile(repoFile(t, ".gitattributes"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(attr), "\ninstall.ps1 text eol=lf\n") {
+	attr := readText(t, repoFile(t, ".gitattributes"))
+	if !strings.Contains(attr, "\ninstall.ps1 text eol=lf\n") {
 		t.Error(".gitattributes does not keep install.ps1 at LF, so a Windows rebuild could differ")
 	}
 }
@@ -166,11 +159,7 @@ func TestReadmeInstallScriptCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	fp := ssh.FingerprintSHA256(key)
-	readme, err := os.ReadFile(repoFile(t, "README.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := string(readme)
+	r := readText(t, repoFile(t, "README.md"))
 	if !strings.Contains(r, fp) {
 		t.Errorf("README lacks the signing key fingerprint %s", fp)
 	}

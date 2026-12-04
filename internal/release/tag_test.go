@@ -72,11 +72,7 @@ func TestReleaseTagRule(t *testing.T) {
 
 // The workflow checks the tag with the same script, so the rule has one source.
 func TestReleaseWorkflowTagRule(t *testing.T) {
-	b, err := os.ReadFile(repoFile(t, filepath.Join(".github", "workflows", "release.yml")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wf := string(b)
+	wf := workflowFile(t, "release.yml")
 	if !strings.Contains(wf, `if ! sh scripts/release-tag.sh "$REF_NAME"; then`) {
 		t.Error(`release.yml does not check the tag with scripts/release-tag.sh`)
 	}
@@ -97,11 +93,8 @@ func TestFormulaVersion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the packaging script runs on Linux and macOS")
 	}
-	b, err := os.ReadFile(repoFile(t, filepath.Join("packaging", "homebrew", "pqcheck.rb.in")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "\n  version \"@VERSION@\"\n") {
+	b := readText(t, repoFile(t, filepath.Join("packaging", "homebrew", "pqcheck.rb.in")))
+	if !strings.Contains(b, "\n  version \"@VERSION@\"\n") {
 		t.Errorf("pqcheck.rb.in has no version line:\n%s", b)
 	}
 	_, args := packagingArgs(t)

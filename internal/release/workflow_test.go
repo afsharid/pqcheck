@@ -11,14 +11,22 @@ import (
 // workflow into jobs and a job into steps by indentation, as the files are
 // written: a job id at two spaces under "jobs:", a step at "      - ".
 
-// workflowFile returns one workflow's text.
-func workflowFile(t *testing.T, name string) string {
+// readText returns a text file's contents. Git may check the repository's
+// text files out with CRLF line ends on Windows (.gitattributes pins only
+// some of them); the tests compare text with LF line ends.
+func readText(t *testing.T, path string) string {
 	t.Helper()
-	b, err := os.ReadFile(repoFile(t, filepath.Join(".github", "workflows", name)))
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// workflowFile returns one workflow's text.
+func workflowFile(t *testing.T, name string) string {
+	t.Helper()
+	return readText(t, repoFile(t, filepath.Join(".github", "workflows", name)))
 }
 
 // job returns the lines of job id in wf, its header included.
@@ -104,6 +112,24 @@ func inOrder(t *testing.T, what, s string, want ...string) {
 		}
 		at += i + len(w)
 	}
+}
+
+// W1 of round S: the Windows runner checks the workflows out with CRLF line
+// ends, and job() found no job at all. A CRLF copy reads as the LF file.
+func TestReadTextCRLF(t *testing.T) {
+	lf := workflowFile(t, "ci.yml")
+	p := filepath.Join(t.TempDir(), "ci.yml")
+	if err := os.WriteFile(p, []byte(strings.ReplaceAll(lf, "\n", "\r\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readText(t, p)
+	if strings.Contains(got, "\r") {
+		t.Errorf("readText keeps CR in a CRLF file")
+	}
+	if got != strings.ReplaceAll(lf, "\r\n", "\n") {
+		t.Errorf("readText of a CRLF copy differs from the LF text")
+	}
+	job(t, got, "check")
 }
 
 // A2 of round 3: the macOS runner's ~/.ssh is writable by group or others.
