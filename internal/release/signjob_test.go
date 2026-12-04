@@ -138,15 +138,26 @@ func signJobProblems(wf string) []string {
 	); !ok {
 		bad("sign job: %q missing or not after %q", w, before)
 	}
-	// The secret is named once in the whole workflow, in the env of the
-	// one step that signs.
+	// The job runs on a tag push only, every step runs, and only the
+	// step that removes the key file has an if:, always().
+	if got, want := jobIf(sign), releaseIf+"\n        if: always()"; got != want {
+		bad("the sign job's if: lines are\n%s\nwant\n%s", got, want)
+	}
+	if rm, ok := stepText(sign, "remove the signing key file"); !ok || jobIf(rm) != "        if: always()" {
+		bad("the step that removes the signing key file does not have if: always()")
+	}
+	if strings.Contains(sign, "continue-on-error") {
+		bad("the sign job holds continue-on-error")
+	}
+	// The word secrets appears once in the whole workflow, in the env of
+	// the one step that signs.
 	if n := secretRefs(uncomment(wf)); n != 1 {
-		bad("%d secret references in release.yml, want 1", n)
+		bad("%d uses of secrets in release.yml, want 1", n)
 	}
 	if key, ok := stepText(sign, "sign SHA256SUMS (release key)"); !ok {
 		bad("the sign job has no step \"sign SHA256SUMS (release key)\"")
-	} else if !strings.Contains(key, "        env:\n          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n") {
-		bad("the signing step does not take the key from its env:\n%s", key)
+	} else if !strings.Contains(key, "        env:\n          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n") || secretRefs(key) != 1 {
+		bad("the signing step does not take the key, and only the key, from its env:\n%s", key)
 	}
 	if n := strings.Count(wf, "environment:"); n != 1 {
 		bad("%d environment references in release.yml, want 1 (the sign job)", n)

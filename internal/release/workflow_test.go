@@ -144,25 +144,30 @@ func findInOrder(s string, want ...string) (missing, before string, ok bool) {
 	return "", "", true
 }
 
-// secretRefs counts the secret references in s without its comments,
-// in the property form secrets.NAME and the index form secrets['NAME'].
+// secretRefs counts the uses of the word secrets in s without its
+// comments: the property form secrets.NAME, the index form
+// secrets['NAME'], the whole context as in toJSON(secrets), and
+// secrets: inherit.
 func secretRefs(s string) int {
 	return len(secretRef.FindAllString(uncomment(s), -1))
 }
 
-var secretRef = regexp.MustCompile(`\bsecrets\s*(\.|\[)`)
+var secretRef = regexp.MustCompile(`\bsecrets\b`)
 
 // jobIf returns the if: lines of job text j without comments, the job's
 // own and its steps', joined.
 func jobIf(j string) string {
 	var out []string
 	for _, l := range strings.Split(uncomment(j), "\n") {
-		if strings.HasPrefix(strings.TrimLeft(l, " "), "if: ") {
+		if ifKey.MatchString(l) {
 			out = append(out, l)
 		}
 	}
 	return strings.Join(out, "\n")
 }
+
+// ifKey matches a line whose key is if, quoted or not.
+var ifKey = regexp.MustCompile(`^\s*(- )?\s*["']?if["']?\s*:`)
 
 // W1 of round S: the Windows runner checks the workflows out with CRLF line
 // ends, and job() found no job at all. A CRLF copy reads as the LF file.

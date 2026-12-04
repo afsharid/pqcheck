@@ -21,10 +21,15 @@ func uncomment(s string) string {
 }
 
 // cutComment returns l up to a # that follows a blank outside quotes.
+// A backslash outside single quotes escapes the next byte, as in shell:
+// don\'t opens no quote and an escaped blank starts no comment.
 func cutComment(l string) string {
 	var q byte
+	blank := false
 	for i := 0; i < len(l); i++ {
 		c := l[i]
+		wasBlank := blank
+		blank = false
 		switch {
 		case q == '"' && c == '\\':
 			i++
@@ -32,10 +37,14 @@ func cutComment(l string) string {
 			if c == q {
 				q = 0
 			}
+		case c == '\\':
+			i++
 		case c == '\'' || c == '"':
 			q = c
-		case c == '#' && i > 0 && (l[i-1] == ' ' || l[i-1] == '\t'):
+		case c == '#' && wasBlank:
 			return strings.TrimRight(l[:i], " \t")
+		case c == ' ' || c == '\t':
+			blank = true
 		}
 	}
 	return l
