@@ -60,6 +60,9 @@ in CI on all three systems, and a classical-only test server yields `unprotected
 
 Done when: tests in a temporary home directory show `audit` unprotected →
 `fix --apply` → `audit` protected → `fix --undo` → file identical byte for byte.
+(Since the `capable` status, branch fix-pre-release, the audit after
+`fix --apply` is `capable`: a client preference is not a negotiated
+exchange. `scripts/fix-e2e.sh` and the CI fix steps check `capable`.)
 
 ## Phase 4 — Files, VPN, messaging, disk
 
