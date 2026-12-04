@@ -19,6 +19,29 @@ import (
 
 const raced = "# another program wrote this\n"
 
+// hookNames reports whether a hook's path argument names the test's file.
+// pqcheck may spell the config with forward slashes on Windows (as ssh -G
+// prints it), while the test builds it with filepath.Join.
+func hookNames(p, want string) bool {
+	return p == want
+}
+
+// W2 of round S: a hook that compares path strings must not miss the
+// config because of how its separators are spelled; the file it names may
+// not exist at that moment.
+func TestHookNames(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, ".ssh", "config")
+	for _, p := range []string{cfg, filepath.ToSlash(cfg), dir + "/./.ssh//config"} {
+		if !hookNames(p, cfg) {
+			t.Errorf("hookNames(%q, %q) = false", p, cfg)
+		}
+	}
+	if hookNames(filepath.Join(dir, ".ssh", "config2"), cfg) {
+		t.Errorf("hookNames matches another file")
+	}
+}
+
 // moveAway is a ReplaceFileW failure with ERROR_UNABLE_TO_MOVE_REPLACEMENT_2:
 // the config is moved to the backup name and the replacement stays where
 // it is. then, if set, runs after the move with the backup name.
@@ -82,7 +105,7 @@ func TestFixFakePutBackThenChanged(t *testing.T) {
 	onReplaceWith(t, moveAway(nil))
 	old := linkFile
 	linkFile = func(oldname, newname string) error {
-		if newname != cfg {
+		if !hookNames(newname, cfg) {
 			return old(oldname, newname)
 		}
 		return os.WriteFile(newname, []byte(raced), 0o600)
