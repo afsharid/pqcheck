@@ -615,17 +615,16 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 }
 
 // writeRecord writes an undo record under a temporary name that is not a
-// record's (recordStamp), synced, and then gives it its name with a hard
-// link, which fails when the name exists: a record is never overwritten,
-// and one cut short never carries a record's name. leftover names the
-// temporary file if pqcheck could not remove it.
+// record's (recordStamp), synced, and then gives it its name (linkNew): a
+// record is never overwritten, and one cut short never carries a record's
+// name. leftover names the temporary file if pqcheck could not remove it.
 func writeRecord(path string, data []byte) (leftover string, err error) {
 	dir := filepath.Dir(path)
 	tmp := filepath.Join(dir, ".partial-"+filepath.Base(path))
 	if err := createExcl(tmp, data, 0o600); err != nil {
 		return "", err
 	}
-	err = linkFile(tmp, path)
+	err = linkNew(tmp, path)
 	if rerr := os.Remove(tmp); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 		leftover = tmp
 	}
@@ -634,6 +633,28 @@ func writeRecord(path string, data []byte) (leftover string, err error) {
 	}
 	syncDir(dir)
 	return leftover, nil
+}
+
+// linkNew gives the file at tmp the name path, which must not exist. A
+// hard link does it and fails when the name exists. A file system without
+// hard links (exFAT, FAT32, some SMB, FUSE and VM shares) refuses the
+// link with another error; then, when path does not exist, a rename does
+// it. The rename would replace a file that appeared at path between the
+// check and the rename; that window is the cost of such a file system.
+// An existing name is never replaced: fs.ErrExist is returned as it is.
+// After a rename tmp no longer exists.
+func linkNew(tmp, path string) error {
+	err := linkFile(tmp, path)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if _, lerr := os.Lstat(path); !errors.Is(lerr, os.ErrNotExist) {
+		return err
+	}
+	if rerr := os.Rename(tmp, path); rerr != nil {
+		return fmt.Errorf("%v; renaming instead failed: %v", err, rerr)
+	}
+	return nil
 }
 
 // syncDir asks the system to make the names in dir durable. It is best

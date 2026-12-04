@@ -665,6 +665,12 @@ case has its own message, which names the backup and what to do by hand.
 (`.partial-config.<time>.json`), syncs it and only then gives it its name
 with a hard link, which fails when the name exists: a record is never
 overwritten, and one cut short by a crash never carries a record's name.
+On a file system without hard links (exFAT, FAT32, some SMB, FUSE and VM
+shares) the link fails with another error; then, when the name does not
+exist, a rename gives it. A record that appeared between that check and
+the rename would be replaced; an existing name is never replaced. Creating
+a config where there was none still needs a hard link: on such a file
+system that `--apply` is not written and exits 1.
 An undo record pqcheck does not accept (cut short, empty, another record
 version, a backup name other than the record's own `config.<time>.bak`, a
 mode with more than permission bits or, for a file that existed, without
