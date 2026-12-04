@@ -603,13 +603,29 @@ alone; `fix --undo` names the backup instead and exits 1. The file's
 identity is taken when `--undo` (or the rollback of step 4) reads it, not
 when `--apply` wrote it: a file swapped in between with the bytes pqcheck
 wrote is not told apart.
-So does an undo record or backup pqcheck does not accept: another record
+So does a backup pqcheck does not accept: a missing backup, one that is a
+symlink, is not yours (POSIX) or does not have the recorded digest. Each
+case has its own message, which names the backup and what to do by hand.
+
+`--apply` writes the undo record under a temporary name
+(`.partial-config.<time>.json`), syncs it and only then gives it its name
+with a hard link, which fails when the name exists: a record is never
+overwritten, and one cut short by a crash never carries a record's name.
+An undo record pqcheck does not accept (cut short, empty, another record
 version, a backup name other than the record's own `config.<time>.bak`, a
-backup that is a symlink, is not yours (POSIX) or does not have the
-recorded digest, or a mode with more than permission bits or, for a file
-that existed, without the owner's read bit (`--apply` refuses to write such
-a record). Without a backup it exits 1. Run it again to undo an earlier
-`--apply`.
+mode with more than permission bits or, for a file that existed, without
+the owner's read bit) is named in a warning and left in place, and
+`--undo` looks at the record before it. That older record applies only
+through the rules above: pqcheck writes only over the bytes a record
+names. When no record is usable, `--undo` exits 1 and names the newest
+run's backup to copy by hand.
+
+A file that already has the content it had before `--apply` (an undo that
+stopped after it put the file back) is already undone: `--undo` removes
+the backup and the record and exits 0. So is a file `--apply` created that
+is gone. A file `--apply` changed that is gone is not created again:
+`--undo` exits 1 and names the backup to copy by hand. Without a backup it
+exits 1. Run it again to undo an earlier `--apply`.
 
 Windows limits: pqcheck reads no ACL, so ownership of `.ssh`, `config`,
 `pqcheck-backup` and the backup is not checked there; the write is not

@@ -168,7 +168,11 @@ a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs
 or extended attributes. It leaves untouched a file whose content changed
 since --apply, or that was replaced after --undo read it; a file swapped in
-between with the bytes --apply wrote is not told apart.
+between with the bytes --apply wrote is not told apart. A file that already
+has its content from before --apply, or that --apply created and is gone,
+is already undone (exit 0); a changed file that is gone is not created
+again. An undo record pqcheck cannot use is named, kept, and the one before
+it is tried; each refusal names the backup to copy by hand.
 It checks the directories before it reads the undo record and restores only
 the file it checked. With --ssh it looks only in the home that client
 reports; if it reports none, --undo restores nothing and exits 1 (run it
