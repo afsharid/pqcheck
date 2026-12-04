@@ -51,14 +51,23 @@ func startServer(t *testing.T, kex ...string) *testServer {
 
 func startServerWith(t *testing.T, signer ssh.Signer, kex ...string) *testServer {
 	t.Helper()
-	s := &testServer{hostKey: signer.PublicKey()}
+	return startServerKeys(t, []ssh.Signer{signer}, kex...)
+}
+
+// startServerKeys starts a server with every host key in signers, listed
+// in that order; hostKey is the first.
+func startServerKeys(t *testing.T, signers []ssh.Signer, kex ...string) *testServer {
+	t.Helper()
+	s := &testServer{hostKey: signers[0].PublicKey()}
 	cfg := &ssh.ServerConfig{
 		Config:           ssh.Config{KeyExchanges: kex},
 		AuthLogCallback:  func(ssh.ConnMetadata, string, error) { s.auths.Add(1) },
 		NoClientAuth:     true,
 		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil },
 	}
-	cfg.AddHostKey(signer)
+	for _, signer := range signers {
+		cfg.AddHostKey(signer)
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

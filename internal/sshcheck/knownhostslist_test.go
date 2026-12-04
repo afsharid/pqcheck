@@ -31,6 +31,14 @@ import (
 // and the config file ssh is given holds cfgText.
 func khList(t *testing.T, s *testServer, key, value, cfgText string, skipPrescan bool) run {
 	t.Helper()
+	return resolveRun(t, s, key+" "+value+"\n", cfgText, skipPrescan)
+}
+
+// resolveRun runs Verify through Resolve: a fake ssh prints the server's
+// hostname and port, kexalgorithms with the hybrid, then lines, and the
+// config file ssh is given holds cfgText.
+func resolveRun(t *testing.T, s *testServer, lines, cfgText string, skipPrescan bool) run {
+	t.Helper()
 	host, port, _ := net.SplitHostPort(s.addr)
 	cfg := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(cfg, []byte(cfgText), 0o600); err != nil {
@@ -40,7 +48,7 @@ func khList(t *testing.T, s *testServer, key, value, cfgText string, skipPrescan
 		if args[0] == "-V" {
 			return "", "OpenSSH_test\n", nil
 		}
-		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid + "\n" + key + " " + value + "\n", "", nil
+		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid + "\n" + lines, "", nil
 	})
 	self, err := os.Executable()
 	if err != nil {
