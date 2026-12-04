@@ -35,12 +35,15 @@ sign() {
 	key=$1
 	dir=$2
 	need "$dir"
-	case $(ssh-keygen -y -f "$key" </dev/null 2>/dev/null | cut -d' ' -f1) in
+	# -P '' gives the empty passphrase: a key with a passphrase then fails
+	# at once. Without it ssh-keygen asks on /dev/tty even with stdin
+	# closed (docs/FACTS.md, "Release signature").
+	case $(ssh-keygen -y -P '' -f "$key" </dev/null 2>/dev/null | cut -d' ' -f1) in
 	ssh-ed25519) ;;
-	*) die "the signing key is not a readable Ed25519 private key" ;;
+	*) die "the signing key is not a readable Ed25519 private key without a passphrase" ;;
 	esac
 	rm -f "$dir/SHA256SUMS.sig"
-	ssh-keygen -q -Y sign -f "$key" -n "$ns" "$dir/SHA256SUMS" </dev/null >/dev/null 2>&1 ||
+	ssh-keygen -q -Y sign -P '' -f "$key" -n "$ns" "$dir/SHA256SUMS" </dev/null >/dev/null 2>&1 ||
 		die "ssh-keygen -Y sign failed"
 	[ -s "$dir/SHA256SUMS.sig" ] || die "no SHA256SUMS.sig written"
 	echo "release-sign: signed $dir/SHA256SUMS"

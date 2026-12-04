@@ -2088,6 +2088,18 @@ place that was skipped.
   to the PowerShell pipeline for input"; `<` gives "The '<' operator is
   reserved for future use." README's Windows check therefore runs
   `ssh-keygen` through `cmd /c`.
+- A signing key with a passphrase, under a pseudo terminal (`script`), in
+  a temporary directory with a made-up Ed25519 key (passphrase
+  `test-passphrase`), `SSH_AUTH_SOCK` unset. OpenSSH_10.5p1 on this Mac
+  and OpenSSH_10.0p2 Debian-7+deb13u4 (`golang:1.27`, `--network none`):
+  `ssh-keygen -y -f k </dev/null` and `ssh-keygen -q -Y sign -f k ...
+  </dev/null` print `Enter passphrase for "k":` on the terminal (on the
+  Mac they wait there until killed); `SSH_ASKPASS_REQUIRE=never` changes
+  nothing. With `-P ''` both exit 255 at once with `Load key "k":
+  incorrect passphrase supplied to decrypt private key` and print no
+  prompt. `scripts/release-sign.sh sign` passes `-P ''` and then exits 2
+  with `the signing key is not a readable Ed25519 private key without a
+  passphrase`; a key without a passphrase still signs.
 
 ### Install scripts (observed 2026-12-04)
 
