@@ -496,16 +496,19 @@ Limits:
   signed it (golang.org/x/crypto checks the signature, principal and validity
   period). Without such a line the identity is not checked and a hybrid result
   stays `unknown`.
-- ssh prints the known_hosts paths joined by spaces, unquoted. pqcheck
-  joins a part that does not start a path to the one before it, so a path
-  with a space is read as one. A path that is not absolute is never opened,
-  and it, or a rejoined path that exists but cannot be read, makes the result
-  `unknown` before any connection. A rejoined path that is missing counts as
-  a missing file (as the default `known_hosts2` usually is) when no shorter
-  join of its parts exists either; when one does, ssh could be reading
-  something else and the result is `unknown`. OpenSSH accepts `none` only as
-  the whole value, so a `none` beside another path is part of a path with a
-  space, and the result is `unknown`.
+- `ssh -G` prints the known_hosts paths joined by spaces, unquoted, so one
+  path with a space cannot be told from two paths. pqcheck joins a part that
+  does not start a path to the one before it. When that join exists on
+  disk, pqcheck reads it, and it must be a regular file pqcheck can open.
+  When it does not exist, it counts as a missing file only as OpenSSH's
+  default second file (`known_hosts2` after a `known_hosts` pqcheck read, or
+  `ssh_known_hosts2` after `ssh_known_hosts`) with no shorter join on disk;
+  any other missing join makes the result `unknown` before any connection,
+  because ssh could be reading another file, such as a relative path in its
+  working directory. A tab or a run of spaces in a known_hosts value, a path
+  that is not absolute, and a `none` beside another path (OpenSSH accepts
+  `none` only as the whole value) also make the result `unknown` before any
+  connection. A relative path is never opened.
 - known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
   lines it cannot parse. A skipped line (for example an `@revoked` entry in a
   form it does not read) plays no part in the check. A file with no line it

@@ -1263,28 +1263,69 @@ user, `TestClientHomeRealSSH` logged
 passed on both images. A Windows home with a space was not seen on a real
 runner; `TestDefaultKnownHosts` checks the string form only.
 
-`verify` (review 1, item 8): `ParseG` splits `userknownhostsfile` and
-`globalknownhostsfile` on white space, then joins a part that does not
-start a path (`~`, a `%` token, `none`, `/`; on Windows also a drive path,
-`\`, `__PROGRAMDATA__`) to the one before it with one space
-(`knownHostsList`, `internal/sshcheck/client.go`). A run of several spaces
-becomes one. A path that is not absolute after `~` expansion and, on
-Windows, `localPath` mapping is never opened and makes the result
-`unknown` before any connection; so does a rejoined path that exists but
-cannot be opened. A rejoined path that is missing counts as a missing file
-when no shorter join of its parts (`/home/a` for `/home/a b/...`) exists;
-pqcheck only `Lstat`s those absolute joins. When one exists, the result is
-`unknown` (round S, S1). OpenSSH accepts `none` in `UserKnownHostsFile`
-and `GlobalKnownHostsFile` only alone: "Allow \"none\" only in first
-position", an error otherwise
-([readconf.c L1472-L1479 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L1472-L1479)).
-A `none` part beside another part in `ssh -G` output is therefore part of
-a path with a space, and the result is `unknown` (round S, S2). With the default `A A2` form and no
-`known_hosts2`, a home with a space therefore reads `known_hosts` and goes
-on. Checked by
-`TestParseGKnownHostsRejoinsSpaces` (string forms above) and the
-loopback tests in `internal/sshcheck/knownhostspath_test.go`; not
-observed with a real client on a home with a space.
+`verify` (review 1, item 8; round U, U1): `ssh -G` prints each
+known_hosts list on one line, a space before every path and no quoting
+(`dump_cfg_strarray_oneline`,
+[readconf.c L3604-L3614](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L3604-L3614)
+and [L3769-L3770](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L3769-L3770) at V_10_2_P1). A path
+with a space therefore cannot be told from two paths: `"/a b/k"` and
+`/a b/k` print alike. A relative path is opened as it is, so relative to
+ssh's working directory: `ssh.c` only expands `~` and `%` tokens in
+`UserKnownHostsFile`
+([ssh.c L1583-L1594](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1583-L1594)), and every listed file
+goes to `load_hostkeys`
+([sshconnect.c L1013-L1016](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect.c#L1013-L1016)), which calls
+`fopen(path, "r")` and skips a file it cannot open
+([hostfile.c L286-L296](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L286-L296)). The default lists
+are `~/.ssh/known_hosts ~/.ssh/known_hosts2` and
+`<SSHDIR>/ssh_known_hosts <SSHDIR>/ssh_known_hosts2`
+([readconf.c L2911-L2931](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L2911-L2931); `pathnames.h`
+L29-L31 and L80-L82). Observed 2026-12-04 with `OpenSSH_10.0p2` in
+Docker `golang:1.27` (`--network none`): `UserKnownHostsFile "/x/a  b/k"
+/m rel` and `GlobalKnownHostsFile` with a tab in a quoted path print as
+`userknownhostsfile /x/a  b/k /m rel` and `globalknownhostsfile /g<TAB>t/ssh_known_hosts`
+(`od -c`): the run of spaces and the tab are printed as they are.
+
+pqcheck's rule (`knownHostsList`, `internal/sshcheck/client.go`;
+`knownHostsEntry` and `defaultSecondKnownHosts`,
+`internal/sshcheck/verify.go`):
+
+- The value is split at each single space, and a part that does not start
+  a path (`~`, a `%` token, `none`, `/`; on Windows also a drive path,
+  `\`, `__PROGRAMDATA__`) is joined to the one before it with one space.
+  Each entry keeps the white space `ssh -G` printed.
+- An entry with white space other than one space between parts (a tab, a
+  run of spaces, a space at either end) makes the result `unknown` before
+  any connection: `"/d/a  b/revoked"` read as `/d/a b/revoked` would skip
+  a real `@revoked` file.
+- A path that is not absolute after `~` expansion and, on Windows,
+  `localPath` mapping is never opened, read or `Lstat`ed, and makes the
+  result `unknown` before any connection.
+- A rejoined path that exists must be a regular file pqcheck can open;
+  otherwise `unknown`.
+- A rejoined path that does not exist counts as a missing file only when
+  no shorter absolute join of its parts exists (`/home/a` for
+  `/home/a b/...`; pqcheck only `Lstat`s those) and it is the entry before
+  it plus `2`, that entry is a regular file pqcheck read, and that entry's
+  last element is `known_hosts` in the user list or `ssh_known_hosts` in
+  the global list: OpenSSH's default second file. Any other missing
+  rejoined path makes the result `unknown`: `<kh> /missing rel` may be
+  `<kh>`, `/missing` and `rel`, where ssh reads `rel` from its working
+  directory (round U, U1 (a); S1 of round S had taken any missing join
+  with no shorter join as missing).
+- OpenSSH accepts `none` in `UserKnownHostsFile` and `GlobalKnownHostsFile`
+  only alone: "Allow \"none\" only in first position", an error otherwise
+  ([readconf.c L1472-L1479 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L1472-L1479)).
+  A `none` part beside another part in `ssh -G` output is therefore part
+  of a path with a space, and the result is `unknown` (round S, S2).
+
+With the default form and no `known_hosts2`, a home with a space
+therefore reads `known_hosts` and goes on; with neither file, the result
+is `unknown`. Checked by `TestParseGKnownHostsRejoinsSpaces` (string
+forms above), `TestDefaultSecondKnownHosts` (Linux, macOS and Windows
+forms, simulated GOOS) and the loopback tests in
+`internal/sshcheck/knownhostspath_test.go`; not observed with a real
+client on a home with a space.
 
 ### OpenSSL (read and observed 2026-12-03)
 

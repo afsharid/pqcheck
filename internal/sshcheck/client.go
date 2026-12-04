@@ -223,13 +223,19 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 
 // knownHostsList splits a UserKnownHostsFile or GlobalKnownHostsFile value
 // as `ssh -G` prints it: the paths joined by one space, unquoted, so a path
-// with a space in it splits on Fields (docs/FACTS.md "A home path with a
-// space"). A part that does not start a path (startsPath) is joined to the
-// one before it with one space. A first part that does not start a path
-// stays on its own; loadKnownHosts refuses it.
+// with a space in it splits too (docs/FACTS.md "A home path with a
+// space"). It splits at each single space and joins a part that does not
+// start a path (startsPath), an empty one included, to the one before it
+// with one space, so each entry keeps the white space ssh -G printed: a
+// tab or a run of spaces stays in it, and loadKnownHosts refuses it. A
+// first part that does not start a path stays on its own; loadKnownHosts
+// refuses it.
 func knownHostsList(value string) []string {
+	if value == "" {
+		return nil
+	}
 	var out []string
-	for _, p := range strings.Fields(value) {
+	for _, p := range strings.Split(value, " ") {
 		if len(out) > 0 && !startsPath(p) {
 			out[len(out)-1] += " " + p
 			continue
@@ -237,6 +243,13 @@ func knownHostsList(value string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// rawValue returns the value of an `ssh -G` line as printed: after the
+// key and one space, with only a CR at the end removed.
+func rawValue(line string) string {
+	_, v, _ := strings.Cut(strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t"), " ")
+	return v
 }
 
 // startsPath reports whether p can begin one known_hosts path: "~", a
@@ -281,9 +294,9 @@ func ParseG(out string) Client {
 		case "hostkeyalias":
 			c.HostKeyAlias = value
 		case "userknownhostsfile":
-			c.UserKnownHosts = knownHostsList(value)
+			c.UserKnownHosts = knownHostsList(rawValue(line))
 		case "globalknownhostsfile":
-			c.GlobalKnownHosts = knownHostsList(value)
+			c.GlobalKnownHosts = knownHostsList(rawValue(line))
 		case "revokedhostkeys":
 			c.RevokedHostKeys = value
 		case "requiredrsasize":

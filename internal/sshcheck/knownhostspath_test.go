@@ -109,9 +109,9 @@ func TestVerifyJoinedKnownHostsMissingIsUnknown(t *testing.T) {
 
 // S1 of round S. With a space in the home, ssh -G prints OpenSSH's default
 // pair ".../known_hosts .../known_hosts2" and pqcheck rejoins each. A
-// rejoined path that does not exist is a missing file, as an unsplit one
-// is, when no shorter join of its parts exists either; then ssh would read
-// nothing at any reading of the line.
+// missing known_hosts2 is a missing file, as an unsplit one is, when it
+// follows a known_hosts pqcheck read and no shorter join of its parts
+// exists (U1 of round U narrowed this to the default second file).
 func TestVerifyDefaultPairWithSpace(t *testing.T) {
 	s := startServer(t, hybrid)
 	dir := filepath.Join(t.TempDir(), "Jane Doe", ".ssh")
