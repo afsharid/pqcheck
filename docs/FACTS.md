@@ -2299,7 +2299,8 @@ place that was skipped.
     `brew audit`; `release-packaging.sh` writes the `version` line so the
     formula's version does not depend on that scan (`TestFormulaVersion`).
 - Release tags: `scripts/release-tag.sh` holds the one rule,
-  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`; the release workflow's
+  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$` (after the
+  hyphen, dot-separated identifiers, none empty); the release workflow's
   "mode and version" step and `release-packaging.sh` call it
   (`TestReleaseTagRule`, `TestReleaseWorkflowTagRule`).
 

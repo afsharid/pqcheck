@@ -16,4 +16,6 @@ nl='
 case $1 in
 *"$nl"*) exit 1 ;;
 esac
-printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+# After the hyphen: identifiers of letters and digits, separated by
+# single dots (rc1, rc.1); an empty one (rc..1, rc., .rc) is refused.
+printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
