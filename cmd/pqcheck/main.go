@@ -52,6 +52,9 @@ Usage:
       Prints the pqcheck version, the Go release it was built with and the
       system and architecture. Also --version. Writes no file and opens no
       network connection.
+  pqcheck help, or -h, -help or --help anywhere before --, or help right
+      after a command (pqcheck verify help), prints this text. Elsewhere
+      help is an argument: pqcheck verify ssh help contacts a host named help.
 
 Statuses: protected means pqcheck observed post-quantum protection in use
 (a negotiated hybrid group, a key header, or a state that leaves no
@@ -305,13 +308,19 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// wantsHelp reports whether args ask for help before any "--".
+// wantsHelp reports whether args, the arguments after a command, ask for
+// help: "help" as the first of them, or -h, -help or --help anywhere
+// before "--". Elsewhere "help" is an argument, such as the host of
+// verify ssh or verify tls.
 func wantsHelp(args []string) bool {
+	if len(args) > 0 && args[0] == "help" {
+		return true
+	}
 	for _, a := range args {
 		switch a {
 		case "--":
 			return false
-		case "-h", "-help", "--help", "help":
+		case "-h", "-help", "--help":
 			return true
 		}
 	}
@@ -326,6 +335,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "audit", "verify", "fix", "version":
+		// "verify help" asks for help; "verify ssh help" names a host.
 		if wantsHelp(args[1:]) {
 			return printUsage(stdout, stderr)
 		}

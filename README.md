@@ -128,8 +128,11 @@ Output that could not be written turns `fix`'s 0 into 2; 1 and 3 stay, as
 they say more. A closed standard output (a pipe whose reader quit, as in
 `pqcheck audit | head -1`) is such output: every command reports it with
 exit 2 (or `fix`'s 1 or 3) instead of being ended by `SIGPIPE`, and
-`fix --apply` still finishes its rollback first. `--help` after any
-command prints the usage and exits 0, or 2 when it could not be written.
+`fix --apply` still finishes its rollback first. `pqcheck help`, `-h`,
+`-help` or `--help` anywhere before `--`, and `help` right after a command
+(`pqcheck verify help`) print the usage and exit 0, or 2 when it could not
+be written. Anywhere else `help` is an argument: `pqcheck verify ssh help`
+and `pqcheck verify tls help` contact a host named `help`.
 
 ## Statuses
 

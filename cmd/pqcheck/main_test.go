@@ -364,3 +364,18 @@ func TestHelpWordOnlyAfterCommand(t *testing.T) {
 		}
 	}
 }
+
+// The help rule of item 10 is stated in --help and README.
+func TestHelpWordDocumented(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	if want := "help is an argument: pqcheck verify ssh help contacts a host named help."; !strings.Contains(flat(usage), want) {
+		t.Errorf("--help lacks %q", want)
+	}
+	if want := "`pqcheck verify ssh help` and `pqcheck verify tls help` contact a host named `help`."; !strings.Contains(flat(string(readme)), want) {
+		t.Errorf("README lacks %q", want)
+	}
+}
