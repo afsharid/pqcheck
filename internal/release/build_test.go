@@ -184,3 +184,38 @@ func TestReadmeInstallScriptCheck(t *testing.T) {
 		}
 	}
 }
+
+// Item 16 of round 3: where modules come from and how they are checked is
+// pinned to Go's defaults, whatever the caller's environment says. Every
+// go call release-build.sh makes must see these values.
+func TestReleaseBuildPinsModuleSources(t *testing.T) {
+	_, log := fakeBuild(t,
+		"GOPROXY=off", "GOSUMDB=off", "GONOSUMDB=*", "GOINSECURE=*",
+		"GOPRIVATE=*", "GONOPROXY=*")
+	want := []string{
+		"GOPROXY=https://proxy.golang.org,direct",
+		"GOSUMDB=sum.golang.org",
+		"GONOSUMDB=",
+		"GOINSECURE=",
+		"GOPRIVATE=",
+		"GONOPROXY=",
+	}
+	calls := strings.Split(strings.TrimSpace(log), "\n\n")
+	if len(calls) < 7 {
+		t.Fatalf("%d go calls, want go env and six go build:\n%s", len(calls), log)
+	}
+	for _, c := range calls {
+		lines := strings.Split(c, "\n")
+		for _, w := range want {
+			found := false
+			for _, l := range lines[1:] {
+				if l == w {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s: no %s\n%s", lines[0], w, c)
+			}
+		}
+	}
+}
