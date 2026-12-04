@@ -9,6 +9,28 @@ import (
 	"strings"
 )
 
+// AbsentOnPath reports whether PATH positively shows no file named name
+// (name.exe on Windows): PATH is set, every entry is absolute (IsAbs), and
+// in each one stat'ing name says it does not exist (Missing). A relative,
+// empty or network entry, or a name that is there but could not be stat'ed
+// or run, is not that observation.
+func AbsentOnPath(s System, name string) bool {
+	sep := ":"
+	if s.GOOS == "windows" {
+		sep, name = ";", name+".exe"
+	}
+	path := s.Getenv("PATH")
+	if path == "" {
+		return false
+	}
+	for _, dir := range strings.Split(path, sep) {
+		if !IsAbs(s, dir) || !Missing(s.Path(filepath.Join(dir, name))) {
+			return false
+		}
+	}
+	return true
+}
+
 // Executables returns the executables named name (name.exe on Windows) in
 // the absolute PATH entries of s (IsAbs), in PATH order, each file once
 // (compared through symlinks), at most max. Other PATH entries, relative or

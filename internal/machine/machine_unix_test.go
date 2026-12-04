@@ -5,6 +5,8 @@ package machine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +73,27 @@ func TestRunTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("returned after %v", d)
+	}
+}
+
+// A stat that fails for want of permission is no observation of absence.
+func TestMissingNeedsNotExist(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	if Missing(filepath.Join(locked, "x")) {
+		t.Fatal("Missing under a directory that cannot be searched")
+	}
+	if !Missing(filepath.Join(dir, "x")) {
+		t.Fatal("not Missing for a name that does not exist")
+	}
+	if Missing(dir) {
+		t.Fatal("Missing for a directory that exists")
 	}
 }
