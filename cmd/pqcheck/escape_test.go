@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,5 +63,20 @@ func TestWriteErrorEscaped(t *testing.T) {
 		if rawControl(errOut.String()) || !strings.Contains(errOut.String(), `/dev/\x1b[31mtty\u202e: broken`) {
 			t.Errorf("%q: stderr %q", args, errOut.String())
 		}
+	}
+}
+
+// G2 of round S: --help states exit 1 of fix as README does.
+func TestUsageFixExitOneMatchesReadme(t *testing.T) {
+	const phrase = "or no backup or no usable undo record to undo"
+	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(string(b)), " "), phrase) {
+		t.Fatalf("README.md no longer says %q", phrase)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(usage), " "), "rolled back, "+phrase+", 2 usage error") {
+		t.Errorf("usage does not say %q for fix exit 1", phrase)
 	}
 }
