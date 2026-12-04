@@ -2253,6 +2253,8 @@ place that was skipped.
     "The recommended schema version is **1.28.0** (1.12.0 is also
     accepted)"; `doc/manifest/README.md` L10-L21 lists 1.28.0, 1.12.0,
     1.10.0, 1.9.0, 1.7.0 and marks 1.0.0 to 1.6.0 "(deprecated)".
+    <https://github.com/microsoft/winget-pkgs/blob/51991f3f7b55c7086315acacdfab4f2dc7b30267/doc/ValidationFailureGuide.md#L71-L75>,
+    <https://github.com/microsoft/winget-pkgs/blob/51991f3f7b55c7086315acacdfab4f2dc7b30267/doc/manifest/README.md#L10-L21>.
   - microsoft/winget-cli commit 794d29b57265de6508aae1fefb41839b7e7a1006,
     `schemas/JSON/manifests/v1.12.0/manifest.installer.1.12.0.json`
     L55-L70: `InstallerType` allows `portable`; `portable` is absent from
@@ -2262,13 +2264,20 @@ place that was skipped.
     validated against the three 1.12.0 schemas (Python `jsonschema` in
     Docker `python:3-slim`); a copy without `InstallerSha256` was rejected
     ("'InstallerSha256' is a required property").
-  - microsoft/winget-cli tag v1.11.510,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.12.0/manifest.installer.1.12.0.json#L55-L70>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.12.0/manifest.defaultLocale.1.12.0.json>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.12.0/manifest.version.1.12.0.json>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.2.0/manifest.installer.1.2.0.json#L67>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.1.0/manifest.installer.1.1.0.json>.
+  - microsoft/winget-cli tag v1.11.510 (commit
+    cf4eb460366da3319c6f4eddd20a907c1fe266dd, from `git ls-remote`),
     `src/AppInstallerCommonCore/Public/winget/ManifestCommon.h` L45-L51:
     the newest manifest version it names is `s_ManifestVersionV1_10 =
     "1.10.0"`. The CI runner's winget is v1.11.510, so its schema header
     warning (see "Release and CI workflows, third run") is expected with
     1.12.0 too; not observed. The release workflow's tolerance for exit
     -1978335192 with that one warning per file stays.
+    <https://github.com/microsoft/winget-cli/blob/cf4eb460366da3319c6f4eddd20a907c1fe266dd/src/AppInstallerCommonCore/Public/winget/ManifestCommon.h#L45-L51>.
 - winget-pkgs puts manifests under the lower-case first letter of the
   identifier, for example `manifests/m/Microsoft/PowerShell/<version>`;
   pqcheck's go to `manifests/a/afsharid/pqcheck/<version>`.
@@ -2283,12 +2292,18 @@ place that was skipped.
   - `Library/Homebrew/ast_constants.rb` L10-L17,
     `FORMULA_COMPONENT_PRECEDENCE_LIST`: `url`, `mirror`, `version`,
     `sha256`, in that order; `pqcheck.rb.in` puts `version` between `url`
-    and `sha256`.
+    and `sha256`. <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/ast_constants.rb#L10-L17>.
   - `Library/Homebrew/resource_auditor.rb` L77-L90 runs every `audit_*`
     method unless `--only`/`--except` leaves it out, and L93-L108
     `audit_version` reports "`version #{version_text}` is redundant with
     version scanned from URL" when `Version.detect` on the URL gives the
-    same text; neither depends on `--strict` or on the tap.
+    same text; neither depends on `--strict` or on the tap. L97-L101
+    report another problem first only for a core or GitHub Packages
+    formula whose version is not an OCI tag
+    (`github_packages.rb` L81, `^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`);
+    `0.1.0` and `0.1.0-rc.2` are OCI tags.
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/resource_auditor.rb#L77-L108>,
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/github_packages.rb#L81>.
   - `Library/Homebrew/version.rb` L383 `NUMERIC_WITH_DOTS`, L392
     `PRERELEASE_SUFFIX` (`alpha`, `beta`, `pre`, `rc`, case-insensitive),
     L468-L472 a `StemParser` for `.../archive/v2.074.0-rc1.tar.gz`;
@@ -2298,6 +2313,8 @@ place that was skipped.
     scanned one, and `brew audit` may call it redundant. No workflow runs
     `brew audit`; `release-packaging.sh` writes the `version` line so the
     formula's version does not depend on that scan (`TestFormulaVersion`).
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/version.rb#L383-L392>, <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/version.rb#L468-L472>,
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/test/version_spec.rb#L716-L717>.
 - Release tags: `scripts/release-tag.sh` holds the one rule,
   `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$` (after the
   hyphen, dot-separated identifiers, none empty); the release workflow's
