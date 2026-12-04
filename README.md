@@ -570,7 +570,10 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
    client reports the home and as Go's `filepath.EvalSymlinks` resolves it;
    that resolution gives long names, so `C:\PROGRA~1` counts as
    `C:\Program Files`. A symlinked dotfiles setup is therefore not edited.
-2. Copies the file to `.ssh/pqcheck-backup/config.<UTC time>.bak` with the
+2. Checks an existing `.ssh` once more (a plain directory, yours and, on
+   POSIX, not writable by group or others), so a `.ssh` replaced or
+   loosened since the first checks gets no file. Then copies the file to
+   `.ssh/pqcheck-backup/config.<UTC time>.bak` with the
    same permission bits, and writes an undo record beside it, with the
    SHA-256 digest of the original and of what it writes. An existing
    `pqcheck-backup` must be a plain directory and, on POSIX, yours and not

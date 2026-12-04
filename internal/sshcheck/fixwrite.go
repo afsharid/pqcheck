@@ -504,6 +504,22 @@ func mkdirOwn(dir string) (bool, error) {
 	return true, os.Chmod(dir, 0o700)
 }
 
+// checkSSHDir: an existing .ssh is a plain directory owned by the current
+// user and, on POSIX, not writable by group or others (looseDir). write
+// and undoChecks apply it as their last look before they create or
+// restore anything there; Apply and Undo checked it before, but .ssh may
+// have been replaced or its mode changed since.
+func checkSSHDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil || !plainDir(fi.Mode()) || !ownedByMe(fi) {
+		return fmt.Errorf("%w: %s is not a plain directory owned by the current user", errUnsafe, dir)
+	}
+	if why := looseDir(dir); why != "" {
+		return fmt.Errorf("%w: %s", errUnsafe, why)
+	}
+	return nil
+}
+
 // checkBackupDir: the backup directory is a plain directory and, on POSIX,
 // owned by the current user and not writable by group or others. Windows
 // ownership and ACLs are not checked (README).
@@ -607,6 +623,11 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 	beforeWrite(sshDir)
 	if m.CreatedDir, err = mkdirOwn(sshDir); err != nil {
 		return m, "", "", err
+	}
+	if !m.CreatedDir {
+		if err := checkSSHDir(sshDir); err != nil {
+			return m, "", "", err
+		}
 	}
 	bdir := filepath.Join(sshDir, backupDir)
 	if m.CreatedBackupDir, err = mkdirOwn(bdir); err != nil {
@@ -1302,19 +1323,18 @@ func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err err
 }
 
 // undoChecks applies the directory rules before any undo record is read:
-// .ssh a plain directory owned by the current user, the home resolvable
+// .ssh per checkSSHDir, the home resolvable
 // and not a Windows system directory (systemHome), and the backup
 // directory per checkBackupDir. found is false when .ssh or the backup
 // directory does not exist: there is nothing to undo there.
 func undoChecks(path string) (found bool, err error) {
 	sshDir := filepath.Dir(path)
 	bdir := filepath.Join(sshDir, backupDir)
-	fi, err := os.Lstat(sshDir)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(sshDir); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil || !plainDir(fi.Mode()) || !ownedByMe(fi) {
-		return true, fmt.Errorf("%w: %s is not a plain directory owned by the current user", errUnsafe, sshDir)
+	if err := checkSSHDir(sshDir); err != nil {
+		return true, err
 	}
 	if _, err := os.Lstat(bdir); errors.Is(err, os.ErrNotExist) {
 		return false, nil
