@@ -228,10 +228,9 @@ version number is not an observation, and a policy, preference or flag may
 turn the default off; pqcheck reads none of them. Brave, Chromium, Opera
 and Vivaldi are listed with their version and `unknown`. A browser is
 never `protected` or `capable`. With no browser found there is one
-`browser.none` finding, `unknown`; it is absent on Linux when no place was
-skipped, and on Windows when the registry was read and `ProgramFiles`,
-`ProgramFiles(x86)` and `LOCALAPPDATA` are all set. On macOS it is never
-absent: Safari comes with the system. To see what a browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
+`browser.none` finding, `unknown`. It is never absent, on any system: a
+browser outside the known places (and Safari on macOS) is not ruled out,
+so it counts toward the exit code. To see what a browser really negotiates, open https://pq.cloudflareresearch.com/ in it.
 
 ## `audit` for OpenSSL, files, VPN, disk and messaging
 
@@ -257,7 +256,9 @@ Each finding below without an automatic fix links its guide in
   and every file readable; plugin identities, encrypted identity files
   and a default under an empty or relative home directory are `unknown`.
   `age` itself runs only with `--version`. Absent when no `PATH` entry
-  has an `age` (every entry absolute) and no location has a file.
+  has an `age` (every entry absolute) and every location was resolved and
+  has no file (its variable unset with no default, or the file does not
+  exist).
   [Guide](docs/guides/age.md).
 - `files.gnupg`: the first `gpg` on PATH lists the public keys of
   `$GNUPGHOME` or `~/.gnupg` with options observed to write no file and
@@ -274,7 +275,12 @@ Each finding below without an automatic fix links its guide in
   unreadable `common.conf`, or `public-keys.d/pubring.db`), a `gpg` whose
   version line is not exactly `gpg (GnuPG) X.Y.Z`, and an empty or
   relative home directory are `unknown`. No `gpg` is absent when every
-  `PATH` entry is absolute and none has one. [Guide](docs/guides/gnupg.md).
+  `PATH` entry is absolute, none has a `gpg` or a `gpg2`, and the GnuPG
+  home does not exist: `$GNUPGHOME` when set, else `~/.gnupg`, on Windows
+  `%APPDATA%\gnupg` with no `HomeDir` registry value under
+  `Software\GNU\GnuPG` (current user, local machine, and its 32-bit view).
+  Only the home itself is looked at. A home that cannot be resolved or
+  looked at stays counted. [Guide](docs/guides/gnupg.md).
 - `vpn.wireguard`: the first `wg` on PATH, run only as `wg show` with
   `WG_HIDE_KEYS=always`, so keys print as `(hidden)`, and as
   `wg show interfaces`. Only interface names
@@ -288,7 +294,11 @@ Each finding below without an automatic fix links its guide in
   No `wg` is absent when every `PATH` entry is absolute and none has one,
   and the app that brings no `wg` to `PATH` is not there either
   (`/Applications/WireGuard.app` on macOS, `%ProgramFiles%\WireGuard` on
-  Windows). [Guide](docs/guides/wireguard.md).
+  Windows). On Linux it also needs `/etc/wireguard`, `/run/wireguard` and
+  `/var/run/wireguard` not to exist (looked at, never listed or read) and
+  no interface in `/sys/class/net` whose `uevent` has
+  `DEVTYPE=wireguard`; a place that cannot be read stays counted.
+  [Guide](docs/guides/wireguard.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),
   `manage-bde -status` for the system drive (Windows; needs an
@@ -306,7 +316,8 @@ Each finding below without an automatic fix links its guide in
   `unknown`. iMessage is absent when `/System/Applications/Messages.app`
   does not exist; Signal when every place was looked in and has nothing
   (no `dpkg-query`, or one that exits 1 for the package; no snap; no
-  Flatpak; an absolute home). [Guide](docs/guides/messaging.md).
+  Flatpak; an absolute home; on Linux also no `signal-desktop` in any
+  `PATH` entry, every entry absolute). [Guide](docs/guides/messaging.md).
 
 Each program runs by absolute path (`openssl`, `age`, `gpg` and `wg`: found
 on PATH; the others at a fixed path) with fixed arguments, a minimal environment, closed standard input, a 10 second timeout and a 1 MiB

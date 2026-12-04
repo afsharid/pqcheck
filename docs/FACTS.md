@@ -2411,6 +2411,57 @@ Sources:
   matching signal-desktop` for a package that is not installed).
 - Where each check looks: the sections above for ssh, OpenSSL, age,
   GnuPG, WireGuard, browsers and messaging.
+- GnuPG home, `common/homedir.c` at gnupg commit
+  [52c687ba](https://github.com/gpg/gnupg/blob/52c687ba11736fe51c461b1e8f9f79370d792365/common/homedir.c)
+  (read 2026-12-04): `default_homedir` takes `getenv ("GNUPGHOME")`; on
+  Windows, when that is empty, it reads the registry value `HomeDir`
+  under `gnupg_registry_dir ()` with `read_w32_registry_string (NULL, …)`
+  ("This is deprecated"), and without one `standard_homedir ()`, which is
+  `w32_shgetfolderpath (NULL, CSIDL_APPDATA|CSIDL_FLAG_CREATE, …)` plus
+  `"\\" my_gnupg_dirname ()` (`gnupg` by default), or `<rootdir>\home`
+  for a portable install; elsewhere `my_fixed_default_homedir ()`
+  (`~/.gnupg`). `configure.ac` at the same commit:
+  `AC_DEFINE_UNQUOTED(GNUPG_REGISTRY_DIR, "Software\\\\GNU\\\\GnuPG", …)`;
+  `gnupg_registry_dir` replaces its last part only when a valid
+  `gpgconf.ctl` names another `gnupg`. libgpg-error `src/w32-reg.c` at
+  commit
+  [79418698](https://github.com/gpg/libgpg-error/blob/79418698dab3e5aabf73b762426d15903d69bdda/src/w32-reg.c):
+  "A NULL for root is an alias for HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE
+  in turn", also for a missing value ("Try to fallback to HKLM also for a
+  missing value"), opened with `KEY_READ` in the caller's own registry
+  view. Microsoft,
+  [Registry Redirector](https://learn.microsoft.com/en-us/windows/win32/winprog64/registry-redirector):
+  "HKEY_LOCAL_MACHINE\Software is redirected to
+  HKEY_LOCAL_MACHINE\Software\Wow6432Node" for 32-bit programs;
+  [Registry Keys Affected by WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys):
+  `HKEY_CURRENT_USER\SOFTWARE` is "Shared". So pqcheck reads `HomeDir`
+  under `HKCU\Software\GNU\GnuPG`, `HKLM\SOFTWARE\GNU\GnuPG` and
+  `HKLM\SOFTWARE\WOW6432Node\GNU\GnuPG`, the last for a 32-bit gpg.
+- WireGuard on Linux: `/etc/wireguard` from wg-quick(8) and
+  `/run/wireguard`, `/var/run/wireguard` from `src/ipc-uapi-unix.h` (both
+  in "WireGuard" above). Linux
+  [`drivers/net/wireguard/device.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireguard/device.c)
+  at v6.12 (SHA-256
+  `e853dcb1c31b0fb95766d68eabab2273cde9c4cc84a6bc85c08dafe2e7b39ba6`),
+  line 272 `static const struct device_type device_type = { .name =
+  KBUILD_MODNAME };` and line 300 `SET_NETDEV_DEVTYPE(dev,
+  &device_type);`, with `wireguard-y := main.o` in its `Makefile`;
+  `drivers/base/core.c` line 2662 `add_uevent_var(env, "DEVTYPE=%s",
+  dev->type->name);`. Observed in Docker (`pq-wg`, Debian bookworm,
+  kernel `7.2.12-orbstack`, `--network none --cap-add NET_ADMIN`): after
+  `ip link add wg9 type wireguard`, `/sys/class/net/wg9/uevent` held
+  `DEVTYPE=wireguard`, `INTERFACE=wg9`, `IFINDEX=2`; `lo` had no
+  `DEVTYPE` line. A test binary of internal/wgcheck run there gave
+  `noLinuxWG=true` with `/etc/wireguard` and `/run/wireguard` removed,
+  `false` with wg9 present and `true` again after `ip link del wg9`.
+  No place was dropped for lack of a source.
+- Signal Desktop's executable is `signal-desktop`: the apt index
+  `https://updates.signal.org/desktop/apt/dists/xenial/main/Contents-amd64`
+  (fetched 2026-12-04, Release `Date: Thu, 03 Dec 2026 03:33:36 +0000`,
+  SHA-256
+  `de8f67f57db983c8124ae3aa77f320768416dac27537d933be09dc3af3ce81c3`)
+  lists `opt/Signal/signal-desktop` in package `signal-desktop` and no
+  file under `usr/bin/`.
 
 Rule (AGENTS.md, "Evidence rule"): an `unknown` finding sets `Absent`
 only on a positive observation that the item is not installed, and an
@@ -2418,19 +2469,44 @@ absent item does not count toward the exit code. `machine.Missing` is
 that observation for one path: `errors.Is(err, fs.ErrNotExist)` from
 `os.Stat`; a permission error or any other error is not. A name is
 absent from PATH (`machine.AbsentOnPath`) only when PATH is non-empty,
-every entry is absolute (`filepath.IsAbs`) and the name (with `.exe` on
-Windows) is Missing in every entry. An empty or relative entry, an unset
-variable, a skipped place or a failed command keeps the finding counted.
-Per check: ssh with no client found in the PATH and the fixed client
-places (on Windows only with `SystemRoot` and `ProgramFiles` set);
-openssl, gpg with no binary on PATH; age with no binary, no identity
-file, no recipient and no encrypted file seen; wg with no `wg` on PATH
-and, on macOS, `/Applications/WireGuard.app` Missing, on Windows
-`%ProgramFiles%\WireGuard` Missing; browsers with no known browser in
-the known places, Linux and Windows only (macOS ships Safari); Signal
-when every place looked at says not installed (dpkg-query exit 1 with
-no `ii` line, or no dpkg-query; snap and Flatpak directories Missing);
-iMessage when Messages.app is Missing. Disk encryption is never absent.
+every entry is absolute (`machine.IsAbs`: on Windows a drive path only)
+and the name (with `.exe` on Windows) is Missing in every entry. An empty
+or relative entry, an unset variable, a skipped place or a failed command
+keeps the finding counted.
+Per check:
+- ssh: no client found in the PATH and the fixed client places (on
+  Windows only with `SystemRoot` and `ProgramFiles` set).
+- openssl: no `openssl` on PATH.
+- age: no `age` on PATH, and each identity location either has no
+  variable and no default (`errNotSet`) or names a file that is Missing.
+  A location that cannot be resolved (empty or relative home, relative or
+  network variable), a file that cannot be read, an encrypted or PEM file,
+  a file with no identity and a file with identities all keep it counted.
+  Recipients and encrypted data files are not looked at.
+- gpg: no `gpg` and no `gpg2` on PATH, and the GnuPG home Missing (stat
+  of the home itself, nothing inside it is read): `$GNUPGHOME` when set;
+  otherwise `~/.gnupg` under an absolute home; on Windows
+  `%APPDATA%\gnupg`, and only when the registry reader returned "does not
+  exist" for `HomeDir` under each of the three keys above. A home that is
+  unset, relative or a network path, a stat or registry error other than
+  "does not exist", or no registry reader keeps it counted.
+- wg: no `wg` on PATH; on macOS `/Applications/WireGuard.app` Missing; on
+  Windows `%ProgramFiles%\WireGuard` Missing under an absolute
+  `ProgramFiles`; on Linux `/etc/wireguard`, `/run/wireguard` and
+  `/var/run/wireguard` Missing (stat only, never listed), and
+  `/sys/class/net` listed without error with no `<interface>/uevent`
+  holding the line `DEVTYPE=wireguard` (a `uevent` that does not exist is
+  skipped; any other read error keeps it counted).
+- browsers: never. No browser in the known places is the absence of a
+  whole class, and a browser outside them (or Safari on macOS) is not
+  ruled out, so `browser.none` always counts.
+- Signal on Linux: dpkg-query exit 0 or 1 with no `ii` line, or no
+  dpkg-query (Missing); `/snap/signal-desktop/current/meta/snap.yaml` and
+  both Flatpak directories Missing under an absolute home; and no
+  `signal-desktop` on PATH. On macOS and Windows: every place looked at
+  Missing.
+- iMessage: Messages.app Missing.
+- Disk encryption: never.
 `verify` never sets `Absent`.
 
 ## Unverified
@@ -2548,9 +2624,23 @@ Check each before relying on it.
   non-default UserProgramFiles), its Windows uninstall registry key, and
   whether the installed release used the electron-builder rules read on
   the main branch, and who publishes the Snap and Flatpak packages.
-  A Signal Desktop installed in such a place (an AppImage, say) is
-  reported absent, so it does not count toward exit 4; the same holds for
-  a browser outside the known places. Its finding is `unknown` either way.
+  A Signal Desktop installed in such a place (an AppImage, say) and not
+  on PATH as `signal-desktop` is reported absent, so it does not count
+  toward exit 4. Its finding is `unknown` either way. Whether the deb's
+  maintainer scripts link `/usr/bin/signal-desktop` was not checked (its
+  file list has nothing under `usr/bin/`).
+- GnuPG on Windows: the absent rule is covered by unit tests with a fake
+  registry reader only; no Windows runner observed it. Not handled: a
+  portable install or a `gpgconf.ctl` that renames the registry key or the
+  home, and a `CSIDL_APPDATA` folder that differs from `%APPDATA%`
+  (pqcheck reads the variable, GnuPG asks the shell). Reading the 32-bit
+  view at its physical path `WOW6432Node` is what Microsoft calls
+  reserved; a change there would show as a read error or a value, which
+  keeps the finding counted, or as "does not exist" while a value exists,
+  which would not.
+- WireGuard on Linux with a wireguard-tools build whose `RUNSTATEDIR` is
+  neither `/run` nor `/var/run`, and a wireguard-go interface whose socket
+  lies elsewhere: not looked for.
 - The registry value `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
   `SystemRoot`: its name, REG_SZ type and `C:\Windows` value were observed
   on one runner image only (run 47214958555, "Disk encryption: Windows
