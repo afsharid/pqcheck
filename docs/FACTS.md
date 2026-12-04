@@ -1709,7 +1709,7 @@ Sources for each rule:
 | No upper case in a plain host field. | `match_hostname` lowercases patterns ([match.c L194](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L194)) | case-sensitive |
 | Each pattern at most 255 bytes. | A pattern of 1023 bytes or more makes the list match nothing ([match.c L147-L149](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L147-L149)) | no limit |
 | A pattern is `[a-z0-9._*?-]+`, a bare IPv6 address (`[0-9a-f:.]`, no zone, no wildcard), or `[X]:P` with X one of those and P decimal 1-65535, no leading zero, not 22. A `:` outside brackets is refused unless the pattern is an IPv6 address. | ssh looks up `host` for port 22 and `[host]:port` otherwise; a pattern is a glob over that string (`match_pattern` [match.c L57-L113](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L57-L113)) | `newHostnameMatcher`: `[` → `net.SplitHostPort`; otherwise `SplitHostPort`, falling back to port 22 (L291-L302), so `host:2222` names port 2222 to x/crypto and a literal string to ssh; `[host]:22` matches in x/crypto and never in ssh |
-| Wildcards. | `*` matches any run, also empty (`match_pattern`) | `wildcardMatch` (L78-L107): a final `*` does not match an empty rest, so x/crypto matches a subset; a bare pattern matches port 22 only (`hostPattern.match` L109-L111) while ssh's glob may also match `[host]:port`, a subset again |
+| Wildcards: at most two `*` a pattern, and never `**` next to each other, in a bare pattern and in the host part of a bracketed one. | `*` matches any run, also empty (`match_pattern`) | `wildcardMatch` (L78-L107) is a backtracking glob: at every `*` it retries the rest against every suffix of the name, so its cost grows with the star count and the name's length (measured below); a final `*` does not match an empty rest, so x/crypto matches a subset; a bare pattern matches port 22 only (`hostPattern.match` L109-L111) while ssh's glob may also match `[host]:port`, a subset again |
 | Line at most 4096 bytes. | no limit | `bufio.Scanner` fails on a line over 64 KiB |
 
 A sk- key would fail the table even if an algorithm for it could be
@@ -1725,6 +1725,16 @@ signing key` (measured in `TestKnownHostsAgainstRealSSH`, below).
 `@revoked` is global in x/crypto (`IsRevoked` L171-L179, keyed by the key)
 and per host in OpenSSH; x/crypto revokes more, which errs towards not
 `protected`.
+
+Bounds on the match cost: the name known_hosts is searched for is at most
+253 bytes (a DNS name's bound, RFC 1035), a file at most 128 KiB
+(`khMaxName`, `khMaxFile`). A longer name or file is `unknown` before
+connecting, and the match itself answers `unknown` when it outlives the
+verifier's time limit (`khCall`). Measured on the macOS host
+(`TestKnownHostsMatchWorstCase`, 2026-12-05): a 129,393-byte file of
+255-byte `*a*a…b` patterns (the split that backtracks most), 15 a line,
+against a 253-byte name — 1.02 s and 0.99 s for the two calls the
+verifier makes, against the default 10 s limit.
 
 Measured: the hashed form `ssh-keygen -H` writes. In `golang:1.27`
 (`OpenSSH_10.0p2 Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm`

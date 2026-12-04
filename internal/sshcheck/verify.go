@@ -312,13 +312,26 @@ func knownHostsFiles(c Client, i int, v string) ([]string, string) {
 	return parts, ""
 }
 
+// khMaxName is the longest name known_hosts is searched for, in bytes:
+// a DNS name's bound (RFC 1035). Above it the wildcard match cost is not
+// bounded.
+const khMaxName = 253
+
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	// OpenSSH lowercases the host name (sshconnect.c ssh_login) and
 	// HostKeyAlias (ssh.c) before it looks them up.
-	kh := knownHosts{name: net.JoinHostPort(asciiLower(hostname), port)}
+	host := asciiLower(hostname)
+	kh := knownHosts{name: net.JoinHostPort(host, port)}
 	if c.HostKeyAlias != "" {
 		// OpenSSH looks the alias up without the port.
-		kh.name = net.JoinHostPort(asciiLower(c.HostKeyAlias), "22")
+		host = asciiLower(c.HostKeyAlias)
+		kh.name = net.JoinHostPort(host, "22")
+	}
+	if len(host) > khMaxName {
+		why := fmt.Sprintf("the name known_hosts is searched for is %d bytes; a DNS name is at most %d (RFC 1035)", len(host), khMaxName)
+		kh.seen = why + ", so the host key was not checked"
+		kh.fail = why + "; the wildcard match cost is not bounded above that bound"
+		return kh
 	}
 	var files []string
 	var data [][]byte
@@ -431,38 +444,62 @@ func knownHostsEntry(c Client, p string) (string, []byte, bool, string) {
 	return local, data, true, ""
 }
 
+// khCall runs the knownhosts callback so the caller's deadline cuts a
+// slow wildcard match: the callback does not take a context. A cut call
+// keeps matching on its own goroutine until it finishes; the file, name
+// and pattern bounds keep that short (docs/FACTS.md "known_hosts line
+// format").
+func khCall(ctx context.Context, cb func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- cb() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // knownTypes returns the key types known_hosts holds for the host. It asks
-// with a throwaway key, which matches nothing.
-func (kh knownHosts) knownTypes() []string {
+// with a throwaway key, which matches nothing. slow is true when the
+// match did not finish within ctx.
+func (kh knownHosts) knownTypes(ctx context.Context) (types []string, slow bool) {
 	if kh.cb == nil {
-		return nil
+		return nil, false
 	}
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	probe, err := ssh.NewPublicKey(pub)
 	if err != nil {
-		return nil
+		return nil, false
+	}
+	err = khCall(ctx, func() error { return kh.cb(kh.name, &net.TCPAddr{IP: net.IPv4zero}, probe) })
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, true
 	}
 	var ke *knownhosts.KeyError
-	if err := kh.cb(kh.name, &net.TCPAddr{IP: net.IPv4zero}, probe); errors.As(err, &ke) {
+	if errors.As(err, &ke) {
 		var out []string
 		for _, k := range ke.Want {
 			if !slices.Contains(out, k.Key.Type()) {
 				out = append(out, k.Key.Type())
 			}
 		}
-		return out
+		return out, false
 	}
-	return nil
+	return nil, false
 }
 
-func (kh knownHosts) check(remote net.Addr, key ssh.PublicKey) hostCheck {
+func (kh knownHosts) check(ctx context.Context, remote net.Addr, key ssh.PublicKey) hostCheck {
 	if kh.cb == nil {
 		return hostCheck{khUnchecked, "host key not checked: " + kh.note}
 	}
-	err := kh.cb(kh.name, remote, key)
+	err := khCall(ctx, func() error { return kh.cb(kh.name, remote, key) })
+	if errors.Is(err, context.DeadlineExceeded) {
+		return hostCheck{khUnchecked, "the known_hosts match did not finish within the verifier's time limit"}
+	}
 	var ke *knownhosts.KeyError
 	var re *knownhosts.RevokedError
 	switch {
@@ -677,13 +714,25 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 
+	timeout := v.Timeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	kh := loadKnownHosts(c, hostname, port)
 	if kh.fail != "" {
 		f.Evidence = kh.seen
 		f.Detail = kh.fail + "; it connected nowhere"
 		return f
 	}
-	known := kh.knownTypes()
+	known, slow := kh.knownTypes(ctx)
+	if slow {
+		f.Evidence = fmt.Sprintf("the known_hosts search for the host did not finish within %s", timeout)
+		f.Detail = "the known_hosts match cost is bounded (docs/FACTS.md \"known_hosts line format\") but the match ran out of time; it connected nowhere"
+		return f
+	}
 	sshOrder := sshHostKeyOrder(c.HostKeys, known, c.hkaProven)
 	hostKeys := hostKeyOrder(c.HostKeys, known, c.hkaProven)
 	if len(c.HostKeys) > 0 && len(hostKeys) == 0 {
@@ -693,12 +742,6 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 
-	timeout := v.Timeout
-	if timeout == 0 {
-		timeout = 10 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	dial := v.Dial
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
@@ -725,7 +768,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		HostKeyAlgorithms: hostKeys,
 		HostKeyCallback: func(_ string, remote net.Addr, key ssh.PublicKey) error {
 			seen = key
-			hc = kh.check(remote, key)
+			hc = kh.check(ctx, remote, key)
 			hc = applyHostKeyRules(c, key, hc)
 			return errStop
 		},

@@ -27,6 +27,17 @@ const khMaxLine = 4096
 // (match.c match_pattern_list, sub[1024]).
 const khMaxPattern = 255
 
+// khMaxStars is the most "*" one host pattern may hold, and two stars may
+// never stand next to each other. x/crypto's wildcardMatch is a
+// backtracking glob (knownhosts.go L78-L107); the bound keeps a bounded
+// file and name's match short (docs/FACTS.md "known_hosts line format").
+const khMaxStars = 2
+
+// khMaxFile is the largest known_hosts file pqcheck reads, in bytes. With
+// the pattern and name bounds it keeps one match under a second on a
+// slow machine (docs/FACTS.md "known_hosts line format").
+const khMaxFile = 128 << 10
+
 // khMarkers are the markers pqcheck reads (hostfile.c check_markers,
 // knownhosts.go parseLine).
 var khMarkers = []string{"@cert-authority", "@revoked"}
@@ -163,6 +174,8 @@ func khHosts(h string) string {
 			return "has a negated host pattern"
 		case len(p) > khMaxPattern:
 			return fmt.Sprintf("has a host pattern longer than %d bytes", khMaxPattern)
+		case khStars(p) != "":
+			return khStars(p)
 		case p[0] == '[':
 			if why := khBracketed(p); why != "" {
 				return why
@@ -174,6 +187,17 @@ func khHosts(h string) string {
 		case !khBare(p):
 			return "has a host pattern with a character pqcheck does not read"
 		}
+	}
+	return ""
+}
+
+// khStars says why the "*" wildcards in p break the bound, or returns "".
+func khStars(p string) string {
+	if strings.Contains(p, "**") {
+		return `has a host pattern with "*" next to "*"`
+	}
+	if n := strings.Count(p, "*"); n > khMaxStars {
+		return fmt.Sprintf("has a host pattern with %d \"*\", more than %d", n, khMaxStars)
 	}
 	return ""
 }

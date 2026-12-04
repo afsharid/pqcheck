@@ -1,8 +1,14 @@
 package sshcheck
 
 import (
+	"context"
+	"net"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -71,6 +77,87 @@ func TestVerifyKnownHostsLongNameIsUnknown(t *testing.T) {
 		wantNoConnection(t, tc.name, fx.s, before, r)
 		if !strings.Contains(r.f.Evidence, "253") {
 			t.Errorf("%s: evidence %q does not give the name limit", tc.name, r.f.Evidence)
+		}
+	}
+}
+
+// The match listens to the verifier's time limit: an artificially slow
+// callback is cut when ctx runs out and the result is unknown, never
+// protected. The callback waits on stop, closed by the test.
+func TestKnownHostsMatchListensToTimeout(t *testing.T) {
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	kh := knownHosts{name: "[localhost]:22",
+		cb: func(string, net.Addr, ssh.PublicKey) error { <-stop; return nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, slow := kh.knownTypes(ctx); !slow {
+		t.Error("knownTypes did not report the slow match")
+	}
+	if hc := kh.check(ctx, &net.TCPAddr{}, newEd25519(t).PublicKey()); hc.state != khUnchecked ||
+		!strings.Contains(hc.note, "did not finish") {
+		t.Errorf("check: state %v, note %q; want khUnchecked naming the time limit", hc.state, hc.note)
+	}
+}
+
+// The same cut end to end: a verifier whose time is already gone gets
+// unknown with no connection and the reason in the evidence.
+func TestVerifyKnownHostsMatchOutOfTime(t *testing.T) {
+	fx := newKHFixture(t, hybrid)
+	kh := writeCase(t, khCase{content: "[*]:" + fx.port + " " + fx.key + "\n"})
+	c := Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
+	v := Verifier{Timeout: time.Nanosecond,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, fx.s.addr)
+		}}
+	f := v.VerifyClient(context.Background(), "test-host", c)
+	if f.Status != finding.Unknown || fx.s.accepted.Load() != 0 ||
+		!strings.Contains(f.Evidence, "did not finish") || !strings.HasSuffix(f.Detail, "; it connected nowhere") {
+		t.Errorf("status %s, accepted %d, evidence %q, detail %q; want unknown, no connection, the time limit named",
+			f.Status, fx.s.accepted.Load(), f.Evidence, f.Detail)
+	}
+}
+
+// Worst case at the bounds: a file of khMaxFile bytes whose lines hold
+// the longest patterns (khMaxPattern bytes, khMaxStars stars, the split
+// that backtracks most), against the longest name (khMaxName bytes). The
+// measured time is logged and must stay comfortably under the verifier's
+// default 10s limit.
+func TestKnownHostsMatchWorstCase(t *testing.T) {
+	if testing.Short() {
+		t.Skip("worst-case measurement")
+	}
+	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, newEd25519(t).PublicKey()), "x ")
+	pat := "*a*" + strings.Repeat("a", khMaxPattern-4) + "b" // 255 bytes, two stars
+	if len(pat) != khMaxPattern || strings.Count(pat, "*") != khMaxStars {
+		t.Fatalf("boundary pattern %q is not at the bounds", pat)
+	}
+	var pats []string
+	for len(strings.Join(append(pats, pat), ",")) < khMaxLine-len(key)-2 {
+		pats = append(pats, pat)
+	}
+	line := strings.Join(pats, ",") + " " + key + "\n"
+	var b strings.Builder
+	for b.Len()+len(line) <= khMaxFile {
+		b.WriteString(line)
+	}
+	kh := writeCase(t, khCase{content: b.String()})
+	if n, why := khBadLine([]byte(b.String())); n != 0 {
+		t.Fatalf("the bounded file must pass the format check: line %d %s", n, why)
+	}
+	cb, err := knownhosts.New(kh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := "[" + strings.Repeat("a", khMaxName) + "]:22"
+	for _, what := range []string{"knownTypes probe", "host key check"} {
+		k := newEd25519(t).PublicKey()
+		start := time.Now()
+		_ = cb(addr, &net.TCPAddr{IP: net.IPv4zero}, k)
+		got := time.Since(start)
+		t.Logf("%s: %d bytes, %d patterns/line, %d-byte name: %v", what, b.Len(), len(pats), khMaxName, got)
+		if got > 8*time.Second {
+			t.Errorf("%s took %v; the match must stay comfortably under the default 10s limit", what, got)
 		}
 	}
 }
