@@ -2108,6 +2108,15 @@ place that was skipped.
   linux/arm/v7 images on this arm64 Mac) crashed while printing errors
   (exit 134 or 139, `qemu: uncaught target signal 11`); the crash is
   qemu's, not the script's. Windows itself is tested in CI only.
+  Re-run at commit deca5bb with PowerShell 7.7.0 (the linux-arm64 tarball
+  of the PowerShell v7.7.0 release, in a `debian:12` image, `--network
+  none`): a plain local install, one through `/abs/hop` (an absolute,
+  then a relative redirect) and one from `http://localhost` installed;
+  a redirect to `http://redirect.invalid/...` was refused before
+  connecting, a redirect loop stopped with `more than 10 redirects`, an
+  uppercase digest gave `is not a SHA-256`, a second line with a bad
+  digest gave `no single line`, a missing binary gave `HTTP 404`; each
+  refusal said `nothing installed` and left the install directory empty.
 
 ### Packaging (read and observed 2026-12-04)
 
@@ -2136,6 +2145,64 @@ place that was skipped.
   `toolchain` line; the Homebrew binary is therefore not expected to equal
   the release binary. `Library/Homebrew/formula.rb` defines
   `std_go_args(output: bin/name, ldflags: nil, gcflags: nil, tags: nil)`.
+
+### Release and CI workflows, first run (observed 2026-12-04, commit ffaf289)
+
+Release run <https://github.com/afsharid/pqcheck/actions/runs/47232971789> and CI run <https://github.com/afsharid/pqcheck/actions/runs/47232971677>, both on the merge of ffaf289 into
+`main`'s e732ff2. Log lines are from each job's plain log.
+
+- Build job 144704596794, `ubuntu-26.04` image, `go version go1.27.4
+  linux/amd64` (line 150): `SHA256SUMS` for v0.0.0 (lines 232-237) equals,
+  on all six lines, the one in "Release build and toolchain" above. On
+  this Mac (darwin/arm64, go1.27.4), `sh scripts/release-build.sh v0.0.0
+  <empty dir>` at commit 1c50f72 gave the same six lines again (`diff`
+  printed nothing).
+- Install job 144709028159, Windows image `windows-2025-vs2026`
+  20261129.326.1 (lines 17-18):
+  - Git for Windows' `ssh-keygen` (`OpenSSH_10.6p1, OpenSSL 3.5.9 29 Sep
+    2026`, line 187) printed `Good "pqcheck-release" signature` (line 188)
+    and `Signature verification failed: incorrect signature` for a
+    changed `SHA256SUMS` (lines 189, 191).
+  - `cmd /c "C:\Windows\System32\OpenSSH\ssh-keygen.exe -Y verify ... <
+    SHA256SUMS"` from Windows PowerShell 5.1 printed `Good
+    "pqcheck-release" signature` (lines 195, 209); `Get-FileHash` gave
+    `9E08E3C6...A9CB` (line 210), the `pqcheck_windows_amd64.exe` line of
+    `SHA256SUMS`.
+  - `Invoke-RestMethod <url>/install.ps1 | Invoke-Expression` installed
+    under Windows PowerShell 5.1.26100.33822 (lines 232, 240) and
+    PowerShell 7.6.10 (lines 252, 263-267), as did running the file under
+    PowerShell 7.6.10. All three copies, fetched from `http://127.0.0.1`
+    by the `Invoke-WebRequest -OutFile` of that install.ps1, had no
+    `Zone.Identifier` stream (lines 289-291).
+  - winget at `C:\Users\runneradmin\AppData\Local\Microsoft\WindowsApps\winget.exe`
+    (line 335), version `v1.11.510` (line 336). `winget validate
+    --manifest` on the three 1.28.0 manifests printed `Manifest validation
+    succeeded with warnings.` (line 379) and one `Manifest Warning: The
+    schema header URL does not match the expected pattern. Value: #
+    yaml-language-server:
+    $schema=https://aka.ms/winget-manifest.<type>.1.28.0.schema.json Line:
+    1, Column: 25` per file (lines 380-382), and exited -1978335192
+    (0x8A150028, line 384). The workflow accepts that code only with that
+    warning and no other.
+- Install job 144709028147, `macos-26-arm64` image (line 17), Homebrew
+  7.0.17 (line 260): with a local tap and `brew tap homebrew/core
+  --force` (cloning from 00:12:33.9, line 283, to 00:15:28.3, line 285,
+  about 3 minutes), the formula built from source with Homebrew's go
+  1.27.4 bottle (`go build -ldflags=-s -w -s -w -X main.version=v0.0.0
+  ./cmd/pqcheck`, built in 9 seconds) and `brew test` printed `pqcheck
+  v0.0.0 (go1.27.4 darwin/arm64)` (lines 349-351). The job passed.
+- macOS `/bin/sh` is `GNU bash, version 3.2.57(1)-release` on this Mac.
+  `LC_ALL=en_US.UTF-8 /bin/sh -c 'case AAAA in *[!0-9a-f]*) echo reject;;
+  *) echo ACCEPT;; esac'` prints `ACCEPT`: under that locale a bracket
+  range follows collation, so `[a-f]` takes uppercase A to E. CI's
+  macOS check job 144704597198 failed on it
+  (`TestPackagingRefusesBadInput/uppercase_source_sha256`, line 830).
+  Every POSIX script that checks a pattern now sets `LC_ALL=C` first.
+- CI's Windows check job 144704596885 runs `go test` from `pwsh.EXE`
+  (lines 192, 197). Every `powershell` (5.1) install subtest failed with
+  `Get-FileHash is missing` (lines 726, 734, ...), while the `pwsh`
+  subtests passed. install.ps1 now hashes with
+  `System.Security.Cryptography.SHA256`.
 
 ## Unverified
 
@@ -2294,23 +2361,36 @@ Check each before relying on it.
   (such as the WireGuard apps for macOS and Windows without `wg` on PATH,
   or commercial VPN clients) are not judged.
 
-- Release workflow, not run yet (nothing is pushed): winget's presence on
-  `windows-latest`; whether `winget install --manifest` accepts an
-  `http://127.0.0.1` `InstallerUrl` and needs `LocalManifestFiles`;
+- Release workflow, not yet seen to pass: whether `winget install
+  --manifest` accepts an `http://127.0.0.1` `InstallerUrl` and needs
+  `LocalManifestFiles` (the first run stopped at `winget validate`);
   whether the local-tap formula installs in Homebrew's default API mode
   (the mode a user's `brew install` uses), with `depends_on "go" =>
   :build` resolved without a local homebrew/core tap; whether
   `scripts/install-e2e.sh` passes on the linux/amd64 `ubuntu-latest`
-  runner; whether `Invoke-RestMethod` returns the
-  script as a string for `application/octet-stream` under PowerShell 5.1
-  and 7; whether the Windows rebuild gives the same `SHA256SUMS`.
-- Whether a file written by `Invoke-WebRequest -OutFile` (as `install.ps1`
-  does) carries a `Zone.Identifier` stream (Mark of the Web), and how
+  runner (the first run's build job did not have that step yet);
+  whether the Windows rebuild gives the same `SHA256SUMS` (the first run
+  skipped it after the winget failure).
+- Why `winget validate` v1.11.510 warns about the 1.28.0 schema header.
+  One guess, without evidence: the client knows an older newest schema
+  than 1.28.0. The manifests keep `ManifestVersion: 1.28.0`.
+- Why Windows PowerShell 5.1 started from pwsh did not find
+  `Get-FileHash`. The likely cause, not confirmed: the child inherits
+  PowerShell 7's `PSModulePath` and loads the wrong
+  `Microsoft.PowerShell.Utility`. The tests keep `PSModulePath` as it is.
+- install.ps1 since commit deca5bb (its own redirect loop over
+  `HttpWebRequest`, `\z` anchors, the .NET hash) has run only under
+  PowerShell 7.7.0 in a linux/arm64 container with the Windows check
+  patched out; Windows PowerShell 5.1 and Windows are tested in CI only.
+- Whether a copy install.ps1 fetches from `https://github.com` carries a
+  `Zone.Identifier` stream (only `http://127.0.0.1` downloads were
+  checked, and by the older `Invoke-WebRequest` code), and how
   SmartScreen treats an unsigned pqcheck.exe.
 - How Gatekeeper treats a pqcheck binary downloaded with a web browser
   (with `com.apple.quarantine`); README only says the system may warn or
   refuse.
-- Which Windows builds ship an OpenSSH `ssh-keygen` with `-Y verify` at
+- Which Windows builds other than the `windows-2025-vs2026` runner image
+  ship an OpenSSH `ssh-keygen` with `-Y verify` at
   `C:\Windows\System32\OpenSSH\ssh-keygen.exe`.
 - Whether `gh release download` fetches a draft release by its tag.
 - The SHA-256 of GitHub's source tarball for a tag is known only once the
