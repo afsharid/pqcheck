@@ -437,8 +437,10 @@ func TestFixFakeUndoChain(t *testing.T) {
 		t.Fatalf("apply: %d\n%s", code, out)
 	}
 	first, _ := os.ReadFile(cfg)
-	// Make it classical again by hand, then apply a second time.
-	second := strings.Replace(string(first), "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,", "KexAlgorithms ", 1)
+	// Make it classical again by hand, then apply a second time. The hand
+	// edit also adds a comment, so it is neither what apply 1 wrote nor
+	// the original (a file with the original's bytes is already undone).
+	second := strings.Replace(string(first), "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,", "KexAlgorithms ", 1) + "# by hand\n"
 	writeCfg(t, home, second)
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("apply 2: %d\n%s", code, out)
