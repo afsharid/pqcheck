@@ -1014,10 +1014,14 @@ func (fx Fixer) leftover(path string) {
 // version 2, naming target, the backup config.<time>.bak of its own file
 // name (no path), the sha256 of the original, and permission bits only.
 // A newer record that is not (cut short, empty, from another version) is
-// left in place and named in warns, and the one before it is looked at;
-// that older record applies only through restore, which writes only over
-// the bytes it names. When records exist and none is accepted, the error
-// is errRecord. Nothing is changed.
+// left in place and named in warns. The one before it is looked at only
+// when that --apply made no backup or its backup holds the bytes target
+// has now (it stopped before it changed target); otherwise that --apply
+// may have changed target, and going back to an older record would skip
+// it, so the error is errRecord and names the backup (unusedRecord). An
+// older record applies only through restore, which writes only over the
+// bytes it names. When records exist and none is accepted, the error is
+// errRecord. Nothing is changed.
 func latestRecord(target string) (m manifest, rec string, warns []string, err error) {
 	bdir := filepath.Join(filepath.Dir(target), backupDir)
 	entries, err := os.ReadDir(bdir)
@@ -1043,11 +1047,22 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 		if why == "" {
 			return m, rec, warns, nil
 		}
+		ts, _ := recordStamp(names[i])
+		bak := filepath.Join(bdir, "config."+ts+".bak")
+		differs := backupDiffers(bak, target)
 		next := ""
-		if i > 0 {
+		if i > 0 && differs == "" {
 			next = " and looks at the one before it"
 		}
 		warns = append(warns, fmt.Sprintf("  warning: undo record %s cannot be used: it %s; pqcheck leaves it in place%s", rec, why, next))
+		if differs != "" {
+			msg := fmt.Sprintf("%s, the backup that --apply made, %s, so that --apply may have changed the file and pqcheck cannot tell what it wrote; pqcheck changes nothing. "+
+				"%s is the file as it was before that --apply: to restore it by hand, copy %s over %s", bak, differs, bak, bak, target)
+			if i > 0 {
+				msg += fmt.Sprintf(". The older undo record %s is not used: going back to it would skip the --apply of %s", filepath.Join(bdir, names[i-1]), rec)
+			}
+			return manifest{}, "", warns, fmt.Errorf("%w: %s", errRecord, msg)
+		}
 	}
 	newest := names[len(names)-1]
 	ts, _ := recordStamp(newest)
@@ -1056,6 +1071,40 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 		hint += "; " + bak + " is the file as it was before the --apply of " + filepath.Join(bdir, newest) + ": to restore it by hand, copy it over " + target
 	}
 	return manifest{}, "", warns, fmt.Errorf("%w: no undo record pqcheck can use; %s", errRecord, hint)
+}
+
+// backupDiffers compares bak, the backup of an --apply whose undo record
+// cannot be used, with target. It returns "" when there is no bak or it
+// holds the bytes target has now; otherwise how the two differ, a phrase
+// that follows the backup's name. A bak or target pqcheck cannot read
+// differs.
+func backupDiffers(bak, target string) string {
+	fi, err := os.Lstat(bak)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil || !fi.Mode().IsRegular() {
+		return "is not a regular file pqcheck can compare with " + target
+	}
+	old, err := os.ReadFile(bak)
+	if err != nil {
+		return "cannot be read (" + err.Error() + ")"
+	}
+	tfi, err := os.Lstat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "is there, but " + target + " does not exist"
+	case err != nil || !tfi.Mode().IsRegular():
+		return "is there, but " + target + " is not a regular file pqcheck can compare with it"
+	}
+	cur, err := os.ReadFile(target)
+	if err != nil {
+		return "is there, but " + target + " cannot be read (" + err.Error() + ")"
+	}
+	if bytes.Equal(old, cur) {
+		return ""
+	}
+	return "differs from " + target
 }
 
 // readRecord reads one undo record for target. why says what is wrong

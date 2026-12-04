@@ -120,7 +120,7 @@ not counted (see "Statuses"). `fix` has its own:
 | Code | Meaning |
 |---|---|
 | 0 | done, or nothing to change |
-| 1 | some config not changed, refused or rolled back (or no backup to undo); also `fix --apply` interrupted by a signal and its write rolled back |
+| 1 | some config not changed, refused or rolled back (or no backup or no usable undo record to undo); also `fix --apply` interrupted by a signal and its write rolled back |
 | 2 | usage error, or output that could not be written |
 | 3 | a file operation failed part way (the message names the file); also an interrupted `fix --apply` whose rollback failed |
 
@@ -668,11 +668,18 @@ overwritten, and one cut short by a crash never carries a record's name.
 An undo record pqcheck does not accept (cut short, empty, another record
 version, a backup name other than the record's own `config.<time>.bak`, a
 mode with more than permission bits or, for a file that existed, without
-the owner's read bit) is named in a warning and left in place, and
-`--undo` looks at the record before it. That older record applies only
-through the rules above: pqcheck writes only over the bytes a record
-names. When no record is usable, `--undo` exits 1 and names the newest
-run's backup to copy by hand.
+the owner's read bit) is named in a warning and left in place. `--undo`
+then looks at the backup with the same time, `config.<time>.bak`. When
+there is none, or it holds the bytes the file has now (that `--apply`
+stopped before it changed the file), `--undo` looks at the record before
+it. Otherwise that `--apply` may have changed the file, and going back to
+an older record would skip it: `--undo` stops, changes and removes
+nothing, exits 1 and names the backup (the file as it was before that
+`--apply`; copy it over the file to restore by hand) and the older record
+it did not use. A backup or a file pqcheck cannot read counts as
+different. An older record applies only through the rules above: pqcheck
+writes only over the bytes a record names. When no record is usable,
+`--undo` exits 1 and names the newest run's backup to copy by hand.
 
 A file that already has the content it had before `--apply` (an undo that
 stopped after it put the file back) is already undone: `--undo` removes

@@ -123,8 +123,9 @@ func TestFixFakeUndoBadRecordUnexplainedFile(t *testing.T) {
 	}
 }
 
-// FAKE ssh. The only record is partial: --undo restores nothing, leaves
-// the record, and names the backup of that run for a restore by hand.
+// FAKE ssh. The only record is partial and its backup differs from the
+// file: --undo restores nothing, leaves the record, and names the backup
+// of that run for a restore by hand.
 func TestFixFakeUndoOnlyRecordPartial(t *testing.T) {
 	_, cfg, bdir, fx, out, written := appliedOnce(t)
 	rec, bak := onlyRecord(t, bdir)
@@ -137,7 +138,7 @@ func TestFixFakeUndoOnlyRecordPartial(t *testing.T) {
 	if code != FixExitNotDone || !exists(rec) {
 		t.Fatalf("exit %d, record there %v\n%s", code, exists(rec), out)
 	}
-	for _, want := range []string{"warning: undo record " + rec, "no undo record pqcheck can use", bak, "by hand"} {
+	for _, want := range []string{"warning: undo record " + rec, "pqcheck changes nothing", bak, "by hand"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

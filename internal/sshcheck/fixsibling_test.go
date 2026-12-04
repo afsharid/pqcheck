@@ -151,3 +151,23 @@ func TestFixFakeUndoStopsWhenSiblingUnreadable(t *testing.T) {
 		t.Errorf("exit %d, good record there %v, bad record there %v\n%s", code, exists(good), exists(bad), out)
 	}
 }
+
+// FAKE ssh. Guard: the bad newest record has no backup beside it (that
+// --apply stopped before it made one, or the file did not exist): --undo
+// warns and goes back to the record before it.
+func TestFixFakeUndoSkipsBadRecordWithoutBackup(t *testing.T) {
+	_, cfg, bdir, fx, out, written := appliedOnce(t)
+	good, _ := onlyRecord(t, bdir)
+	bad := plantLater(t, bdir, written, "{")
+	os.Remove(filepath.Join(bdir, "config."+laterStamp+".bak"))
+	code := fx.Undo(context.Background())
+	if got := readStr(t, cfg); got != recOrig || code != FixExitOK {
+		t.Fatalf("exit %d, config %q, want 0 and the original\n%s", code, got, out)
+	}
+	if exists(good) || !exists(bad) {
+		t.Errorf("good record there %v, bad record there %v", exists(good), exists(bad))
+	}
+	if !strings.Contains(out.String(), "looks at the one before it") {
+		t.Errorf("output:\n%s", out)
+	}
+}
