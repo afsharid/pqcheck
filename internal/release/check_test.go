@@ -124,6 +124,11 @@ func TestReleaseCheckScript(t *testing.T) {
 		{"changed binary", false, "", func(t *testing.T, dir string) {
 			editFile(t, filepath.Join(dir, names[0]), func(s string) string { return s + "x" })
 		}},
+		{"changed last file, no final newline", false, "", func(t *testing.T, dir string) {
+			editFile(t, filepath.Join(dir, "SHA256SUMS"), func(s string) string { return strings.TrimSuffix(s, "\n") })
+			editFile(t, filepath.Join(dir, "install.sh"), func(s string) string { return s + "# x\n" })
+			editFile(t, filepath.Join(dir, "install.sh"), func(s string) string { return s })
+		}},
 		{"other install.sh, listed", false, "", func(t *testing.T, dir string) {
 			p := filepath.Join(dir, "install.sh")
 			editFile(t, p, func(s string) string { return s + "# x\n" })

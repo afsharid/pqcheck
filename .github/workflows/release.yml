@@ -34,6 +34,8 @@ jobs:
     outputs:
       version: ${{ steps.mode.outputs.version }}
       mode: ${{ steps.mode.outputs.mode }}
+      # The SHA-256 of SHA256SUMS; the sign job signs only that file.
+      sums: ${{ steps.dist.outputs.sums }}
     steps:
       # No git credentials stay in the checkout and no Go cache is restored
       # or saved: this job builds what the sign job signs.
@@ -96,13 +98,12 @@ jobs:
           sh scripts/release-sign.sh dry-run out/dist
           mv out/dist/allowed_signers.dry-run out/allowed_signers
       - name: assemble the artifact
+        id: dist
         env:
           MODE: ${{ steps.mode.outputs.mode }}
           VERSION: ${{ steps.mode.outputs.version }}
         run: |
-          cmp install.sh out/dist/install.sh
-          cmp install.ps1 out/dist/install.ps1
-          test "$(wc -l < out/dist/SHA256SUMS)" -eq 8
+          sh scripts/release-check.sh out/dist . >> "$GITHUB_OUTPUT"
           git archive --format=tar.gz --prefix="pqcheck-${VERSION#v}/" -o "out/pqcheck-${VERSION#v}.tar.gz" HEAD
           if [ "$MODE" = dry-run ]; then
             ssh-keygen -Y verify -f out/allowed_signers -I pqcheck-release -n pqcheck-release \
@@ -155,10 +156,13 @@ jobs:
         with:
           name: unsigned
           path: out
+      # Names, order, CR, digests, the install scripts against this
+      # checkout, and SHA256SUMS against the digest the build published.
       - name: check the build's digests
+        env:
+          SUMS_SHA256: ${{ needs.build.outputs.sums }}
         run: |
-          test "$(wc -l < out/dist/SHA256SUMS)" -eq 8
-          (cd out/dist && sha256sum -c SHA256SUMS)
+          sh scripts/release-check.sh out/dist . "$SUMS_SHA256"
           test ! -e out/dist/SHA256SUMS.sig
       # Red before any draft when the committed allowed_signers or the key
       # is missing. The key exists only in a 0600 file that this step and

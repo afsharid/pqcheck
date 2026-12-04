@@ -66,29 +66,36 @@ sum() {
 }
 
 : >"$out/SHA256SUMS.tmp"
-for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
-	os=${t%/*}
-	arch=${t#*/}
-	name=pqcheck_${os}_${arch}
-	[ "$os" = windows ] && name=$name.exe
-	GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
-		-ldflags "-s -w -buildid= -X main.version=$ver" \
-		-o "$out/$name" ./cmd/pqcheck
-	h=$(sum "$out/$name")
-	case $h in
-	*[!0-9a-f]* | "") die "no SHA-256 for $name" ;;
+# The names and their order come from scripts/release-files.sh: the six
+# binaries, pqcheck_<os>_<arch>[.exe], then the two install scripts.
+for name in $(sh scripts/release-files.sh); do
+	case $name in
+	pqcheck_*)
+		t=${name#pqcheck_}
+		t=${t%.exe}
+		os=${t%_*}
+		arch=${t#*_}
+		GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
+			-ldflags "-s -w -buildid= -X main.version=$ver" \
+			-o "$out/$name" ./cmd/pqcheck
+		h=$(sum "$out/$name")
+		case $h in
+		*[!0-9a-f]* | "") die "no SHA-256 for $name" ;;
+		esac
+		[ ${#h} -eq 64 ] || die "no SHA-256 for $name"
+		;;
+	*)
+		# The install scripts are signed with the binaries. A CR would
+		# make a Windows checkout's copy differ from the Linux one
+		# (.gitattributes).
+		if grep -q "$(printf '\r')" "$name"; then
+			die "$name has a CR; the checkout must keep LF line ends"
+		fi
+		cp "$name" "$out/$name"
+		h=$(sum "$out/$name")
+		;;
 	esac
-	[ ${#h} -eq 64 ] || die "no SHA-256 for $name"
 	printf '%s  %s\n' "$h" "$name" >>"$out/SHA256SUMS.tmp"
-done
-# The install scripts are signed with the binaries. A CR would make a
-# Windows checkout's copy differ from the Linux one (.gitattributes).
-for name in install.ps1 install.sh; do
-	if grep -q "$(printf '\r')" "$name"; then
-		die "$name has a CR; the checkout must keep LF line ends"
-	fi
-	cp "$name" "$out/$name"
-	printf '%s  %s\n' "$(sum "$out/$name")" "$name" >>"$out/SHA256SUMS.tmp"
 done
 mv "$out/SHA256SUMS.tmp" "$out/SHA256SUMS"
 echo "release-build: $ver with $tc into $out"
