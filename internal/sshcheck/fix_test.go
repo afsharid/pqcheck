@@ -30,6 +30,7 @@ type fakeClient struct {
 	list  []string // ssh -Q kex
 	deflt []string // order without any config
 	fnone string   // ssh -F none -G: "" works, "fail" exits 255, "noline" prints no kexalgorithms
+	spell func(string) string
 }
 
 func (fc *fakeClient) userConfig() string {
@@ -126,6 +127,10 @@ func (fc *fakeClient) run(args ...string) (string, string, error) {
 	}
 	e := fakeRelease
 	for _, f := range files {
+		if fc.spell != nil {
+			e += readPrefix + fc.spell(f) + "\n"
+			continue
+		}
 		e += readPrefix + filepath.ToSlash(f) + "\n"
 	}
 	return "kexalgorithms " + strings.Join(kex, ",") + "\n", e, nil

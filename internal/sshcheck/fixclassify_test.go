@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // U6 of round U: when pqcheck leaves the config alone, the message names
@@ -129,20 +130,36 @@ func dirAt(t *testing.T, cfg string) {
 	}
 }
 
+// W4 of round W. fix names the config as ssh reported reading it (the
+// "(path observed)" line), in that form in every line of one run: Git for
+// Windows' and Win32-OpenSSH's ssh print C:/Users/..., not the
+// filepath.Join form (CI runs 47372616115 and 47368620998). The fake ssh
+// here reports the path in a form no system's Join gives, so the
+// expectation is checked against the form ssh printed on every system.
 func TestFixFakeApplyTargetNotRegular(t *testing.T) {
-	home, fx, out := oneFake(t)
-	cfg := writeCfg(t, home, recOrig)
-	onWrite(t, func(string) { dirAt(t, cfg) })
-	if code := fx.Apply(context.Background()); code != FixExitNotDone {
-		t.Fatalf("exit %d\n%s", code, out)
+	for name, spell := range map[string]func(string) string{
+		"slash form":    filepath.ToSlash,
+		"doubled slash": func(p string) string { return strings.Replace(filepath.ToSlash(p), "/.ssh/", "//.ssh/", 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fc := &fakeClient{list: withHybrid, deflt: classicalFirst, spell: spell}
+			home := fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
+			out := &strings.Builder{}
+			fx := Fixer{Clients: []string{"/fake/bin/ssh"}, Out: out, Now: func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }}
+			cfg := writeCfg(t, home, recOrig)
+			onWrite(t, func(string) { dirAt(t, cfg) })
+			if code := fx.Apply(context.Background()); code != FixExitNotDone {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			if fi, err := os.Lstat(cfg); err != nil || !fi.IsDir() {
+				t.Errorf("config: %v %v", fi, err)
+			}
+			if left := backupEntries(t, home); len(left) != 0 {
+				t.Errorf("left %v", left)
+			}
+			says(t, out.String(), []string{cfg + " is not a regular file"}, nil)
+		})
 	}
-	if fi, err := os.Lstat(cfg); err != nil || !fi.IsDir() {
-		t.Errorf("config: %v %v", fi, err)
-	}
-	if left := backupEntries(t, home); len(left) != 0 {
-		t.Errorf("left %v", left)
-	}
-	says(t, out.String(), []string{cfg + " is not a regular file"}, nil)
 }
 
 func TestFixFakeUndoTargetNotRegular(t *testing.T) {
