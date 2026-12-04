@@ -68,7 +68,7 @@ jobs:
           test "$(sh scripts/release-flags.sh v0.0.0-rc1)" = --prerelease
           test -z "$(sh scripts/release-flags.sh v0.0.0)"
           echo "v0.0.0-rc1: --prerelease; v0.0.0: no flag"
-      - name: build the six release binaries
+      - name: build the six release binaries and SHA256SUMS
         env:
           VERSION: ${{ steps.mode.outputs.version }}
         run: |
@@ -100,7 +100,9 @@ jobs:
           MODE: ${{ steps.mode.outputs.mode }}
           VERSION: ${{ steps.mode.outputs.version }}
         run: |
-          cp install.sh install.ps1 out/dist/
+          cmp install.sh out/dist/install.sh
+          cmp install.ps1 out/dist/install.ps1
+          test "$(wc -l < out/dist/SHA256SUMS)" -eq 8
           git archive --format=tar.gz --prefix="pqcheck-${VERSION#v}/" -o "out/pqcheck-${VERSION#v}.tar.gz" HEAD
           if [ "$MODE" = dry-run ]; then
             ssh-keygen -Y verify -f out/allowed_signers -I pqcheck-release -n pqcheck-release \
@@ -155,6 +157,7 @@ jobs:
           path: out
       - name: check the build's digests
         run: |
+          test "$(wc -l < out/dist/SHA256SUMS)" -eq 8
           (cd out/dist && sha256sum -c SHA256SUMS)
           test ! -e out/dist/SHA256SUMS.sig
       # Red before any draft when the committed allowed_signers or the key
@@ -258,7 +261,7 @@ jobs:
         run: |
           set -eu
           cd art/dist
-          test "$(wc -l < SHA256SUMS)" -eq 6
+          test "$(wc -l < SHA256SUMS)" -eq 8
           if grep -q "$(printf '\r')" SHA256SUMS; then echo "SHA256SUMS has CRLF"; exit 1; fi
           ran=0
           if command -v sha256sum >/dev/null; then sha256sum -c SHA256SUMS; ran=1; fi
@@ -532,8 +535,8 @@ jobs:
               assert any(f["id"].startswith(p) for f in d), f"no {p}* finding"
           PY
 
-      # The same six binaries and SHA256SUMS, rebuilt on Windows, must
-      # match the Linux build byte for byte.
+      # The same six binaries, two install scripts and SHA256SUMS, rebuilt
+      # on Windows, must match the Linux build byte for byte.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         with:
@@ -544,7 +547,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          if grep -l "$(printf '\r')" go.mod go.sum cmd/pqcheck/*.go; then echo "CRLF in the checkout"; exit 1; fi
+          if grep -l "$(printf '\r')" go.mod go.sum cmd/pqcheck/*.go install.sh install.ps1; then echo "CRLF in the checkout"; exit 1; fi
           sh scripts/release-build.sh "$VERSION" "$RUNNER_TEMP/rebuild"
           cmp art/dist/SHA256SUMS "$RUNNER_TEMP/rebuild/SHA256SUMS"
           cut -c67- art/dist/SHA256SUMS | while IFS= read -r f; do cmp "art/dist/$f" "$RUNNER_TEMP/rebuild/$f"; done

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the six release binaries and SHA256SUMS from this checkout.
+# Builds the six release binaries from this checkout, copies its
+# install.sh and install.ps1, and writes SHA256SUMS for all eight files.
 #
 #   scripts/release-build.sh <version> <output directory>
 #
@@ -74,6 +75,15 @@ for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows
 	esac
 	[ ${#h} -eq 64 ] || die "no SHA-256 for $name"
 	printf '%s  %s\n' "$h" "$name" >>"$out/SHA256SUMS.tmp"
+done
+# The install scripts are signed with the binaries. A CR would make a
+# Windows checkout's copy differ from the Linux one (.gitattributes).
+for name in install.ps1 install.sh; do
+	if grep -q "$(printf '\r')" "$name"; then
+		die "$name has a CR; the checkout must keep LF line ends"
+	fi
+	cp "$name" "$out/$name"
+	printf '%s  %s\n' "$(sum "$out/$name")" "$name" >>"$out/SHA256SUMS.tmp"
 done
 mv "$out/SHA256SUMS.tmp" "$out/SHA256SUMS"
 echo "release-build: $ver with $tc into $out"

@@ -15,8 +15,8 @@ build from source instead (see "Build"). The rest of this section
 describes how installing will work once a release exists.
 
 Each release holds six binaries (macOS, Linux and Windows, each for amd64
-and arm64), a `SHA256SUMS` file, its signature `SHA256SUMS.sig`, and the
-two install scripts.
+and arm64), the two install scripts, a `SHA256SUMS` file that lists the
+SHA-256 of all eight, and its signature `SHA256SUMS.sig`.
 
 On macOS and Linux:
 
@@ -63,8 +63,11 @@ ssh-keygen -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s
 grep ' pqcheck_linux_amd64$' SHA256SUMS | sha256sum -c
 ```
 
-`ssh-keygen` prints `Good "pqcheck-release" signature` and `sha256sum`
-prints `pqcheck_linux_amd64: OK`. macOS has no `sha256sum`; there, use
+`ssh-keygen` prints `Good "pqcheck-release" signature for pqcheck-release
+with ED25519 key SHA256:ysIwykapdfm0d9/e3PYnEZQitlsEflUIALTW8CRpnA8`, and
+`sha256sum` prints `pqcheck_linux_amd64: OK`. The fingerprint
+`SHA256:ysIwykapdfm0d9/e3PYnEZQitlsEflUIALTW8CRpnA8` is that of the
+pqcheck release key; any other fingerprint means a different key. macOS has no `sha256sum`; there, use
 `shasum -a 256 -c` in its place, with a `pqcheck_darwin_*` binary.
 
 On Windows, after downloading the same files with `pqcheck_windows_amd64.exe`
@@ -78,6 +81,32 @@ Select-String ' pqcheck_windows_amd64.exe$' SHA256SUMS
 ```
 
 The two hashes must be equal (`Get-FileHash` prints upper case).
+
+### Check the install script before running it
+
+`SHA256SUMS` lists the install scripts too, so a script can be checked
+before it runs instead of being piped into a shell. On macOS and Linux,
+with `SHA256SUMS`, `SHA256SUMS.sig` and `allowed_signers` downloaded as
+above:
+
+```sh
+curl --proto '=https' -sSfLO https://github.com/afsharid/pqcheck/releases/download/v0.1.0/install.sh
+ssh-keygen -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS
+grep ' install.sh$' SHA256SUMS | sha256sum -c
+PQCHECK_VERSION=v0.1.0 sh install.sh
+```
+
+On macOS use `shasum -a 256 -c` in place of `sha256sum -c`. On Windows,
+in PowerShell, after the same `ssh-keygen` check through `cmd`:
+
+```powershell
+Get-FileHash install.ps1 -Algorithm SHA256
+Select-String ' install.ps1$' SHA256SUMS
+$env:PQCHECK_VERSION = 'v0.1.0'; Get-Content -Raw install.ps1 | Invoke-Expression
+```
+
+The two hashes must be equal, and `ssh-keygen` must name the key
+`SHA256:ysIwykapdfm0d9/e3PYnEZQitlsEflUIALTW8CRpnA8`.
 
 A binary downloaded with a web browser can be marked as coming from the
 internet (the quarantine attribute on macOS, the Mark of the Web on

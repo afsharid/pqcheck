@@ -1,4 +1,6 @@
 # Shell scripts run on the Windows runner through Git Bash; CRLF breaks them.
 *.sh text eol=lf
+# install.ps1 is listed in SHA256SUMS; a Windows rebuild must give the same bytes.
+install.ps1 text eol=lf
 # ssh-keygen -Y verify reads this key file on every runner; a CRLF checkout would change its bytes.
 release/allowed_signers text eol=lf

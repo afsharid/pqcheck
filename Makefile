@@ -14,7 +14,7 @@ test:
 build:
 	go build -o bin/pqcheck ./cmd/pqcheck
 
-# Not part of check. release-repro builds the six release binaries twice
+# Not part of check. release-repro builds the release files twice
 # (a few minutes); release-repro-negative must see a difference;
 # install-e2e needs Docker.
 .PHONY: release-repro release-repro-negative install-e2e

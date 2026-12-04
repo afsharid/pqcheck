@@ -8,8 +8,8 @@
 #   scripts/install-e2e.sh [release dir]
 #
 # Without a release dir it builds one with scripts/release-build.sh.
-# The release dir is only read (SHA256SUMS and the one Linux binary);
-# other files in it are ignored and nothing is written there.
+# The release dir is only read (SHA256SUMS, install.sh and the one Linux
+# binary); other files in it are ignored and nothing is written there.
 # The images are a Debian one (dash, coreutils, curl) and an Alpine one
 # (BusyBox sh and sha256sum, curl), both run as an unprivileged user and
 # with the Docker host's own architecture.
@@ -53,6 +53,9 @@ else
 	sh scripts/release-build.sh v0.0.0 "$rel" >/dev/null
 fi
 [ -s "$rel/SHA256SUMS" ] && [ -s "$rel/$name" ] || die "$rel lacks SHA256SUMS or $name"
+# The release's install.sh is the one SHA256SUMS lists; the run below uses
+# the checkout's, so the two must be the same bytes.
+cmp install.sh "$rel/install.sh" || die "$rel/install.sh differs from the checkout's"
 
 mkdir -p "$work/srv/latest/download" "$work/bad/latest/download"
 cp "$rel/SHA256SUMS" "$rel/$name" "$work/srv/latest/download/"

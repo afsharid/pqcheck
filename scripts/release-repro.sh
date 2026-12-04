@@ -5,9 +5,9 @@
 #
 # Exports the committed HEAD twice, into two different absolute paths,
 # and runs scripts/release-build.sh in each with its own empty GOCACHE,
-# HOME, GOPATH, TMPDIR and time zone. The six binaries and SHA256SUMS
-# must then be identical byte for byte. The module cache is shared: its
-# content is checked against go.sum either way.
+# HOME, GOPATH, TMPDIR and time zone. The six binaries, the two install
+# scripts and SHA256SUMS must then be identical byte for byte. The module
+# cache is shared: its content is checked against go.sum either way.
 #
 # A second version different from the first is the negative control:
 # the builds then differ and the script exits 1.
@@ -47,7 +47,7 @@ echo "release-repro: commit $commit"
 build "$a" "$ver" UTC
 build "$b" "$ver2" Asia/Tokyo
 
-files="pqcheck_darwin_amd64 pqcheck_darwin_arm64 pqcheck_linux_amd64 pqcheck_linux_arm64 pqcheck_windows_amd64.exe pqcheck_windows_arm64.exe SHA256SUMS"
+files="pqcheck_darwin_amd64 pqcheck_darwin_arm64 pqcheck_linux_amd64 pqcheck_linux_arm64 pqcheck_windows_amd64.exe pqcheck_windows_arm64.exe install.ps1 install.sh SHA256SUMS"
 
 # The comparison must be able to fail: a copy with one byte changed has
 # to compare as different, or this check proves nothing.

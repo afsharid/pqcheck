@@ -21,9 +21,9 @@ make install-e2e
 gitleaks git --no-banner .
 ```
 
-- `make release-repro` builds the six binaries and `SHA256SUMS` twice, from
-  two different directories with separate caches, and compares them byte
-  for byte.
+- `make release-repro` builds the six binaries, copies the two install
+  scripts and writes `SHA256SUMS` twice, from two different directories
+  with separate caches, and compares them byte for byte.
 - `make release-repro-negative` builds two different versions and passes
   only when the comparison reports a difference, which shows the comparison
   can fail.
@@ -104,8 +104,9 @@ git push origin v0.1.0
 
 The tag must look like `v1.2.3` or `v1.2.3-rc.1`. The release workflow then:
 
-1. builds the six binaries and `SHA256SUMS`, checks that a second build is
-   identical and that a different version is not;
+1. builds the six binaries and writes `SHA256SUMS` for them and for
+   `install.sh` and `install.ps1`, checks that a second build is identical
+   and that a different version is not;
 2. in the job `sign`, which runs in the environment `release` and builds
    nothing, checks that the tagged commit is on `main`, checks the build's
    digests, signs `SHA256SUMS` and checks the signature;
@@ -128,7 +129,8 @@ gh release view v0.1.0 --repo afsharid/pqcheck
 ## Check the draft by rebuilding it
 
 Download the draft's files and rebuild the tag from a clean export. The two
-`SHA256SUMS` files must be identical.
+`SHA256SUMS` files must be identical; they cover the six binaries and both
+install scripts, eight lines.
 
 ```sh
 mkdir -p /tmp/pqcheck-v0.1.0/draft /tmp/pqcheck-v0.1.0/src
