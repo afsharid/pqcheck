@@ -278,6 +278,16 @@ Each finding below without an automatic fix links its guide in
   `protected` needs every identity to be hybrid (`AGE-SECRET-KEY-PQ-1`)
   and every file readable; plugin identities, encrypted identity files
   and a default under an empty or relative home directory are `unknown`.
+  SOPS and passage can also take keys from places pqcheck does not read:
+  a non-empty `SOPS_AGE_KEY`, `SOPS_AGE_KEY_CMD`,
+  `SOPS_AGE_SSH_PRIVATE_KEY_FILE`, `SOPS_AGE_SSH_PRIVATE_KEY_CMD`,
+  `PASSAGE_AGE`, `PASSAGE_RECIPIENTS_FILE` or `PASSAGE_RECIPIENTS` rules out
+  `protected` (only whether each is empty is looked at; no value is read or
+  printed), and so does a `.age-recipients` at the passage store root
+  (`PASSAGE_DIR` or `~/.passage/store`, only checked for existence) or a
+  store root that cannot be determined. A `.age-recipients` in a
+  subdirectory of the store is not looked for, nor are the SSH keys SOPS
+  also tries (`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, since SOPS 3.10.0).
   `age` itself runs only with `--version`. Absent when no `PATH` entry
   has an `age` (every entry absolute) and every location was resolved and
   has no file (its variable unset with no default, or the file does not

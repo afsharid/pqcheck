@@ -91,6 +91,62 @@ var locations = []location{
 	}},
 }
 
+// unread lists, one table per tool, the environment variables that, when
+// not empty, make the tool take identities, recipients or the age program
+// from a place pqcheck does not read. Only whether each is empty is looked
+// at; its value goes into no output. Sources in docs/FACTS.md, "age".
+var unread = []struct {
+	tool string
+	env  []string
+}{
+	// SOPS v3.13.3, age/keysource.go L29-L48.
+	{"SOPS", []string{"SOPS_AGE_KEY", "SOPS_AGE_KEY_CMD", "SOPS_AGE_SSH_PRIVATE_KEY_FILE", "SOPS_AGE_SSH_PRIVATE_KEY_CMD"}},
+	// passage 4e4c5ae, src/password-store.sh L9, L58-L61, L63-L68.
+	{"passage", []string{"PASSAGE_AGE", "PASSAGE_RECIPIENTS_FILE", "PASSAGE_RECIPIENTS"}},
+}
+
+// passageRecipients is the file passage encrypts to, in place of the
+// identities file, when it is found in a store directory
+// (src/password-store.sh set_age_recipients).
+const passageRecipients = ".age-recipients"
+
+// passageStore follows passage's PREFIX="${PASSAGE_DIR:-$HOME/.passage/store}",
+// with envFile's rules for the variable.
+func passageStore(s machine.System) (string, error) {
+	def, err := inHome(s, ".passage", "store")
+	if err != nil && s.Getenv("PASSAGE_DIR") == "" {
+		return "", err
+	}
+	return envFile(s, "PASSAGE_DIR", def)
+}
+
+// unreadSources returns why a tool may use keys pqcheck did not judge: a
+// variable of the unread table that is set, and a .age-recipients at the
+// passage store root, which is only stat'ed, never opened. A store root
+// that cannot be determined is such a reason too.
+func unreadSources(s machine.System) []string {
+	var out []string
+	for _, t := range unread {
+		for _, env := range t.env {
+			if s.Getenv(env) != "" {
+				out = append(out, t.tool+": "+env+" is set; pqcheck does not read it")
+			}
+		}
+	}
+	store, err := passageStore(s)
+	if err != nil {
+		return append(out, "passage: the store directory cannot be determined ("+err.Error()+"), so a "+passageRecipients+" there is not ruled out")
+	}
+	p := filepath.Join(store, passageRecipients)
+	switch _, err := os.Lstat(s.Path(p)); {
+	case err == nil:
+		out = append(out, "passage: "+p+" exists; passage encrypts to the recipients it lists, which pqcheck does not read")
+	case !errors.Is(err, os.ErrNotExist):
+		out = append(out, fmt.Sprintf("passage: %s could not be checked (%s)", p, reason(err)))
+	}
+	return out
+}
+
 // errNotSet says a location has no file: its variable is unset and it has
 // no default. Every other error from a location is a file pqcheck did not
 // read, so the finding cannot be protected.
@@ -147,7 +203,11 @@ func userConfigDir(s machine.System) (string, error) {
 // limits is said in every finding's Detail.
 const limits = "pqcheck reads the identity files SOPS and passage use by default (each up to 1 MiB, into memory only), " +
 	"judges each line by how it starts and keeps no line text; " +
-	"identities kept elsewhere, inside a plugin or hardware token, or in SOPS_AGE_KEY are not seen, " +
+	"identities kept elsewhere or inside a plugin or hardware token are not seen; " +
+	"SOPS_AGE_KEY, SOPS_AGE_KEY_CMD, SOPS_AGE_SSH_PRIVATE_KEY_FILE, SOPS_AGE_SSH_PRIVATE_KEY_CMD, " +
+	"PASSAGE_AGE, PASSAGE_RECIPIENTS_FILE and PASSAGE_RECIPIENTS are only checked for being set, and a set one rules out protected; " +
+	"the SSH keys SOPS also tries (~/.ssh/id_ed25519, ~/.ssh/id_rsa) are not looked at; " +
+	"a passage .age-recipients is looked for only at the store root, not in its subdirectories; " +
 	"and files already encrypted to an X25519 recipient stay exposed until they are re-encrypted."
 
 var errRefused = errors.New("agecheck: command not on the read-only list")
@@ -288,6 +348,7 @@ func Audit(ctx context.Context, s machine.System) []finding.Finding {
 		total.other += c.other
 	}
 
+	blocks = append(blocks, unreadSources(s)...)
 	parts := append(blocks, notes...)
 	switch {
 	case total.by[x25519] > 0:

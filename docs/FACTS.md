@@ -1705,6 +1705,43 @@ age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
 kind, no plugin identity and no file it could not judge (unreadable,
 encrypted or PEM). Everything else is `unknown`.
 
+Sources pqcheck does not read (review 1, item 4; read 2026-12-04):
+
+- getsops/sops v3.13.3 (tag object `3be48d73cbca74347b17f2c5b8fba49bd88c09ef`,
+  commit `26e2f4784ca61353082c32dbd987c25eda086dc9`, from
+  `git ls-remote`), `age/keysource.go` L29-L48,
+  https://github.com/getsops/sops/blob/26e2f4784ca61353082c32dbd987c25eda086dc9/age/keysource.go#L29-L48:
+  `SopsAgeKeyEnv = "SOPS_AGE_KEY"` ("a string list of age keys"),
+  `SopsAgeKeyCmdEnv = "SOPS_AGE_KEY_CMD"` ("a command to execute that
+  returns the age keys"), `SopsAgeSshPrivateKeyCmdEnv =
+  "SOPS_AGE_SSH_PRIVATE_KEY_CMD"` and `SopsAgeSshPrivateKeyFileEnv =
+  "SOPS_AGE_SSH_PRIVATE_KEY_FILE"`. L359-L388,
+  https://github.com/getsops/sops/blob/26e2f4784ca61353082c32dbd987c25eda086dc9/age/keysource.go#L359-L388:
+  with a home directory, SOPS stats `filepath.Join(userHomeDir, ".ssh",
+  "id_ed25519")` and `… "id_rsa"` and parses each that exists as an SSH
+  identity. The release that added these files (v3.10.0) is from
+  Araştırmacı's report, not re-read here.
+- FiloSottile/passage 4e4c5ae14be91833791d45608f50868175c1490f,
+  `src/password-store.sh`,
+  https://github.com/FiloSottile/passage/blob/4e4c5ae14be91833791d45608f50868175c1490f/src/password-store.sh:
+  L9 `AGE="${PASSAGE_AGE:-age}"`; L12
+  `PREFIX="${PASSAGE_DIR:-$HOME/.passage/store}"`; `set_age_recipients`
+  uses `-R "$PASSAGE_RECIPIENTS_FILE"` when it is not empty (L58-L61),
+  else one `-r` per word of `PASSAGE_RECIPIENTS` (L63-L68), else walks up
+  from the entry's directory to `$PREFIX` for the first
+  `.age-recipients` (`-f`) and encrypts to it (L70-L82); only without one
+  does it use `-i "$IDENTITIES_FILE"`.
+
+`files.age` therefore checks each of those seven variables only for
+being empty (one table per tool, `unread` in `internal/agecheck/age.go`)
+and never puts a value in a finding; a set one rules out `protected`
+and leaves X25519 `unprotected`. It `Lstat`s `.age-recipients` at the store
+root (`PASSAGE_DIR` under `envFile`'s rules, else `~/.passage/store`) and
+never opens it; one there, a stat error other than not-exist, or a root
+it cannot determine rules out `protected`. Subdirectories of the store
+are not searched, and the SOPS SSH key files are neither stat'ed nor
+judged; both are said in the finding.
+
 ### GnuPG (read and observed 2026-12-03)
 
 Sources, gnupg master b0b3d1de6e14b43537bb94ca912721c05899a5c5:
@@ -2895,8 +2932,10 @@ Check each before relying on it.
 - age: which kind of key a plugin identity (`AGE-PLUGIN-…`) holds; the
   v1.3.0 notes say hybrid identities can be converted for
   `age-plugin-pq`, so a plugin line may be post-quantum or not, and
-  pqcheck reports it `unknown`. rage's file handling and identities kept
-  in `SOPS_AGE_KEY`, `SOPS_AGE_KEY_CMD` or other places were not read.
+  pqcheck reports it `unknown`. rage's file handling was not read. The
+  SSH keys SOPS tries (`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`) are not
+  looked at, so an X25519-only SOPS setup through them is not seen;
+  whether they should block `protected` is open for the owner.
 - GnuPG: the RFC 9980 algorithms (IDs 35-40) were not observed in a
   listing (2.5.22 predates `--allow-9980`); GnuPG 2.3, 2.6 and later,
   Gpg4win and GPG Suite (macOS) were not observed and get `unknown`. Whether
