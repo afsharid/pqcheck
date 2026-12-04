@@ -85,7 +85,8 @@ func Audit(ctx context.Context, opts Options) []finding.Finding {
 		clients = Clients()
 	}
 	if len(clients) == 0 {
-		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH)}}
+		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH),
+			Absent: opts.Clients == nil && clientsAbsent()}}
 	}
 	var out []finding.Finding
 	for _, path := range clients {

@@ -3,6 +3,7 @@ package msgcheck
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -132,6 +133,10 @@ func TestIMessage(t *testing.T) {
 			if len(im) != 1 || im[0].Status != c.want {
 				t.Fatalf("%+v", im)
 			}
+			// Absent only when Messages.app is not there at all.
+			if im[0].Absent != !c.app {
+				t.Fatalf("absent %v with app %v", im[0].Absent, c.app)
+			}
 			if !strings.Contains(im[0].Evidence, c.evidence) {
 				t.Fatalf("evidence %q lacks %q", im[0].Evidence, c.evidence)
 			}
@@ -170,9 +175,21 @@ func TestSignalDarwin(t *testing.T) {
 	var calls []string
 	s := newSys(t, "darwin", nil, &reply{out: "7.41.0\n"}, &calls)
 	fs := byID(Audit(context.Background(), s), IDSignal)
-	if len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") {
+	if len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") || !fs[0].Absent {
 		t.Fatalf("absent: %+v", fs)
 	}
+	// A Signal.app without an Info.plist is there: not absent.
+	os.MkdirAll(s.Path("/Applications/Signal.app"), 0o755)
+	if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || fs[0].Absent {
+		t.Fatalf("app without plist: %+v", fs)
+	}
+	// A relative home leaves ~/Applications unlooked: not absent.
+	rel := newSys(t, "darwin", nil, nil, &calls)
+	rel.Home = "home/u"
+	if fs := byID(Audit(context.Background(), rel), IDSignal); len(fs) != 1 || fs[0].Absent {
+		t.Fatalf("relative home: %+v", fs)
+	}
+	calls = nil
 	write(t, s.Path("/Applications/Signal.app/Contents/Info.plist"), plist("CFBundleShortVersionString", "7.40.1"))
 	write(t, s.Path("/home/u/Applications/Signal.app/Contents/Info.plist"), "bplist00")
 	all := Audit(context.Background(), s)
@@ -207,13 +224,16 @@ func TestSignalLinux(t *testing.T) {
 		r       *reply
 		version string
 		n       int
+		absent  bool
 	}{
-		{"installed", true, &reply{out: "ii  7.40.1"}, "7.40.1", 1},
-		{"debian revision", true, &reply{out: "ii  1:7.40.1-1"}, "7.40.1", 1},
-		{"removed, config left", true, &reply{out: "rc  7.40.1"}, "", 0},
-		{"not installed", true, &reply{err: errors.New("exit status 1")}, "", 0},
-		{"no dpkg", false, &reply{out: "ii  7.40.1"}, "", 0},
-		{"empty version", true, &reply{out: "ii "}, "", 0},
+		{"installed", true, &reply{out: "ii  7.40.1"}, "7.40.1", 1, false},
+		{"debian revision", true, &reply{out: "ii  1:7.40.1-1"}, "7.40.1", 1, false},
+		{"removed, config left", true, &reply{out: "rc  7.40.1"}, "", 0, true},
+		{"failed without an exit status", true, &reply{err: errors.New("exit status 1")}, "", 0, false},
+		{"not installed (exit 1)", true, &reply{err: exitErr(1)}, "", 0, true},
+		{"dpkg-query exit 2", true, &reply{err: exitErr(2)}, "", 0, false},
+		{"no dpkg", false, &reply{out: "ii  7.40.1"}, "", 0, true},
+		{"empty version", true, &reply{out: "ii "}, "", 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var calls []string
@@ -225,8 +245,8 @@ func TestSignalLinux(t *testing.T) {
 			check(t, all)
 			fs := byID(all, IDSignal)
 			if c.n == 0 {
-				if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") {
-					t.Fatalf("%+v", fs)
+				if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "not found") || fs[0].Absent != c.absent {
+					t.Fatalf("absent want %v: %+v", c.absent, fs)
 				}
 			} else if len(fs) != c.n || fs[0].Version != c.version || fs[0].Status != finding.Unknown || !strings.Contains(fs[0].Evidence, "dpkg-query package signal-desktop") {
 				t.Fatalf("%+v", fs)
@@ -272,7 +292,7 @@ func TestSignalWindows(t *testing.T) {
 	env := map[string]string{"LOCALAPPDATA": `/Users/u/AppData/Local`}
 	s := newSys(t, "windows", env, nil, &calls)
 	fs := byID(Audit(context.Background(), s), IDSignal)
-	if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "signal-desktop") {
+	if len(fs) != 1 || fs[0].Evidence != "" || !strings.Contains(fs[0].Detail, "signal-desktop") || !fs[0].Absent {
 		t.Fatalf("absent: %+v", fs)
 	}
 	write(t, s.Path(env["LOCALAPPDATA"], "Programs", "signal-desktop", "Signal.exe"), "")
@@ -283,7 +303,7 @@ func TestSignalWindows(t *testing.T) {
 		t.Fatalf("%+v", fs)
 	}
 	s = newSys(t, "windows", nil, nil, &calls)
-	if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || !strings.Contains(fs[0].Detail, "LOCALAPPDATA is not set") {
+	if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || !strings.Contains(fs[0].Detail, "LOCALAPPDATA is not set") || fs[0].Absent {
 		t.Fatalf("%+v", fs)
 	}
 	// A network or relative LOCALAPPDATA is not looked in, even where a
@@ -296,7 +316,7 @@ func TestSignalWindows(t *testing.T) {
 		s = newSys(t, "windows", map[string]string{"LOCALAPPDATA": v}, nil, &calls)
 		write(t, s.Path("server/share/Local/Programs/signal-desktop/Signal.exe"), "")
 		write(t, s.Path("Local/Programs/signal-desktop/Signal.exe"), "")
-		if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Client != "" || !strings.Contains(fs[0].Detail, want) {
+		if fs := byID(Audit(context.Background(), s), IDSignal); len(fs) != 1 || fs[0].Status != finding.Unknown || fs[0].Client != "" || !strings.Contains(fs[0].Detail, want) || fs[0].Absent {
 			t.Fatalf("%q: %+v", v, fs)
 		}
 	}
@@ -394,3 +414,10 @@ func TestSignalHomeNotAbsolute(t *testing.T) {
 		}
 	}
 }
+
+// exitErr carries an exit status as an *exec.ExitError does
+// (machine.ExitCode).
+type exitErr int
+
+func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e exitErr) ExitCode() int { return int(e) }

@@ -117,6 +117,37 @@ func findClients(pathEnv string, extra []string) []string {
 	return out
 }
 
+// clientsAbsent reports a positive observation that no ssh client is
+// installed where Clients looks (noClient). On Windows the places of
+// Windows' own client and of an installed Win32-OpenSSH must be known, so
+// SystemRoot and ProgramFiles must be local absolute directories.
+func clientsAbsent() bool {
+	if runtime.GOOS == "windows" && (envDir("SystemRoot") == "" || envDir("ProgramFiles") == "") {
+		return false
+	}
+	return noClient(os.Getenv("PATH"), knownPlaces())
+}
+
+// noClient reports whether PATH is set, every PATH entry is a local
+// absolute directory, and no file named ssh is in any entry or at any of
+// the extra places: stat'ing each says it does not exist (machine.Missing).
+func noClient(pathEnv string, extra []string) bool {
+	if pathEnv == "" {
+		return false
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if !localDir(runtime.GOOS, dir) || !machine.Missing(filepath.Join(dir, sshName())) {
+			return false
+		}
+	}
+	for _, p := range extra {
+		if !machine.Missing(p) {
+			return false
+		}
+	}
+	return true
+}
+
 func isExecutable(path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() {

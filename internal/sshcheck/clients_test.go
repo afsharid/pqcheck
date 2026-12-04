@@ -52,3 +52,31 @@ func TestFirstOnPathSkipsRelativeEntries(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// noClient: absent only when every PATH entry is local and absolute and no
+// place holds a file named ssh, executable or not.
+func TestNoClient(t *testing.T) {
+	empty := t.TempDir()
+	plain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plain, sshName()), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(os.PathListSeparator)
+	missing := filepath.Join(empty, "nonexistent", sshName())
+	for _, c := range []struct {
+		name, path string
+		extra      []string
+		want       bool
+	}{
+		{"nothing anywhere", empty, []string{missing}, true},
+		{"PATH unset", "", []string{missing}, false},
+		{"relative entry", empty + sep + "relative", nil, false},
+		{"empty entry", empty + sep, nil, false},
+		{"not executable on PATH", empty + sep + plain, nil, false},
+		{"at a known place", empty, []string{filepath.Join(plain, sshName())}, false},
+	} {
+		if got := noClient(c.path, c.extra); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
