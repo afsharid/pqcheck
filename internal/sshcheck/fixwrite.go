@@ -211,6 +211,10 @@ var (
 	replaceWith = winReplace
 )
 
+// linkFile is os.Link. Tests replace it to act as a file system without
+// hard links.
+var linkFile = os.Link
+
 // crashPoint runs at each step of a write between which pqcheck could
 // die. Tests make it panic there to see what such a crash leaves.
 var crashPoint = func(step string) {}
@@ -621,7 +625,7 @@ func writeRecord(path string, data []byte) (leftover string, err error) {
 	if err := createExcl(tmp, data, 0o600); err != nil {
 		return "", err
 	}
-	err = os.Link(tmp, path)
+	err = linkFile(tmp, path)
 	if rerr := os.Remove(tmp); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 		leftover = tmp
 	}
