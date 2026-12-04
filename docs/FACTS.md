@@ -1728,8 +1728,15 @@ Sources pqcheck does not read (review 1, item 4; read 2026-12-04):
   https://github.com/getsops/sops/blob/26e2f4784ca61353082c32dbd987c25eda086dc9/age/keysource.go#L359-L388:
   with a home directory, SOPS stats `filepath.Join(userHomeDir, ".ssh",
   "id_ed25519")` and `… "id_rsa"` and parses each that exists as an SSH
-  identity. The release that added these files (v3.10.0) is from
-  Araştırmacı's report, not re-read here.
+  identity. These defaults arrived in v3.10.0 (tag commit
+  `4ed7060298fbcd00cafa359121ca62091b85bb6f`, from `git ls-remote`):
+  `age/keysource.go` L252-L273 there,
+  https://github.com/getsops/sops/blob/4ed7060298fbcd00cafa359121ca62091b85bb6f/age/keysource.go#L252-L273,
+  falls back to `~/.ssh/id_ed25519`, then `~/.ssh/id_rsa`, when
+  `SOPS_AGE_SSH_PRIVATE_KEY_FILE` is unset; the same file at v3.9.4, the
+  last v3.9 tag (commit `e794c79e2fda8b4932cf74aded946868295e291b`),
+  https://github.com/getsops/sops/blob/e794c79e2fda8b4932cf74aded946868295e291b/age/keysource.go,
+  has no `id_ed25519`, `id_rsa` or `UserHomeDir` (read 2026-12-04).
 - FiloSottile/passage 4e4c5ae14be91833791d45608f50868175c1490f,
   `src/password-store.sh`,
   https://github.com/FiloSottile/passage/blob/4e4c5ae14be91833791d45608f50868175c1490f/src/password-store.sh:
