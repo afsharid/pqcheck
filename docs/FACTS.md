@@ -2347,6 +2347,92 @@ tested are fc8b5ea's. Line numbers are from each job's plain log (`gh api
   and as a file installed (lines 233-245); two copies checked (lines
   301-306), `audit exit code: 1` (line 307).
 
+### Release and CI workflows, third run (observed 2026-12-04, head 15dd1d1)
+
+Release run <https://github.com/afsharid/pqcheck/actions/runs/47246839532>
+and CI run <https://github.com/afsharid/pqcheck/actions/runs/47246839538>,
+both `pull_request` events with `headSha` 15dd1d1 and conclusion
+`success` (`gh run view <id> --json conclusion,headSha,event`). Every job
+checked out `HEAD is now at 0ec964f Merge
+15dd1d1718aaa4a51b953e99b7db86e37c063651 into
+e732ff2f3916cb0ffeef046cee6dabf2438881d4` (build job 144752153669 line
+120). Merge commit 0ec964f has parents e732ff2 and 15dd1d1 and tree
+4fcde00f4083c7bd5dea818e1e51583cd57d7a84 (`gh api
+repos/afsharid/pqcheck/commits/0ec964f`), the same tree as `git rev-parse
+'15dd1d1^{tree}'`; 822ed64 to bf412c8 are ancestors of 15dd1d1 (`git
+merge-base --is-ancestor bf412c8 15dd1d1` exits 0). So commits 822ed64
+to bf412c8 ran in this run. Line numbers are from each job's plain log.
+
+- Build job 144752153669, `Image: ubuntu-26.04` (line 17), ran
+  `sh scripts/release-sign.sh dry-run out/dist`, whose `sign` step calls
+  `ssh-keygen -y -P ''` and `ssh-keygen -Y sign -P ''`: `DRY RUN:
+  throwaway key, not a release key` (line 12471), `release-sign: signed
+  out/dist/SHA256SUMS` (line 12472), `Good "pqcheck-release" signature
+  for pqcheck-release with ED25519 key SHA256:SaSe0OZX...` (line 12473).
+- Install job 144756209225 (`install (windows-latest)`, image
+  `windows-2025-vs2026`):
+  - The test server sets `H.extensions_map['.ps1'] =
+    'application/octet-stream'` (line 224).
+  - Step under `shell: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.EXE`
+    (line 251) printed `5.1.26100.33822` (line 257), `Content-Type
+    served for install.ps1: application/octet-stream` (line 258) and
+    `Invoke-RestMethod returned: System.String` (line 259), then
+    `installed D:\a\_temp\bin-ps51\pqcheck.exe` (line 263).
+  - Step under `shell: C:\Program Files\PowerShell\7\pwsh.EXE` (line
+    284) printed `7.6.10` (line 290), `Content-Type served for
+    install.ps1: application/octet-stream` (line 291) and
+    `Invoke-RestMethod returned: System.String` (line 292).
+  - winget: `Manifest validation succeeded with warnings.` (line 428),
+    three `Manifest Warning: The schema header URL does not match the
+    expected pattern.` lines (429-431), `manifest files: 3, Manifest
+    Warning lines: 3` (line 434), `winget validate exit -1978335192:
+    succeeded with only the schema header warning, once per file,
+    accepted` (line 435). No `Manifest Error` line in the log.
+- CI job 144752153252 (`check (windows-latest)`, image
+  `windows-2025-vs2026`) ran install.ps1 under both `powershell` and
+  `pwsh` (`installers` in internal/release/install_test.go): `--- PASS:
+  TestInstallRefusesBadRelease/powershell/CRLF_line_ends` (line 775),
+  `.../powershell/byte_order_mark` (line 776),
+  `.../pwsh/CRLF_line_ends` (line 784), `.../pwsh/byte_order_mark`
+  (line 785), `ok github.com/afsharid/pqcheck/internal/release 47.339s`
+  (line 861). The test asserts "no single line" or "not a SHA-256",
+  "nothing installed", and no target written.
+
+### Absent items (read and observed 2026-12-04, go1.27.4)
+
+Sources:
+
+- `go doc io/fs ErrNotExist` (go1.27.4): `ErrNotExist = errNotExist()
+  // "file does not exist"`, beside a separate `ErrPermission`, and
+  "Errors returned by file systems can be tested against these errors
+  using errors.Is." `go doc os.Stat`: "If there is an error, it will be
+  of type *PathError."
+- `dpkg-query` on Debian: see "Messaging" (exit 1 and `no packages found
+  matching signal-desktop` for a package that is not installed).
+- Where each check looks: the sections above for ssh, OpenSSL, age,
+  GnuPG, WireGuard, browsers and messaging.
+
+Rule (AGENTS.md, "Evidence rule"): an `unknown` finding sets `Absent`
+only on a positive observation that the item is not installed, and an
+absent item does not count toward the exit code. `machine.Missing` is
+that observation for one path: `errors.Is(err, fs.ErrNotExist)` from
+`os.Stat`; a permission error or any other error is not. A name is
+absent from PATH (`machine.AbsentOnPath`) only when PATH is non-empty,
+every entry is absolute (`filepath.IsAbs`) and the name (with `.exe` on
+Windows) is Missing in every entry. An empty or relative entry, an unset
+variable, a skipped place or a failed command keeps the finding counted.
+Per check: ssh with no client found in the PATH and the fixed client
+places (on Windows only with `SystemRoot` and `ProgramFiles` set);
+openssl, gpg with no binary on PATH; age with no binary, no identity
+file, no recipient and no encrypted file seen; wg with no `wg` on PATH
+and, on macOS, `/Applications/WireGuard.app` Missing, on Windows
+`%ProgramFiles%\WireGuard` Missing; browsers with no known browser in
+the known places, Linux and Windows only (macOS ships Safari); Signal
+when every place looked at says not installed (dpkg-query exit 1 with
+no `ii` line, or no dpkg-query; snap and Flatpak directories Missing);
+iMessage when Messages.app is Missing. Disk encryption is never absent.
+`verify` never sets `Absent`.
+
 ## Unverified
 
 Check each before relying on it.
@@ -2462,6 +2548,9 @@ Check each before relying on it.
   non-default UserProgramFiles), its Windows uninstall registry key, and
   whether the installed release used the electron-builder rules read on
   the main branch, and who publishes the Snap and Flatpak packages.
+  A Signal Desktop installed in such a place (an AppImage, say) is
+  reported absent, so it does not count toward exit 4; the same holds for
+  a browser outside the known places. Its finding is `unknown` either way.
 - The registry value `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
   `SystemRoot`: its name, REG_SZ type and `C:\Windows` value were observed
   on one runner image only (run 47214958555, "Disk encryption: Windows
@@ -2512,14 +2601,11 @@ Check each before relying on it.
 - Whether `winget install --manifest` needs `LocalManifestFiles`: the
   second run enabled it before the install that succeeded; an install
   without it was not tried.
-- Commits 822ed64 to bf412c8 have run in no CI run yet (both runs above
-  are of fc8b5ea's tree): the octet-stream test server and the
-  Content-Type and `System.String` checks in release.yml; the stricter
-  winget condition (no `Manifest Error`, one warning per manifest
-  file); install.ps1's CRLF and BOM refusal under Windows PowerShell 5.1
-  and PowerShell 7 on Windows (seen only in a linux/arm64 container);
-  and `release-sign.sh` with `-P ''` on the ubuntu runner (seen only on
-  this Mac and in Docker).
+- `release-sign.sh` refusing a key with a passphrase on a GitHub
+  runner. The third run (see "Release and CI workflows, third run")
+  signed with an empty-passphrase key through `-P ''` on ubuntu-26.04;
+  the refusal itself was seen only on this Mac and in Docker. No CI step
+  gives it a key with a passphrase.
 - Why `winget validate` v1.11.510 warns about the 1.28.0 schema header.
   One guess, without evidence: the client knows an older newest schema
   than 1.28.0. The manifests keep `ManifestVersion: 1.28.0`.
@@ -2534,10 +2620,9 @@ Check each before relying on it.
     `application/octet-stream` for `.ps1`, and both PowerShell steps
     print the served Content-Type and the type `Invoke-RestMethod`
     returns, failing unless they are `application/octet-stream` and
-    `System.String`. Not yet seen on Windows PowerShell 5.1 or
-    PowerShell 7 on Windows. Seen only under PowerShell 7.7.0 in a
-    linux/arm64 container against the same Python server, both without
-    network (2026-12-04): `application/octet-stream`, `System.String`.
+    `System.String`. Seen on the Windows runner under 5.1.26100.33822
+    and 7.6.10 in the third run (see "Release and CI workflows, third
+    run"); other Windows PowerShell builds are not checked.
   - (b) GitHub. Which Content-Type GitHub sends for a release asset
     named `install.ps1`, and whether `irm <url> | iex` works with it
     under Windows PowerShell 5.1 and PowerShell 7, cannot be seen
