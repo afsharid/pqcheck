@@ -26,13 +26,13 @@ function Install-Pqcheck {
     if (-not $base) { $base = 'https://github.com/afsharid/pqcheck/releases' }
     $base = $base.TrimEnd('/')
 
-    if ($version -ne 'latest' -and $version -cnotmatch '^v[0-9][0-9A-Za-z.+-]*$') {
+    if ($version -ne 'latest' -and $version -cnotmatch '^v[0-9][0-9A-Za-z.+-]*\z') {
         throw "pqcheck install: PQCHECK_VERSION must be latest or a tag such as v0.1.0: $version"
     }
     # https anywhere; plain http only to this machine, for testing.
-    if ($base -cmatch '^https://([0-9A-Za-z.:-]+)(/.*)?$') {
+    if ($base -cmatch '^https://([0-9A-Za-z.:-]+)(/.*)?\z') {
         $local = $false
-    } elseif ($base -cmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?$') {
+    } elseif ($base -cmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?\z') {
         $local = $true
     } else {
         throw "pqcheck install: PQCHECK_BASE_URL must be https, or http to 127.0.0.1 or localhost: $base"
@@ -64,9 +64,6 @@ function Install-Pqcheck {
     if (Test-Path -LiteralPath $target -PathType Container) {
         throw "pqcheck install: $target is a directory"
     }
-    if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
-        throw 'pqcheck install: Get-FileHash is missing, so the download cannot be checked; nothing installed'
-    }
 
     if (-not $local) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -87,21 +84,32 @@ function Install-Pqcheck {
         }
 
         $text = [IO.File]::ReadAllText((Join-Path $tmp 'SHA256SUMS'))
+        # Like install.sh: count every two-field line naming this binary,
+        # then check that the one digest is lowercase hex.
         $want = @()
         foreach ($line in $text.Split("`n")) {
-            if ($line -cmatch '^([0-9a-f]{64})  (\S+)$' -and $Matches[2] -ceq $name) { $want += $Matches[1] }
+            $fields = $line.Split([char[]]" `t`r", [StringSplitOptions]::RemoveEmptyEntries)
+            if ($fields.Count -eq 2 -and $fields[1] -ceq $name) { $want += $fields[0] }
         }
         if ($want.Count -ne 1) {
             throw "pqcheck install: SHA256SUMS has no single line for $name; nothing installed"
         }
-        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $name)).Hash.ToLowerInvariant()
+        if ($want[0] -cnotmatch '^[0-9a-f]{64}\z') {
+            throw "pqcheck install: SHA256SUMS line for $name is not a SHA-256; nothing installed"
+        }
+        # .NET directly: Get-FileHash is a script function that Windows
+        # PowerShell 5.1 may not load when started from PowerShell 7.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead((Join-Path $tmp $name))
+        try { $digest = $sha.ComputeHash($stream) } finally { $stream.Dispose(); $sha.Dispose() }
+        $got = [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
         if ($got -cne $want[0]) {
             throw "pqcheck install: SHA-256 of $name is $got, SHA256SUMS says $($want[0]); nothing installed"
         }
         Write-Output "SHA-256 matches SHA256SUMS: $got  $name"
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $part = Join-Path $dir ".pqcheck.part.$PID.exe"
+        $part = Join-Path $dir ('.pqcheck.part.' + [Guid]::NewGuid().ToString('N') + '.exe')
         Copy-Item -LiteralPath (Join-Path $tmp $name) -Destination $part
         Move-Item -LiteralPath $part -Destination $target -Force
         $part = $null

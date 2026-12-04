@@ -136,7 +136,7 @@ main() {
 	echo "SHA-256 matches SHA256SUMS: $got  $name"
 
 	mkdir -p "$dir"
-	part=$dir/.pqcheck.part.$$
+	part=$(mktemp "$dir/.pqcheck.part.XXXXXX") || fail "could not create a file in $dir; nothing installed"
 	cp "$tmp/$name" "$part"
 	chmod 0755 "$part"
 	mv -f "$part" "$target"

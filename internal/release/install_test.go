@@ -339,6 +339,12 @@ func TestInstallRefusesBadRelease(t *testing.T) {
 		{"uppercase digest", func(r *fakeRelease, host string) {
 			r.sums = []byte(strings.Repeat("A0", 32) + "  " + host + "\n")
 		}, "not a SHA-256"},
+		// install.sh counts every two-field line naming the binary, so
+		// a second, malformed line makes the first one doubtful.
+		{"second line with a bad digest", func(r *fakeRelease, host string) {
+			sum := sha256.Sum256(r.files[host])
+			r.sums = []byte(hex.EncodeToString(sum[:]) + "  " + host + "\n" + strings.Repeat("z", 64) + "  " + host + "\n")
+		}, "no single line"},
 	}
 	for _, in := range installers(t) {
 		for _, c := range cases {
