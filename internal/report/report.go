@@ -70,8 +70,10 @@ func field(b *strings.Builder, name, value string) {
 // files; a terminal would act on some of them. Escape shows C0 controls,
 // DEL, C1 controls, the bidirectional controls U+061C, U+200E, U+200F,
 // U+202A to U+202E and U+2066 to U+2069, the separators U+2028 and U+2029,
-// and each byte that is not UTF-8 as a visible Go-style escape: \n, \r, \t,
-// \xHH, \uHHHH. Everything else, the backslash included, is unchanged, so
+// the invisible format characters U+200B, U+2060, U+FEFF, U+180E,
+// U+FFF9 to U+FFFB and U+E0000 to U+E007F, and each byte that is not UTF-8
+// as a visible Go-style escape: \n, \r, \t, \xHH, \uHHHH, \UHHHHHHHH.
+// ZWNJ U+200C and ZWJ U+200D stay; scripts and emoji need them. Everything else, the backslash included, is unchanged, so
 // a value never starts a line of its own: the line breaks of text output
 // come from Render only.
 func Escape(s string) string {
@@ -89,6 +91,8 @@ func Escape(s string) string {
 			b.WriteString(`\t`)
 		case r < 0x20 || r == 0x7f:
 			fmt.Fprintf(&b, `\x%02x`, r)
+		case escaped(r) && r > 0xffff:
+			fmt.Fprintf(&b, `\U%08x`, r)
 		case escaped(r):
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
@@ -107,7 +111,10 @@ func escaped(r rune) bool {
 		r == 0x061c, r == 0x200e, r == 0x200f, // ALM, LRM, RLM
 		r >= 0x202a && r <= 0x202e, // LRE, RLE, PDF, LRO, RLO
 		r >= 0x2066 && r <= 0x2069, // LRI, RLI, FSI, PDI
-		r == 0x2028, r == 0x2029:   // line and paragraph separators
+		r == 0x2028, r == 0x2029,   // line and paragraph separators
+		r == 0x200b, r == 0x2060, r == 0xfeff, r == 0x180e, // zero width: ZWSP, WJ, ZWNBSP, MVS
+		r >= 0xfff9 && r <= 0xfffb,   // interlinear annotation
+		r >= 0xe0000 && r <= 0xe007f: // tag characters
 		return true
 	}
 	return false

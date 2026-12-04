@@ -193,8 +193,10 @@ when set, `version`, `client`, `detail`, `fix` and `absent`.
 
 Text output shows control characters (C0, DEL, C1), the bidirectional
 controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the
-line and paragraph separators U+2028 and U+2029, and bytes that are not
-UTF-8 as visible escapes such as `\x1b`, `\n` and `\u202e`, in every field.
+line and paragraph separators U+2028 and U+2029, the invisible format
+characters U+200B, U+2060, U+FEFF, U+180E, U+FFF9 to U+FFFB and U+E0000 to
+U+E007F (ZWNJ and ZWJ stay), and bytes that are not UTF-8 as visible escapes
+such as `\x1b`, `\n`, `\u202e` and `\U000e0041`, in every field.
 A certificate name or a server's algorithm list therefore cannot move the
 cursor, recolour the terminal or start a line of its own. `fix`,
 `--apply` and `--undo` show paths, environment values, what ssh reports
