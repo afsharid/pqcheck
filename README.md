@@ -689,6 +689,12 @@ pointing at a file that does not exist, so OpenSSH refuses a `Match exec` the
 scan missed. Windows' own OpenSSH ignores `SHELL` (it uses `system()`); there
 the scan is the only guard.
 
+Each ssh run keeps at most 1 MiB of standard output and 1 MiB of standard
+error. Past either limit pqcheck stops ssh and the result is `unknown`; cut
+output is never parsed. Once ssh has exited or been stopped, pqcheck waits at
+most 2 seconds for its output pipes, so a child of ssh that keeps them open
+does not hold pqcheck.
+
 The scan reads only the forms it understands. A `Match` line containing
 `exec` anywhere, and any `Include` line outside a plain form, give `unknown`.
 

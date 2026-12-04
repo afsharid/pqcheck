@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -75,18 +76,61 @@ func guardedEnv() []string {
 	return append(env, "SHELL="+noShell, "COMSPEC="+noShell)
 }
 
+const (
+	// maxSSHOutput bounds each of stdout and stderr kept from one ssh run.
+	// Past it the client is killed and runSSH returns errSSHOutputTooLarge,
+	// so cut output is never parsed.
+	maxSSHOutput = 1 << 20
+	// sshWaitDelay bounds the wait for ssh's pipes once the client exited
+	// or was killed: a child of ssh that keeps them open (a ProxyCommand,
+	// say) does not hold pqcheck.
+	sshWaitDelay = 2 * time.Second
+)
+
+var errSSHOutputTooLarge = errors.New("ssh output larger than the limit")
+
 // runSSH runs one ssh client directly, without a shell, with the guarded
-// environment and stdin closed. Tests replace it.
+// environment and stdin closed, and with the bounds above. Tests replace
+// it.
 var runSSH = func(ctx context.Context, path string, args ...string) (stdout, stderr []byte, err error) {
-	var o, e bytes.Buffer
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	o := &cappedBuf{max: maxSSHOutput, full: cancel}
+	e := &cappedBuf{max: maxSSHOutput, full: cancel}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = guardedEnv()
-	cmd.Stdout, cmd.Stderr = &o, &e
+	cmd.Stdout, cmd.Stderr = o, e
+	cmd.WaitDelay = sshWaitDelay
 	err = cmd.Run()
-	if err != nil && (bytes.Contains(e.Bytes(), []byte(noShell)) || bytes.Contains(bytes.ToLower(e.Bytes()), []byte("match exec"))) {
+	if o.over || e.over {
+		return o.buf.Bytes(), e.buf.Bytes(), fmt.Errorf("%s: %w (%d bytes)", path, errSSHOutputTooLarge, maxSSHOutput)
+	}
+	if err != nil && (bytes.Contains(e.buf.Bytes(), []byte(noShell)) || bytes.Contains(bytes.ToLower(e.buf.Bytes()), []byte("match exec"))) {
 		err = errMatchExec
 	}
-	return o.Bytes(), e.Bytes(), err
+	return o.buf.Bytes(), e.buf.Bytes(), err
+}
+
+// cappedBuf keeps the first max bytes written to it. A write past max
+// marks it over and calls full, which stops the client; the rest is
+// dropped so the client never blocks on a full pipe.
+type cappedBuf struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+	full func()
+}
+
+func (c *cappedBuf) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); len(p) > room {
+		c.buf.Write(p[:max(room, 0)])
+		if !c.over {
+			c.over = true
+			c.full()
+		}
+		return len(p), nil
+	}
+	return c.buf.Write(p)
 }
 
 // Version returns the first line of `ssh -V`, which OpenSSH prints on stderr.

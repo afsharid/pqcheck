@@ -23,6 +23,10 @@ const (
 	wantSSHWaitDelay = 2 * time.Second
 )
 
+// The constants are the values the tests above assume.
+var _ = [1]struct{}{}[maxSSHOutput-wantMaxSSHOutput]
+var _ = [1]struct{}{}[sshWaitDelay-wantSSHWaitDelay]
+
 func shClient(t *testing.T, body string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "ssh")
