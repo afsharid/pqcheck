@@ -975,29 +975,53 @@ func (fx Fixer) undoHint() string {
 }
 
 // shellArg quotes s as one argument a user can paste into the usual shell
-// of goos: POSIX sh single quotes; on Windows double quotes, which cmd and
-// PowerShell both read. ok is false when s holds a control or other
-// non-printing character, or, on Windows, a character cmd or PowerShell
-// expands inside double quotes ($, `, %, ").
+// of goos: POSIX sh single quotes; on Windows winArg. ok is false when s
+// holds a control or other non-printing character, or, on Windows, when
+// winArg does not pass it.
 func shellArg(s, goos string) (arg string, ok bool) {
 	for _, r := range s {
 		if unicode.IsControl(r) || !unicode.IsPrint(r) {
 			return "", false
 		}
 	}
+	if goos == "windows" {
+		return winArg(s)
+	}
 	plain := func(r rune) bool {
-		return r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./:+,@=-", r) || goos == "windows" && r == '\\')
+		return r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./:+,@=-", r))
 	}
 	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
 		return s, true
 	}
-	if goos == "windows" {
-		if strings.ContainsAny(s, "$`%\"") {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'", true
+}
+
+// winArg quotes s for cmd and PowerShell from an allow-list, since both
+// read more characters than a list of bad ones would name (PowerShell takes
+// U+201C, U+201D and U+201E for double quotes, a comma for an array, @ for
+// splatting). Bare: ASCII letters and digits and _ . / : \ -. In double
+// quotes: also the space, + = , @ ( ) and letters and digits outside ASCII
+// (unicode.IsLetter, unicode.IsDigit), so a name such as Çağrı passes.
+// Anything else is not printed (ok false), and so is a path that ends in
+// a backslash, which before the closing quote reads as an escaped quote.
+func winArg(s string) (arg string, ok bool) {
+	if s == "" || strings.HasSuffix(s, `\`) {
+		return "", false
+	}
+	bare := true
+	for _, r := range s {
+		switch {
+		case r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(`_./:\-`, r)):
+		case strings.ContainsRune(" +=,@()", r), r >= 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r)):
+			bare = false
+		default:
 			return "", false
 		}
-		return `"` + s + `"`, true
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'", true
+	if bare {
+		return s, true
+	}
+	return `"` + s + `"`, true
 }
 
 // confirmOrSignal runs confirm until it returns or a signal arrives on

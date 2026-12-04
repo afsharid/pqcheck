@@ -702,8 +702,13 @@ scan missed may run once (see "How pqcheck runs your ssh").
 `--ssh <path>` limits `fix` to the file that client reads; other found
 clients that read the same file still count. After `fix --apply --ssh <path>`,
 undo with `pqcheck fix --undo --ssh <path>`. `--apply` prints that command
-with the path quoted for the shell (a path with a control character, or on
-Windows `$`, `` ` ``, `%` or `"`, is not printed). When the clients report
+with the path quoted for the shell. A path with a control character is
+not printed. On Windows the path must pass an allow-list that cmd and
+PowerShell both read safely: bare, ASCII letters and digits and
+`_ . / : \ -`; in double quotes, also the space, `+ = , @ ( )` and
+letters and digits outside ASCII. Any other character (quote-like
+characters, dashes and other punctuation outside ASCII included), or a
+path that ends in `\`, means the path is not printed. When the clients report
 more than one home, `fix`, `--apply` and `--undo` refuse; run them with
 `--ssh <path>` for one client, with `HOME` set to its home.
 
