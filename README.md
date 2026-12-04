@@ -499,7 +499,10 @@ Limits:
 - `ssh -G` prints the known_hosts paths joined by spaces, unquoted, so one
   path with a space cannot be told from two paths. pqcheck joins a part that
   does not start a path to the one before it. When that join exists on
-  disk, pqcheck reads it, and it must be a regular file pqcheck can open.
+  disk, pqcheck reads it only when no shorter join exists, and it must be
+  a regular file pqcheck can open: in a home with a space, a file or
+  directory beside it named as the part before the space makes the result
+  `unknown`.
   When it does not exist, it counts as a missing file only as OpenSSH's
   default second file (`known_hosts2` after a `known_hosts` pqcheck read, or
   `ssh_known_hosts2` after `ssh_known_hosts`) with no shorter join on disk;

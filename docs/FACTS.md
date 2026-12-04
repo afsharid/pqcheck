@@ -1318,7 +1318,12 @@ pqcheck's rule (`knownHostsList`, `internal/sshcheck/client.go`;
 - A path that is not absolute after `~` expansion and, on Windows,
   `localPath` mapping is never opened, read or `Lstat`ed, and makes the
   result `unknown` before any connection.
-- A rejoined path that exists must be a regular file pqcheck can open;
+- A rejoined path that exists is read only when no shorter absolute join
+  of its parts exists, the same `Lstat` look as for a missing one (round
+  V, V6): in a home with a space, a file or directory beside it named as
+  the part before the space makes the result `unknown`, since ssh may read
+  that file and a relative rest, and an `@revoked` line there would refuse
+  a key pqcheck accepts. It must also be a regular file pqcheck can open;
   otherwise `unknown`.
 - A rejoined path that does not exist counts as a missing file only when
   no shorter absolute join of its parts exists (`/home/a` for

@@ -252,7 +252,9 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 // several; pqcheck takes it only when that is the one reading:
 //   - white space other than one space between parts (a tab, a run of
 //     spaces, a space at either end) is refused;
-//   - a rejoined path that exists must be a regular file pqcheck can open;
+//   - a rejoined path that exists is read only when no shorter join of its
+//     parts exists (joinedPrefixExists), and it must be a regular file
+//     pqcheck can open;
 //   - a rejoined path that does not exist is a missing file only when no
 //     shorter join of its parts exists and it is OpenSSH's default second
 //     file after an entry pqcheck read (defaultSecondKnownHosts).
@@ -282,6 +284,11 @@ func knownHostsEntry(c Client, p, prev string, prevRead, global bool) (string, b
 		return "", false, ""
 	}
 	if joined {
+		// ssh may read the shorter join and a relative rest instead: a
+		// revocation there is one pqcheck would not see.
+		if q, ok := joinedPrefixExists(c, p); ok {
+			return "", false, fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, exists, but so does %q, so pqcheck cannot tell which files ssh reads", p, q)
+		}
 		// It must be a file pqcheck can open, or the join was a guess.
 		if err == nil && !fi.Mode().IsRegular() {
 			err = errors.New("not a regular file")
