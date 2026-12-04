@@ -23,7 +23,7 @@ const (
 // hybridKEMNames are the hybrid (classical + ML-KEM) names OpenSSL 3.5
 // and later list in `openssl list -kem-algorithms` (docs/FACTS.md,
 // "OpenSSL"). A listed entry with any of these names makes the finding
-// protected.
+// capable: the binary can use it; no connection was observed.
 var hybridKEMNames = []string{"X25519MLKEM768", "X448MLKEM1024", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
 
 // pureKEMNames are the ML-KEM names without a classical part (docs/FACTS.md,
@@ -109,7 +109,9 @@ func check(ctx context.Context, s machine.System, bin string) finding.Finding {
 	f.Detail = mldsaDetail(ctx, s, bin) + " " + limits
 	switch {
 	case len(hybrid) > 0:
-		f.Status = finding.Protected
+		// A listed group is something the binary can do, not a
+		// connection that used it: capable.
+		f.Status = finding.Capable
 		f.Evidence = "openssl list -kem-algorithms: " + strings.Join(hybrid, "; ")
 		return f
 	case len(pure) > 0:
