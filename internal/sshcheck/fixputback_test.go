@@ -23,7 +23,7 @@ const raced = "# another program wrote this\n"
 // pqcheck may spell the config with forward slashes on Windows (as ssh -G
 // prints it), while the test builds it with filepath.Join.
 func hookNames(p, want string) bool {
-	return p == want
+	return samePath(p, want)
 }
 
 // W2 of round S: a hook that compares path strings must not miss the
