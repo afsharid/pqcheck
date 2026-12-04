@@ -10,7 +10,8 @@ import (
 )
 
 // releaseTags is the one accept/reject table for release tags. The rule is
-// the release workflow's: ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$.
+// scripts/release-tag.sh's, which the release workflow runs:
+// ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$.
 // oldCase marks the tags that the former case pattern of
 // release-packaging.sh (v[0-9]*.[0-9]*.[0-9]* plus a character check)
 // accepted although the workflow refuses them.
@@ -26,10 +27,12 @@ var releaseTags = []struct {
 	{"v0.1.0-rc.1", true, false},
 	{"v0.1.0-rc2", true, false},
 	{"v1.2.3-RC.1", true, false},
-	// The workflow's rule allows any dots after the hyphen; the former
-	// character check of release-packaging.sh refused these two.
-	{"v1.2.3-rc..1", true, false},
-	{"v1.2.3-rc.", true, false},
+	{"v0.1.0-rc1", true, false},
+	// T17 of round S: the part after the hyphen is dot-separated
+	// identifiers, none of them empty.
+	{"v1.2.3-rc..1", false, false},
+	{"v1.2.3-rc.", false, false},
+	{"v1.2.3-.rc", false, false},
 	{"v1.2.3.4", false, true},
 	{"v1.2.3x", false, true},
 	{"v1.2.3-", false, true},
