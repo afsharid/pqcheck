@@ -24,7 +24,12 @@ func TestParseGKnownHostsRejoinsSpaces(t *testing.T) {
 			[]string{"/home/a b/.ssh/known_hosts", "/home/a b/.ssh/known_hosts2"}},
 		{"linux", "/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2",
 			[]string{"/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2"}},
-		{"linux", "~/my  hosts none", []string{"~/my hosts", "none"}},
+		// The parts keep the white space ssh -G printed: a run of spaces
+		// or a tab stays in the path (loadKnownHosts refuses it).
+		{"linux", "~/my  hosts none", []string{"~/my  hosts", "none"}},
+		{"linux", "/x\ta /y", []string{"/x\ta", "/y"}},
+		{"linux", "/x/a  /y", []string{"/x/a ", "/y"}},
+		{"linux", "/x/a /y ", []string{"/x/a", "/y "}},
 		{"linux", "/x a b c", []string{"/x a b c"}},
 		{"linux", "rel /abs", []string{"rel", "/abs"}},
 		{"darwin", "/Users/a b/k", []string{"/Users/a b/k"}},
@@ -128,16 +133,17 @@ func TestVerifyDefaultPairWithSpace(t *testing.T) {
 			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 	}
 
-	// Neither exists: as without a space, no known_hosts file is found.
+	// Neither exists: known_hosts2 is the default second file only after
+	// a known_hosts pqcheck read, and a missing joined known_hosts has no
+	// entry before it, so pqcheck cannot tell what ssh reads (U1 of round
+	// U; S1 of round S counted both as missing).
 	if err := os.Remove(kh); err != nil {
 		t.Fatal(err)
 	}
 	r = verifyWith(t, s, c, nil)
-	c.UserKnownHosts = []string{filepath.Join(t.TempDir(), "known_hosts")}
-	plain := verifyWith(t, s, c, nil)
-	if r.dials != 1 || r.f.Status != plain.f.Status || !strings.Contains(r.f.Evidence, "host key not checked: no known_hosts file found") {
-		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want one connection and %s with no known_hosts file, as for a missing path without a space",
-			r.f.Status, r.dials, r.f.Evidence, r.f.Detail, plain.f.Status)
+	if r.dials != 0 || r.f.Status != finding.Unknown {
+		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want unknown and no connection",
+			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 	}
 }
 
@@ -185,6 +191,130 @@ func TestVerifyKnownHostsNoneBesidePathIsUnknown(t *testing.T) {
 		r := verifyWith(t, s, c, nil)
 		if r.f.Status != finding.Unknown || r.dials != 0 {
 			t.Errorf("%s %q none: status %s, dials %d, evidence %q; want unknown and no connection", key, kh, r.f.Status, r.dials, r.f.Evidence)
+		}
+	}
+}
+
+// U1 of round U. ssh -G prints the known_hosts paths unquoted and joined
+// by one space, so "A B" may be one path or two. pqcheck reads a rejoined
+// path only when that leaves one reading: a missing rejoined path counts
+// as missing only as OpenSSH's default second file, the entry before it
+// plus "2", after a known_hosts (user list) or ssh_known_hosts (global
+// list) pqcheck read. Whitespace other than single spaces between parts,
+// or any other missing rejoined path, makes the result unknown before any
+// connection. The server's key is in the first file each time.
+func TestVerifyKnownHostsAmbiguousJoinIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	kh := filepath.ToSlash(knownHostsFile(t, s.line()))
+	revoked := []byte("@revoked " + s.line() + "\n")
+	base := t.TempDir()
+	write := func(rel string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(base, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(p)
+	}
+	b := filepath.ToSlash(base)
+	// (a): ssh reads relative_revoked from its working directory.
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "relative_revoked"), revoked, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+	doubled := write("a  b/revoked", revoked)
+	tabbed := write("c d\te/revoked", revoked)
+	write("hosts dir/hosts", nil)
+	for _, tc := range []struct{ name, value string }{
+		{"(a) missing absolute path, then a relative one", kh + " " + b + "/missing relative_revoked"},
+		{"(b) two spaces in a path", kh + " " + doubled},
+		{"(b) a tab in a joined path", kh + " " + tabbed},
+		{"a trailing space before the next path", kh + " " + b + "/x  " + kh},
+		{"a missing joined path that is not the entry before it plus 2", kh + " " + b + "/no such/known_hosts"},
+		{"the entry before it plus 2, while that entry is missing", kh + " " + b + "/Jane Doe/known_hosts " + b + "/Jane Doe/known_hosts2"},
+		{"the entry before it plus 2, after a file not named known_hosts", kh + " " + b + "/hosts dir/hosts " + b + "/hosts dir/hosts2"},
+	} {
+		for _, key := range []string{"userknownhostsfile", "globalknownhostsfile"} {
+			c := s.client(t, hybrid)
+			g := ParseG(key + " " + tc.value + "\n")
+			if key == "userknownhostsfile" {
+				c.UserKnownHosts = g.UserKnownHosts
+			} else {
+				c.UserKnownHosts, c.GlobalKnownHosts = nil, g.GlobalKnownHosts
+			}
+			before := s.accepted.Load()
+			r := verifyWith(t, s, c, nil)
+			if r.f.Status != finding.Unknown || r.dials != 0 || s.accepted.Load() != before || strings.Contains(r.log, "connecting to") {
+				t.Errorf("%s, %s %q: status %s, dials %d, evidence %q, detail %q; want unknown and no connection",
+					tc.name, key, tc.value, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+			}
+		}
+	}
+}
+
+// U1 of round U. The default pairs with a space in the path, known_hosts2
+// or ssh_known_hosts2 missing, are still read and checked.
+func TestVerifyDefaultPairsWithSpaceStillVerify(t *testing.T) {
+	s := startServer(t, hybrid)
+	for _, tc := range []struct{ key, name string }{
+		{"userknownhostsfile", "known_hosts"},
+		{"globalknownhostsfile", "ssh_known_hosts"},
+	} {
+		dir := filepath.Join(t.TempDir(), "Jane Doe", "etc ssh")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(p, []byte(s.line()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := s.client(t, hybrid)
+		g := ParseG(tc.key + " " + filepath.ToSlash(p) + " " + filepath.ToSlash(p) + "2\n")
+		if tc.key == "userknownhostsfile" {
+			c.UserKnownHosts = g.UserKnownHosts
+		} else {
+			c.UserKnownHosts, c.GlobalKnownHosts = nil, g.GlobalKnownHosts
+		}
+		r := verifyWith(t, s, c, nil)
+		if r.f.Status != finding.Protected || r.dials != 1 || !strings.Contains(r.f.Evidence, "host key matches known_hosts") {
+			t.Errorf("%s pair in %q: status %s, dials %d, evidence %q, detail %q; want protected with a known_hosts match",
+				tc.key, dir, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+		}
+	}
+}
+
+// U1 of round U: the default second file rule on each platform's path
+// forms (simulated GOOS), with the forms of TestParseGKnownHostsRejoinsSpaces.
+func TestDefaultSecondKnownHosts(t *testing.T) {
+	old := scanGOOS
+	t.Cleanup(func() { scanGOOS = old })
+	for _, tc := range []struct {
+		goos, prev, p string
+		global, want  bool
+	}{
+		{"linux", "/home/a b/.ssh/known_hosts", "/home/a b/.ssh/known_hosts2", false, true},
+		{"linux", "/e t/ssh/ssh_known_hosts", "/e t/ssh/ssh_known_hosts2", true, true},
+		{"linux", "/home/a b/.ssh/known_hosts", "/home/a b/.ssh/known_hosts2", true, false},
+		{"linux", "/e t/ssh/ssh_known_hosts", "/e t/ssh/ssh_known_hosts2", false, false},
+		{"linux", "/home/a b/.ssh/hosts", "/home/a b/.ssh/hosts2", false, false},
+		{"linux", "/home/a b/.ssh/known_hosts", "/home/a b/.ssh/known_hosts3", false, false},
+		{"linux", "/home/a b/.ssh/known_hosts", "/home/a b/.ssh/other known_hosts2", false, false},
+		{"linux", "/home/a b/x/known_hosts", "/home/a b/y/known_hosts2", false, false},
+		{"darwin", "/Users/a b/.ssh/known_hosts", "/Users/a b/.ssh/known_hosts2", false, true},
+		{"windows", `C:\Users\a b/.ssh/known_hosts`, `C:\Users\a b/.ssh/known_hosts2`, false, true},
+		{"windows", `C:\Users\a b\.ssh\known_hosts`, `C:\Users\a b\.ssh\known_hosts2`, false, true},
+		{"windows", "__PROGRAMDATA__/s s/ssh_known_hosts", "__PROGRAMDATA__/s s/ssh_known_hosts2", true, true},
+		{"windows", "/c/Users/a b/.ssh/known_hosts", "/c/Users/a b/.ssh/known_hosts2", false, true},
+		{"windows", `C:\Users\a b/.ssh/known_hosts`, `C:\Users\a b/.ssh/known_hosts2`, true, false},
+		{"windows", `C:\Users\a b/.ssh/hosts`, `C:\Users\a b/.ssh/hosts2`, false, false},
+	} {
+		scanGOOS = tc.goos
+		if got := defaultSecondKnownHosts(tc.prev, tc.p, tc.global); got != tc.want {
+			t.Errorf("%s %q then %q (global %v): %v, want %v", tc.goos, tc.prev, tc.p, tc.global, got, tc.want)
 		}
 	}
 }

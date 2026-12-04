@@ -178,6 +178,13 @@ func joinedPrefixExists(c Client, p string) (string, bool) {
 	return "", false
 }
 
+// defaultSecondKnownHosts reports whether p is OpenSSH's default second
+// known_hosts file after prev. Seam for the U1 tests of round U; it
+// accepts every pair until the rule is written.
+func defaultSecondKnownHosts(prev, p string, global bool) bool {
+	return true
+}
+
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	kh := knownHosts{name: net.JoinHostPort(hostname, port)}
 	if c.HostKeyAlias != "" {
