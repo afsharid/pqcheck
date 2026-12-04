@@ -2230,6 +2230,121 @@ Release run <https://github.com/afsharid/pqcheck/actions/runs/47232971789> and C
   subtests passed. install.ps1 now hashes with
   `System.Security.Cryptography.SHA256`.
 
+### Release and CI workflows, second run (observed 2026-12-04, commit fc8b5ea)
+
+Release run <https://github.com/afsharid/pqcheck/actions/runs/47239878813>
+and CI run <https://github.com/afsharid/pqcheck/actions/runs/47239878629>,
+both `pull_request` events for head commit fc8b5ea; every job succeeded
+(the tag-only `release` job 144738673184 was skipped). Every job checked
+out the pull request's merge commit, not fc8b5ea itself: `HEAD is now at
+2511fd4 Merge fc8b5ea36c90b32dbce7b2bc4185925e120fa260 into
+e732ff2f3916cb0ffeef046cee6dabf2438881d4` (build job line 120), and
+`release-repro: commit 2511fd4dfa3eeb0d0fafa30f1491f7d39afe44f3` (build
+job line 12420). Merge commit 2511fd4 has parents e732ff2 and fc8b5ea and
+tree 5634d36e1a76ba85fce35057017433626dce9d38 (GitHub's git commits API),
+the same tree as `git rev-parse 'fc8b5ea^{tree}'`; so the files built and
+tested are fc8b5ea's. Line numbers are from each job's plain log (`gh api
+.../actions/jobs/<id>/logs`, ANSI escapes removed).
+
+- CI check jobs, each `go test -v -count=1 ./...` with go1.27.4; no
+  `--- FAIL` line in any of the three logs:
+  - Windows 144728408493, `windows-2025-vs2026` 20261123.321.1 (lines
+    17-18), run from `pwsh.EXE` (lines 196-197): the seven Windows
+    PowerShell 5.1 subtests of `TestInstallRefusesBadRelease` pass (lines
+    757-763), where the first run failed with `Get-FileHash is missing`;
+    `TestInstallRedirects` passes for `powershell` and `pwsh` (lines
+    778-784); `ok .../internal/release` (line 846).
+  - macOS 144728408794, `macos-26-arm64` 20261130.0538.1 (lines 17-18):
+    `TestPackagingRefusesBadInput/en_US.UTF-8/uppercase_source_sha256`
+    passes (line 921), the first run's failure, as do the `C` case (line
+    906) and the `sh-en_US.UTF-8` install subtests (for example line
+    795); `ok .../internal/release` (line 928).
+  - Linux 144728408951, `ubuntu-26.04` 20261129.15.1 (lines 17-18): `ok
+    .../internal/release` (line 13046).
+- Build job 144728408108, `ubuntu-26.04` (line 17), event `pull_request`,
+  `mode=dry-run version=v0.0.0` (lines 12318-12322):
+  - `release-build: v0.0.0 with go1.27.4`; the six SHA-256 lines (lines
+    12331-12337) equal those in "Release build and toolchain" above.
+  - `scripts/install-e2e.sh out/dist` passes on this runner with
+    `buildpack-deps:bookworm-scm (amd64)` and `curlimages/curl:8.23.0
+    (amd64)`: install, `pqcheck version`, `audit exit 1`, and a tampered
+    binary refused with nothing installed (lines 12350-12405).
+  - `release-repro: identical` (line 12442); the negative control printed
+    `release-repro: the two builds differ` and `exit 1 (want 1)` (lines
+    12463-12464).
+  - Dry-run signing with a throwaway key: `release-sign: signed` (line
+    12471), `Good "pqcheck-release" signature` (lines 12472, 12490),
+    `sha256sum -c` OK for all six (lines 12491-12496). This was
+    fc8b5ea's `release-sign.sh`, before `-P ''` (commit 822ed64).
+- Install job 144732509099, `windows-2025-vs2026` 20261129.326.1 (lines
+  17-18), host binary `pqcheck_windows_amd64.exe`:
+  - Git for Windows' `ssh-keygen` (`OpenSSH_10.6p1`, lines 186-187):
+    good signature (line 188), changed `SHA256SUMS` rejected (lines
+    189-191). `cmd /c "C:\Windows\System32\OpenSSH\ssh-keygen.exe -Y
+    verify ..."` from Windows PowerShell 5.1: good signature (lines 195,
+    209); `Get-FileHash` `9E08E3C6...A9CB` (line 210) matches line 5 of
+    `SHA256SUMS` (line 211).
+  - fc8b5ea's install.ps1 (the code since deca5bb, .NET SHA-256), served
+    by `python -m http.server` on 127.0.0.1 (line 218): `irm | iex`
+    under Windows PowerShell 5.1.26100.33822 installed (lines 232,
+    240-244); under PowerShell 7.6.10, `irm | iex` (lines 252, 263-267)
+    and `./install.ps1` (lines 255, 271-274) installed. The served
+    Content-Type was not printed. The three copies have no
+    `Zone.Identifier` stream (lines 289-291).
+  - winget `v1.11.510` at
+    `C:\Users\runneradmin\AppData\Local\Microsoft\WindowsApps\winget.exe`
+    (lines 353-354). `winget validate --manifest` on the three manifest
+    files (lines 355, 371, 390): `Manifest validation succeeded with
+    warnings.` (line 397), three `Manifest Warning: The schema header URL
+    does not match the expected pattern.` lines, one per file (lines
+    398-400), accepted by that commit's condition (lines 326, 403). The
+    log has no `Manifest Error`. Read by hand, this output also meets the
+    stricter condition of commit bf412c8 (3 files, 3 warnings, no error);
+    that condition has not run in CI.
+  - `winget settings --enable LocalManifestFiles`: `Enabled admin setting
+    'LocalManifestFiles'.` (line 404). `winget install --manifest` with
+    `InstallerUrl` `http://127.0.0.1:8765/download/v0.0.0/pqcheck_windows_amd64.exe`
+    (line 364): `Downloading http://127.0.0.1:8765/...` (line 408),
+    `Successfully verified installer hash` (line 430), `Command line
+    alias added: "pqcheck"` (line 432), `Successfully installed` (line
+    434), to `...\WinGet\Packages\afsharid.pqcheck__DefaultSource\pqcheck.exe`
+    (line 435); the alias printed `pqcheck v0.0.0 (go1.27.4
+    windows/amd64)` (line 436).
+  - All four installed copies (three from install.ps1, one from winget)
+    have the `SHA256SUMS` digest and print that version (lines 489-498);
+    `audit exit code: 1` (line 499), findings in lines 500-513.
+  - Windows rebuild (`release-build.sh` under Git Bash, go1.27.4): the
+    same six SHA-256 lines (lines 612-618), `cmp` of `SHA256SUMS` and of
+    every binary passed, `Windows rebuild matches the Linux build byte
+    for byte` (line 619).
+- Install job 144732509062, `macos-26-arm64` 20261130.0538.1 (lines
+  17-18), host binary `pqcheck_darwin_arm64`:
+  - `sha256sum -c` and `shasum -a 256 -c` OK for all six (lines
+    169-180); `/usr/bin/ssh-keygen` `OpenSSH_10.5p1, LibreSSL 3.3.6`
+    (lines 181-182): good signature (line 183), changed `SHA256SUMS`
+    rejected (lines 184-186).
+  - install.sh through `curl | sh` and as a file with `PQCHECK_VERSION`
+    installed (lines 217-232).
+  - Homebrew 7.0.17 (line 258). The step's environment lists only
+    `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_ANALYTICS` and
+    `HOMEBREW_NO_ENV_HINTS` (lines 254-256), and the step ran no `brew
+    tap homebrew/core` (lines 235-248). `brew install --build-from-source`
+    from the local tap fetched and poured the `go` 1.27.4 bottle (lines
+    297-306), built pqcheck (`go build -ldflags=-s -w -s -w -X
+    main.version=v0.0.0 ./cmd/pqcheck`, lines 308-309), and `brew test`
+    printed `pqcheck v0.0.0 (go1.27.4 darwin/arm64)` (lines 343-345,
+    346). The log does not show the runner's own environment or whether
+    the image has a homebrew/core tap, so it does not prove the default
+    API mode (see Unverified).
+  - Two copies checked (lines 399-404), `audit exit code: 1` (line 405).
+- Install job 144732509154, `ubuntu-26.04` 20261129.15.1 (lines 17-18),
+  host binary `pqcheck_linux_amd64`: `sha256sum -c` and `shasum -a 256 -c` OK
+  (lines 185-196); `/usr/bin/ssh-keygen` `OpenSSH_10.2p1
+  Ubuntu-2ubuntu3.8` (lines 197-198): good signature (line 199), changed
+  `SHA256SUMS` rejected (lines 200-202); install.sh through `curl | sh`
+  and as a file installed (lines 233-245); two copies checked (lines
+  301-306), `audit exit code: 1` (line 307).
+
 ## Unverified
 
 Check each before relying on it.
@@ -2387,16 +2502,22 @@ Check each before relying on it.
   (such as the WireGuard apps for macOS and Windows without `wg` on PATH,
   or commercial VPN clients) are not judged.
 
-- Release workflow, not yet seen to pass: whether `winget install
-  --manifest` accepts an `http://127.0.0.1` `InstallerUrl` and needs
-  `LocalManifestFiles` (the first run stopped at `winget validate`);
-  whether the local-tap formula installs in Homebrew's default API mode
-  (the mode a user's `brew install` uses), with `depends_on "go" =>
-  :build` resolved without a local homebrew/core tap; whether
-  `scripts/install-e2e.sh` passes on the linux/amd64 `ubuntu-latest`
-  runner (the first run's build job did not have that step yet);
-  whether the Windows rebuild gives the same `SHA256SUMS` (the first run
-  skipped it after the winget failure).
+- Whether the local-tap formula installs in Homebrew's default API mode
+  (the mode a user's `brew install` uses). The second run installed it
+  without the workflow tapping homebrew/core, but its log does not show
+  whether the runner sets `HOMEBREW_NO_INSTALL_FROM_API` or has a
+  homebrew/core tap.
+- Whether `winget install --manifest` needs `LocalManifestFiles`: the
+  second run enabled it before the install that succeeded; an install
+  without it was not tried.
+- Commits 822ed64 to bf412c8 have run in no CI run yet (both runs above
+  are of fc8b5ea's tree): the octet-stream test server and the
+  Content-Type and `System.String` checks in release.yml; the stricter
+  winget condition (no `Manifest Error`, one warning per manifest
+  file); install.ps1's CRLF and BOM refusal under Windows PowerShell 5.1
+  and PowerShell 7 on Windows (seen only in a linux/arm64 container);
+  and `release-sign.sh` with `-P ''` on the ubuntu runner (seen only on
+  this Mac and in Docker).
 - Why `winget validate` v1.11.510 warns about the 1.28.0 schema header.
   One guess, without evidence: the client knows an older newest schema
   than 1.28.0. The manifests keep `ManifestVersion: 1.28.0`.
@@ -2405,8 +2526,8 @@ Check each before relying on it.
   PowerShell 7's `PSModulePath` and loads the wrong
   `Microsoft.PowerShell.Utility`. The tests keep `PSModulePath` as it is.
 - What `Invoke-RestMethod` returns for install.ps1, in two parts:
-  - (a) The local test server. The first run's `irm | iex` worked
-    (see above), but the Content-Type Python's `http.server` sent for
+  - (a) The local test server. The first and second runs' `irm | iex`
+    worked (see above), but the Content-Type Python's `http.server` sent for
     `.ps1` on the Windows runner was not recorded. release.yml now sets
     `application/octet-stream` for `.ps1`, and both PowerShell steps
     print the served Content-Type and the type `Invoke-RestMethod`
@@ -2419,13 +2540,13 @@ Check each before relying on it.
     named `install.ps1`, and whether `irm <url> | iex` works with it
     under Windows PowerShell 5.1 and PowerShell 7, cannot be seen
     before a release exists.
-- install.ps1 since commit deca5bb (its own redirect loop over
-  `HttpWebRequest`, `\z` anchors, the .NET hash) has run only under
-  PowerShell 7.7.0 in a linux/arm64 container with the Windows check
-  patched out; Windows PowerShell 5.1 and Windows are tested in CI only.
+- Whether install.sh and install.ps1 work against the default
+  `https://github.com/afsharid/pqcheck/releases`: the `latest/download`
+  redirect and the redirect to GitHub's asset host were tried only
+  against local test servers, since no release exists.
 - Whether a copy install.ps1 fetches from `https://github.com` carries a
   `Zone.Identifier` stream (only `http://127.0.0.1` downloads were
-  checked, and by the older `Invoke-WebRequest` code), and how
+  checked), and how
   SmartScreen treats an unsigned pqcheck.exe.
 - How Gatekeeper treats a pqcheck binary downloaded with a web browser
   (with `com.apple.quarantine`); README only says the system may warn or
