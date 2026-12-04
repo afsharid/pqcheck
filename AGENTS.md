@@ -29,6 +29,8 @@ Every check returns a `finding.Finding` with one of four statuses.
 - `unknown`: the check could not observe either. This is a valid result. Return
   it whenever the tool is missing, the command fails or the output is unparsed.
 
+An `unknown` finding sets `Absent` only on a positive observation that the
+item is not installed; an absent item does not count toward the exit code.
 A version number alone supports `unknown` or `unprotected`, never `protected`
 or `capable`. A setting or a capability supports `capable`, never `protected`.
 A wrong `protected` harms the user more than a missing check does.
