@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -325,5 +326,56 @@ func TestFixFakeUndoAlreadyOriginalBackupGone(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "pqcheck removed the undo record") {
 		t.Errorf("output does not say the record went:\n%s", out)
+	}
+}
+
+// FAKE ssh. D2 of round S: the only record is partial and its backup is
+// not a file pqcheck can read (a directory everywhere; on POSIX also mode
+// 0000). --undo does not tell the user to copy it over the config; it
+// says what the backup is.
+func TestFixFakeUndoOnlyRecordPartialBackupUnusable(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		spoil func(t *testing.T, bak string)
+		state string
+	}{
+		{"directory", func(t *testing.T, bak string) {
+			if err := os.Remove(bak); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(bak, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not a regular file"},
+		{"mode 0000", func(t *testing.T, bak string) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("mode 0000 does not stop reading here")
+			}
+			if err := os.Chmod(bak, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(bak, 0o600) })
+		}, "cannot be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, cfg, bdir, fx, out, _ := appliedOnce(t)
+			rec, bak := onlyRecord(t, bdir)
+			data := readStr(t, rec)
+			os.WriteFile(rec, []byte(data[:len(data)/2]), 0o600)
+			c.spoil(t, bak)
+			out.Reset()
+			if code := fx.Undo(context.Background()); code != FixExitNotDone {
+				t.Errorf("exit %d", code)
+			}
+			if strings.Contains(out.String(), "copy "+bak+" over "+cfg) {
+				t.Errorf("output tells the user to copy %s over the config", bak)
+			}
+			if !strings.Contains(out.String(), bak+" "+c.state) {
+				t.Errorf("output lacks %q", bak+" "+c.state)
+			}
+			if t.Failed() {
+				t.Logf("output:\n%s", out)
+			}
+		})
 	}
 }
