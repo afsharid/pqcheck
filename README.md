@@ -400,7 +400,9 @@ How it works:
    `unknown` and nothing is contacted. The order itself is ssh's own answer
    for this host.
 2. It prints `connecting to host:port` and makes one connection. It offers
-   your order minus the algorithms it cannot run, in the same order. The
+   your order minus the algorithms it cannot run, in the same order, and
+   likewise your `HostKeyAlgorithms`. When either list has nothing left,
+   the result is `unknown` and nothing is contacted. The
    server picks the first offered algorithm it also lists (RFC 4253 §7.1);
    pqcheck reads both lists from the plaintext key exchange messages.
 3. It stops as soon as the exchange has finished and the server's host key

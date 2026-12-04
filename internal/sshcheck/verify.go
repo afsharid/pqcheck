@@ -262,7 +262,8 @@ func keyTypeOf(algo string) string {
 
 // hostKeyOrder keeps the client's host key order minus names x/crypto does
 // not implement, with the types known_hosts holds for this host first, as
-// OpenSSH does. An empty result means the x/crypto default.
+// OpenSSH does. An empty result for an empty list means the x/crypto
+// default; VerifyClient connects nowhere when a list it was given empties.
 func hostKeyOrder(names, known []string) []string {
 	var first, rest []string
 	for _, n := range names {
@@ -313,6 +314,12 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 
 	kh := loadKnownHosts(c, hostname, port)
 	hostKeys := hostKeyOrder(c.HostKeys, kh.knownTypes())
+	if len(c.HostKeys) > 0 && len(hostKeys) == 0 {
+		// An empty list would mean the x/crypto default, which this
+		// client never offers.
+		f.Detail = "pqcheck cannot run any host key algorithm your client offers (HostKeyAlgorithms " + strings.Join(c.HostKeys, ",") + "); it connected nowhere"
+		return f
+	}
 
 	timeout := v.Timeout
 	if timeout == 0 {
