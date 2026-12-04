@@ -221,7 +221,16 @@ jobs:
             New-Item -ItemType Directory -Force -Path (Join-Path $srv $d) | Out-Null
             Copy-Item -Path art\dist\* -Destination (Join-Path $srv $d)
           }
-          Start-Process -FilePath python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $srv -WindowStyle Hidden
+          # install.ps1 is served as application/octet-stream, the type the
+          # install steps below require (docs/FACTS.md, Unverified).
+          $py = Join-Path $env:RUNNER_TEMP 'serve.py'
+          Set-Content -Path $py -Encoding ascii -Value @'
+          import functools, http.server, sys
+          H = http.server.SimpleHTTPRequestHandler
+          H.extensions_map['.ps1'] = 'application/octet-stream'
+          http.server.ThreadingHTTPServer(('127.0.0.1', 8765), functools.partial(H, directory=sys.argv[1])).serve_forever()
+          '@
+          Start-Process -FilePath python -ArgumentList "`"$py`"", "`"$srv`"" -WindowStyle Hidden
           foreach ($i in 1..50) {
             try { Invoke-WebRequest -UseBasicParsing "$env:PQCHECK_BASE_URL/latest/download/SHA256SUMS" | Out-Null; exit 0 } catch { Start-Sleep -Milliseconds 200 }
           }
@@ -243,7 +252,15 @@ jobs:
         run: |
           $PSVersionTable.PSVersion.ToString()
           $env:PQCHECK_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bin-ps51'
-          Invoke-RestMethod "$env:PQCHECK_BASE_URL/latest/download/install.ps1" | Invoke-Expression
+          $u = "$env:PQCHECK_BASE_URL/latest/download/install.ps1"
+          $ct = [string]((Invoke-WebRequest -UseBasicParsing $u).Headers['Content-Type'] -join ',')
+          Write-Output "Content-Type served for install.ps1: $ct"
+          if ($ct -ne 'application/octet-stream') { Write-Output 'FAIL: expected application/octet-stream'; exit 1 }
+          $s = Invoke-RestMethod $u
+          $t = if ($null -eq $s) { 'null' } else { $s.GetType().FullName }
+          Write-Output "Invoke-RestMethod returned: $t"
+          if ($s -isnot [string]) { Write-Output 'FAIL: expected System.String'; exit 1 }
+          $s | Invoke-Expression
           Add-Content -Path (Join-Path $env:RUNNER_TEMP 'installed.txt') -Value (Join-Path $env:PQCHECK_INSTALL_DIR 'pqcheck.exe')
       - name: install.ps1 (PowerShell 7, through iex and from the file)
         if: runner.os == 'Windows'
@@ -252,7 +269,15 @@ jobs:
           $PSVersionTable.PSVersion.ToString()
           $env:PQCHECK_VERSION = $env:VERSION
           $env:PQCHECK_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bin-pwsh-iex'
-          Invoke-RestMethod "$env:PQCHECK_BASE_URL/download/$env:VERSION/install.ps1" | Invoke-Expression
+          $u = "$env:PQCHECK_BASE_URL/download/$env:VERSION/install.ps1"
+          $ct = [string]((Invoke-WebRequest -UseBasicParsing $u).Headers['Content-Type'] -join ',')
+          Write-Output "Content-Type served for install.ps1: $ct"
+          if ($ct -ne 'application/octet-stream') { Write-Output 'FAIL: expected application/octet-stream'; exit 1 }
+          $s = Invoke-RestMethod $u
+          $t = if ($null -eq $s) { 'null' } else { $s.GetType().FullName }
+          Write-Output "Invoke-RestMethod returned: $t"
+          if ($s -isnot [string]) { Write-Output 'FAIL: expected System.String'; exit 1 }
+          $s | Invoke-Expression
           Add-Content -Path (Join-Path $env:RUNNER_TEMP 'installed.txt') -Value (Join-Path $env:PQCHECK_INSTALL_DIR 'pqcheck.exe')
           $env:PQCHECK_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bin-pwsh-file'
           ./install.ps1

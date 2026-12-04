@@ -2390,6 +2390,21 @@ Check each before relying on it.
   `Get-FileHash`. The likely cause, not confirmed: the child inherits
   PowerShell 7's `PSModulePath` and loads the wrong
   `Microsoft.PowerShell.Utility`. The tests keep `PSModulePath` as it is.
+- What `Invoke-RestMethod` returns for install.ps1, in two parts:
+  - (a) The local test server. The first run's `irm | iex` worked
+    (see above), but the Content-Type Python's `http.server` sent for
+    `.ps1` on the Windows runner was not recorded. release.yml now sets
+    `application/octet-stream` for `.ps1`, and both PowerShell steps
+    print the served Content-Type and the type `Invoke-RestMethod`
+    returns, failing unless they are `application/octet-stream` and
+    `System.String`. Not yet seen on Windows PowerShell 5.1 or
+    PowerShell 7 on Windows. Seen only under PowerShell 7.7.0 in a
+    linux/arm64 container against the same Python server, both without
+    network (2026-12-04): `application/octet-stream`, `System.String`.
+  - (b) GitHub. Which Content-Type GitHub sends for a release asset
+    named `install.ps1`, and whether `irm <url> | iex` works with it
+    under Windows PowerShell 5.1 and PowerShell 7, cannot be seen
+    before a release exists.
 - install.ps1 since commit deca5bb (its own redirect loop over
   `HttpWebRequest`, `\z` anchors, the .NET hash) has run only under
   PowerShell 7.7.0 in a linux/arm64 container with the Windows check
