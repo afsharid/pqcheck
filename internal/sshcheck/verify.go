@@ -575,6 +575,12 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 
+	network, ok := dialNetwork(c.AddressFamily)
+	if !ok {
+		f.Detail = fmt.Sprintf("AddressFamily is %q, which pqcheck does not know; it connected nowhere", c.AddressFamily)
+		return f
+	}
+
 	kh := loadKnownHosts(c, hostname, port)
 	if kh.fail != "" {
 		f.Detail = kh.fail + "; it connected nowhere"
@@ -602,7 +608,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	}
 
 	fmt.Fprintf(v.Log, "connecting to %s\n", report.Escape(addr))
-	raw, err := dial(ctx, "tcp", addr)
+	raw, err := dial(ctx, network, addr)
 	if err != nil {
 		f.Detail = fmt.Sprintf("could not connect to %s: %v", addr, err)
 		return f
@@ -667,6 +673,22 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	}
 	f.Detail = strings.ReplaceAll(f.Detail, "<host>", host) + "; " + note
 	return f
+}
+
+// dialNetwork maps AddressFamily as ssh -G prints it to the network ssh
+// connects over: any address family when it is absent or "any", IPv4 only
+// for "inet", IPv6 only for "inet6" (ssh_config(5)). ok is false for any
+// other value.
+func dialNetwork(family string) (network string, ok bool) {
+	switch strings.ToLower(family) {
+	case "", "any":
+		return "tcp", true
+	case "inet":
+		return "tcp4", true
+	case "inet6":
+		return "tcp6", true
+	}
+	return "", false
 }
 
 // judge applies the evidence rule to the negotiated algorithm x, the

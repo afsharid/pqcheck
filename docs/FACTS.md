@@ -1542,6 +1542,20 @@ order as it is. A name it cannot offer that the server lists and that
 comes before the negotiated one in that order, or whose key type
 known_hosts holds, makes a hybrid result `unknown`.
 
+### `AddressFamily` (read and observed 2026-12-04)
+
+ssh_config(5): "Specifies which address family to use when connecting.
+Valid arguments are any (the default), inet (use IPv4 only), or inet6 (use
+IPv6 only)" ([ssh_config.5 at d01efaa](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5)).
+Observed with the setup of "Host key order" above, in both images:
+`ssh -G -F none t` prints `addressfamily any`, and with
+`AddressFamily inet` in the config it prints `addressfamily inet`.
+
+From round Y (Y2), `verify ssh` dials `tcp` for an absent value or `any`,
+`tcp4` for `inet` and `tcp6` for `inet6`; any other value is `unknown`
+before connecting. Which address of a name with several ssh tries first,
+compared with Go's dialer, is under "Unverified".
+
 ### OpenSSL (read and observed 2026-12-03)
 
 Sources:
@@ -3238,6 +3252,11 @@ tag `v2.106.1` (commit `9171e63e7e6028db976bd064d9f65ce62c93d2ff`).
 ## Unverified
 
 Check each before relying on it.
+
+- For a host name with several addresses, ssh tries them in the order
+  `getaddrinfo` returns and handshakes with the first that connects; Go's
+  dialer has its own order and fallback. pqcheck's one handshake may reach
+  another address than ssh does; not observed.
 
 - Git for Windows' mount table: pqcheck reads a known_hosts path below
   `/etc/ssh/` as `<root>\etc\ssh\...`. An edited `/etc/fstab` that mounts

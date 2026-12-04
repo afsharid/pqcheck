@@ -500,6 +500,11 @@ Limits:
   lists a host key algorithm pqcheck cannot offer (such as
   `sk-ssh-ed25519@openssh.com`) that your ssh may use instead, a hybrid
   result is `unknown` and the evidence names it.
+- It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
+  with `inet6`, as ssh does; any other value than these and `any` is
+  `unknown` before any connection. For a name with several addresses it
+  makes one handshake with the first address it reaches; ssh may reach
+  another, and pqcheck does not compare their order.
 - It connects directly to the host name and port from `ssh -G`, even when your
   config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
   server only.

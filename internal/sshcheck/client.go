@@ -46,6 +46,7 @@ type Client struct {
 	UserKnownHosts   []string
 	GlobalKnownHosts []string
 	Proxy            string // proxyjump or proxycommand, if set
+	AddressFamily    string // addressfamily, "" if absent
 	// Host key rules OpenSSH applies that pqcheck checks too.
 	RevokedHostKeys       string   // revokedhostkeys, "none" or a path
 	KnownHostsCommand     string   // knownhostscommand, "none" or a command pqcheck never runs
@@ -322,6 +323,8 @@ func ParseG(out string) Client {
 			c.HostKeys = splitList(value)
 		case "hostkeyalias":
 			c.HostKeyAlias = value
+		case "addressfamily":
+			c.AddressFamily = value
 		case "userknownhostsfile":
 			c.UserKnownHosts = knownHostsList(rawValue(line))
 		case "globalknownhostsfile":
