@@ -104,3 +104,39 @@ func TestVerifyTLSTargetErrorEscaped(t *testing.T) {
 		t.Errorf("stderr %q", errOut.String())
 	}
 }
+
+// U3 of round U: a writer may split a multi-byte character across two
+// writes. escWriter carries the incomplete tail to the next write, returns
+// len(p) for each write, loses no byte and writes a tail still incomplete
+// at the end when parse flushes it.
+func TestEscWriterSplitRune(t *testing.T) {
+	for _, c := range []struct {
+		parts []string
+		want  string
+	}{
+		{[]string{"-\xc5", "\x9f-\n"}, "-\u015f-\n"},
+		{[]string{"a\xe2", "\x80\xaeb"}, `a\u202eb`},
+		{[]string{"a\xe2\x80", "\xaeb"}, `a\u202eb`},
+		{[]string{"a\xe2", "\x80", "\xae", "\x1b"}, `a\u202e\x1b`},
+		{[]string{"\xf0\x9f", "\x98\x80\t"}, "\U0001f600\t"},
+		{[]string{"a\xe2\x80", "b"}, `a\xe2\x80b`},
+		{[]string{"a\xe2\x80", "\n"}, `a\xe2\x80` + "\n"},
+		{[]string{"a\xc5"}, `a\xc5`},
+		{[]string{"a\xe2\x80"}, `a\xe2\x80`},
+		{[]string{"\xe2", "", "\x80\xae"}, `\u202e`},
+	} {
+		var b strings.Builder
+		e := &escWriter{w: &b}
+		for _, p := range c.parts {
+			if n, err := e.Write([]byte(p)); n != len(p) || err != nil {
+				t.Errorf("%q: Write(%q) = %d, %v", c.parts, p, n, err)
+			}
+		}
+		if err := e.flush(); err != nil {
+			t.Errorf("%q: flush: %v", c.parts, err)
+		}
+		if b.String() != c.want {
+			t.Errorf("%q: wrote %q, want %q", c.parts, b.String(), c.want)
+		}
+	}
+}

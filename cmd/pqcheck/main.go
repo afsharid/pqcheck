@@ -469,6 +469,9 @@ func (e escWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// flush is a seam for U3 of round U; it writes nothing yet.
+func (e escWriter) flush() error { return nil }
+
 // writeFailed reports an output write error, escaped: it can name a path.
 func writeFailed(stderr io.Writer, err error) {
 	fmt.Fprintln(stderr, "pqcheck: writing output:", report.Escape(err.Error()))
