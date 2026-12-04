@@ -1087,8 +1087,12 @@ func winArg(s string) (arg string, ok bool) {
 // confirmOrSignal runs confirm until it returns or a signal arrives on
 // sig. On a signal it cancels confirm, waits for it to end and returns
 // the signal. A signal that arrived while confirm was returning counts
-// too.
+// too; one that arrived before (during the write) starts no confirm.
 func (fx Fixer) confirmOrSignal(ctx context.Context, p FixPlan, sig <-chan os.Signal) ([]finding.Finding, os.Signal, error) {
+	// A signal that came during the write starts no ssh.
+	if s := pending(sig); s != nil {
+		return nil, s, nil
+	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {

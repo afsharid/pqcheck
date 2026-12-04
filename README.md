@@ -659,7 +659,8 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
    The result is printed only after this step, so the file's final state
    does not depend on any output being written.
 5. From the first backup until step 4 is done, `SIGINT` (Ctrl-C),
-   `SIGTERM` and `SIGHUP` do not end pqcheck: it stops asking the clients,
+   `SIGTERM` and `SIGHUP` do not end pqcheck: it stops asking the clients
+   (a signal during the write means it does not start asking them),
    rolls the write back as in step 4, prints `interrupted`, writes no
    further file and exits 1 (3 if the rollback failed). A second signal
    does not stop the rollback. A signal before the first backup ends
