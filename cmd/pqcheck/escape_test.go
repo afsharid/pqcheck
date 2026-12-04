@@ -8,7 +8,7 @@ import (
 
 // rawControl reports whether s holds ESC, BEL or U+202E as they are.
 func rawControl(s string) bool {
-	return strings.ContainsAny(s, "\x1b\x07‮")
+	return strings.ContainsAny(s, "\x1b\x07\u202e")
 }
 
 // D3 of round S: the flag package writes an unknown flag, a bad value and
@@ -20,11 +20,11 @@ func TestFlagErrorsEscaped(t *testing.T) {
 	stubAudit(t)
 	for _, args := range [][]string{
 		{"fix", "--\x1b[31mx"},
-		{"fix", "-a‮pply"},
+		{"fix", "-a\u202epply"},
 		{"audit", "--\x1b]0;t\x07"},
 		{"audit", "--json=\x1b[2J"},
 		{"verify", "ssh", "--\x1b[31m"},
-		{"verify", "tls", "--‮x"},
+		{"verify", "tls", "--\u202ex"},
 	} {
 		var out, errOut strings.Builder
 		if code := run(args, &out, &errOut); code != 2 {
@@ -33,7 +33,7 @@ func TestFlagErrorsEscaped(t *testing.T) {
 		if rawControl(errOut.String()) {
 			t.Errorf("%q: stderr holds a control character raw:\n%q", args, errOut.String())
 		}
-		if !strings.Contains(errOut.String(), `\x1b`) && !strings.Contains(errOut.String(), `‮`) {
+		if !strings.Contains(errOut.String(), `\x1b`) && !strings.Contains(errOut.String(), `\u202e`) {
 			t.Errorf("%q: stderr lacks the escaped character:\n%s", args, errOut.String())
 		}
 		if !strings.Contains(errOut.String(), "\n") || !strings.Contains(errOut.String(), "\t") {
@@ -46,7 +46,7 @@ func TestFlagErrorsEscaped(t *testing.T) {
 type ctrlWriter struct{}
 
 func (ctrlWriter) Write([]byte) (int, error) {
-	return 0, errors.New("write /dev/\x1b[31mtty‮: broken")
+	return 0, errors.New("write /dev/\x1b[31mtty\u202e: broken")
 }
 
 // D3 of round S: the error of a failed output write is escaped too.
@@ -58,7 +58,7 @@ func TestWriteErrorEscaped(t *testing.T) {
 		if code := run(args, ctrlWriter{}, &errOut); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)
 		}
-		if rawControl(errOut.String()) || !strings.Contains(errOut.String(), `/dev/\x1b[31mtty‮: broken`) {
+		if rawControl(errOut.String()) || !strings.Contains(errOut.String(), `/dev/\x1b[31mtty\u202e: broken`) {
 			t.Errorf("%q: stderr %q", args, errOut.String())
 		}
 	}

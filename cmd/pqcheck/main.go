@@ -280,7 +280,7 @@ func fix(args []string, stdout, stderr io.Writer) int {
 		code = fx.Show(ctx)
 	}
 	if ow.err != nil {
-		fmt.Fprintln(stderr, "pqcheck: writing output:", ow.err)
+		writeFailed(stderr, ow.err)
 		if code == 0 {
 			return report.ExitUsage
 		}
@@ -360,7 +360,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 // printUsage prints the help on stdout: 0, or 2 when it could not be written.
 func printUsage(stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprint(stdout, usage); err != nil {
-		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		writeFailed(stderr, err)
 		return report.ExitUsage
 	}
 	return 0
@@ -436,7 +436,7 @@ func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int
 		format = report.JSON
 	}
 	if err := report.Render(stdout, findings, format); err != nil {
-		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		writeFailed(stderr, err)
 		return report.ExitUsage
 	}
 	return report.ExitCode(findings)
@@ -444,8 +444,33 @@ func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("pqcheck "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// The flag package writes an unknown flag's name as it is.
+	fs.SetOutput(escWriter{stderr})
 	return fs
+}
+
+// escWriter passes what is written through report.Escape, keeping the
+// newlines and TABs of the flag package's usage text.
+type escWriter struct{ w io.Writer }
+
+func (e escWriter) Write(p []byte) (int, error) {
+	lines := strings.Split(string(p), "\n")
+	for i, l := range lines {
+		cells := strings.Split(l, "\t")
+		for j, c := range cells {
+			cells[j] = report.Escape(c)
+		}
+		lines[i] = strings.Join(cells, "\t")
+	}
+	if _, err := io.WriteString(e.w, strings.Join(lines, "\n")); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// writeFailed reports an output write error, escaped: it can name a path.
+func writeFailed(stderr io.Writer, err error) {
+	fmt.Fprintln(stderr, "pqcheck: writing output:", report.Escape(err.Error()))
 }
 
 // parse accepts flags before, between and after positional arguments and
