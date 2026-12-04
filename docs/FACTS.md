@@ -2842,6 +2842,19 @@ tag `v2.106.1` (commit `9171e63e7e6028db976bd064d9f65ce62c93d2ff`).
     with `access: write`):
     https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/src/github-apps/data/fpt-2026-03-10/fine-grained-pat-permissions.json
 
+### Release workflow inputs (read 2026-12-04)
+
+- `gh release create -p, --prerelease`: "Mark the release as a
+  prerelease". `cli/cli` tag `v2.106.1`,
+  `pkg/cmd/release/create/create.go` L213:
+  ``cmd.Flags().BoolVarP(&opts.Prerelease, "prerelease", "p", false, "Mark the release as a prerelease")``
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/release/create/create.go#L213
+  and https://cli.github.com/manual/gh_release_create
+- `gh release view --json` offers the fields `isDraft` and `isPrerelease`
+  (`cli/cli` tag `v2.106.1`, `pkg/cmd/release/shared/fetch.go` L31-L32;
+  they hold the API's `draft` and `prerelease`, L50-L51):
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/release/shared/fetch.go#L25-L51
+
 ## Unverified
 
 Check each before relying on it.

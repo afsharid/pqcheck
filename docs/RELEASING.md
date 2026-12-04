@@ -80,7 +80,9 @@ The tag must look like `v1.2.3` or `v1.2.3-rc.1`. The release workflow then:
    from local manifests on Windows, and runs `pqcheck version` and
    `pqcheck audit`; on Windows it also rebuilds and compares `SHA256SUMS`;
 4. makes a draft release with the binaries, `SHA256SUMS`,
-   `SHA256SUMS.sig`, `install.sh` and `install.ps1`.
+   `SHA256SUMS.sig`, `install.sh` and `install.ps1`. A tag with a hyphen,
+   such as `v0.1.0-rc.1`, makes the draft a prerelease
+   (`scripts/release-flags.sh` adds `--prerelease`).
 
 Follow the run:
 
@@ -109,6 +111,26 @@ shasum -a 256 -c SHA256SUMS
 `release-build.sh` takes the Go release from the `toolchain` line in
 `go.mod` and downloads it when needed, so the rebuild uses the same Go as
 the workflow.
+
+## A release candidate first
+
+A candidate tag runs the whole flow without making a release that could be
+taken for the real one. Its draft is marked as a prerelease and is never
+published.
+
+```sh
+git switch main
+git pull --ff-only
+git tag -a v0.1.0-rc.1 -m 'pqcheck v0.1.0-rc.1'
+git push origin v0.1.0-rc.1
+gh run list --repo afsharid/pqcheck --workflow release.yml --limit 3
+gh release view v0.1.0-rc.1 --repo afsharid/pqcheck --json isDraft,isPrerelease
+```
+
+Both `isDraft` and `isPrerelease` must be `true`. Then rebuild, compare
+and verify the candidate as "Check the draft by rebuilding it" shows, with
+`v0.1.0-rc.1` in place of `v0.1.0`. Leave the candidate's draft
+unpublished; the release itself gets its own tag without a hyphen.
 
 ## Make the repository public
 

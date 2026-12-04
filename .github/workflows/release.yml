@@ -58,6 +58,11 @@ jobs:
           echo "mode=$mode version=$version"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: prerelease flags (self-check)
+        run: |
+          test "$(sh scripts/release-flags.sh v0.0.0-rc1)" = --prerelease
+          test -z "$(sh scripts/release-flags.sh v0.0.0)"
+          echo "v0.0.0-rc1: --prerelease; v0.0.0: no flag"
       - name: build the six release binaries
         env:
           VERSION: ${{ steps.mode.outputs.version }}
@@ -455,6 +460,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -464,11 +472,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          flags=$(sh scripts/release-flags.sh "$TAG")
+          echo "extra flags: ${flags:-none}"
           cd art/dist
           sha256sum -c SHA256SUMS
           ssh-keygen -Y verify -f ../allowed_signers -I pqcheck-release -n pqcheck-release \
             -s SHA256SUMS.sig < SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag $flags \
             --title "pqcheck $TAG" \
             --notes "Draft made by the release workflow. Check SHA256SUMS and SHA256SUMS.sig as README, Install shows. Publishing needs owner approval; see docs/RELEASING.md." \
             pqcheck_darwin_amd64 pqcheck_darwin_arm64 pqcheck_linux_amd64 pqcheck_linux_arm64 \
