@@ -508,7 +508,8 @@ Limits:
   pqcheck uses does not. pqcheck looks the host name and `HostKeyAlias` up
   lowercased, and a known_hosts file whose unhashed host field holds an
   upper-case letter makes the result `unknown` before any connection; the
-  message names the file and line.
+  message names the file and line. As in OpenSSH, the host field ends at
+  the first space or tab only.
 - It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it

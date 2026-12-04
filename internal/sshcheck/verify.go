@@ -362,14 +362,16 @@ func asciiLower(s string) string {
 // and x/crypto's knownhosts does not, so the two may disagree on which
 // lines name the host (docs/FACTS.md "Upper case in known_hosts"). The
 // host field is the first field, or the one after a "@" marker; blank and
-// comment lines are skipped.
+// comment lines are skipped. Fields are split on ASCII space and tab only,
+// as OpenSSH (hostfile.c) and x/crypto's knownhosts split them, so another
+// space byte inside the host field does not hide what follows it.
 func upperCaseHostField(p string) string {
 	data, err := os.ReadFile(p)
 	if err != nil {
 		return fmt.Sprintf("the known_hosts file %q cannot be read (%v)", p, err)
 	}
 	for n, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
+		fields := strings.FieldsFunc(strings.Trim(line, " \t\r"), func(r rune) bool { return r == ' ' || r == '\t' })
 		if len(fields) > 0 && strings.HasPrefix(fields[0], "@") {
 			fields = fields[1:]
 		}

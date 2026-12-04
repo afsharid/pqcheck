@@ -1631,6 +1631,17 @@ with A to Z lowercased, and a known_hosts file it reads whose unhashed host
 field (the first field, or the one after a `@` marker) holds A to Z is
 `unknown` before connecting, the message naming the file and line.
 
+From round Z (E1), the host field is found as OpenSSH and x/crypto find
+it: split on ASCII space and tab only. OpenSSH at the commit above skips
+leading spaces and tabs and ends the host field at the first space or tab
+([hostfile.c L819-L840](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L840));
+golang.org/x/crypto v0.59.0 `knownhosts` trims `" \t"` and splits on
+`"\t "` (`trimSpace`, `nextWord`, read in the module source). A no-break
+space, vertical tab, form feed or CR inside the host field therefore does
+not end it, and pqcheck's upper-case check looks at the whole field. That
+real ssh refuses `[*]:P,!a<byte>b,![LocalHost]:P` for these four bytes
+was observed by the reviewer (10.0p2, `--network none`), not re-run here.
+
 ### An unexpanded `~` on Windows (2026-12-04)
 
 `ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key
