@@ -190,8 +190,9 @@ Exit codes of audit and verify: 0 no item unprotected and no counted item
 unknown, 1 some item unprotected (1 outranks 4), 4 no item unprotected but
 some counted item unknown, or no item at all, 2 usage error or output that
 could not be written. An item audit observed as not installed (no ssh
-client, no openssl, age, gpg or wg, no Signal, no browser, no Messages.app)
-is unknown, marked absent ("absent": true in --json), and not counted.
+client, no openssl, age, gpg or wg, no Signal, no Messages.app) is unknown,
+marked absent ("absent": true in --json), and not counted. The disk checks,
+the browser check and verify never mark an item absent.
 `
 
 // Checks the commands run. Tests replace them.

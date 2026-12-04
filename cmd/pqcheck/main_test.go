@@ -30,6 +30,14 @@ func TestUsageStatesExitCodes(t *testing.T) {
 	if !strings.Contains(usage, want) {
 		t.Fatalf("usage text no longer states %q", want)
 	}
+	// browser.none is never absent (browsercheck), so the help must not
+	// list a missing browser among the absent items.
+	if strings.Contains(usage, "no browser") {
+		t.Error(`usage lists "no browser" as absent; the browser check never marks absent`)
+	}
+	if !strings.Contains(usage, "The disk checks,\nthe browser check and verify never mark an item absent.") {
+		t.Error("usage no longer says which checks never mark an item absent")
+	}
 }
 
 func TestAuditExitCodes(t *testing.T) {

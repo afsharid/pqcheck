@@ -149,7 +149,7 @@ also absent: `"absent": true` in `--json`, and in text an
 `[unknown]` line. Absent needs that observation: a program or file that is
 there but could not be read, a place that was not looked in, or a `PATH`
 with a relative entry stays a counted `unknown`. Each check below says when
-it sets absent; the disk checks and `verify` never do.
+it sets absent; the disk checks, the browser check and `verify` never do.
 
 `--json` prints an array with one object per finding: `id`, `title`,
 `status`, `evidence` (always present, empty when nothing was observed) and,
