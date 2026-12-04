@@ -154,11 +154,18 @@ func installers(t *testing.T) []installer {
 		t.Skip("curl not found; install.sh needs it")
 	}
 	script := repoFile(t, "install.sh")
-	ins = append(ins, installer{script: "sh", target: "pqcheck", run: func(t *testing.T, env []string) (string, error) {
-		return runEnv(exec.Command("sh", script), env)
-	}})
+	for _, loc := range locales {
+		ins = append(ins, installer{script: "sh-" + loc, target: "pqcheck", run: func(t *testing.T, env []string) (string, error) {
+			return runEnv(exec.Command("sh", script), append(env, "LC_ALL="+loc))
+		}})
+	}
 	return ins
 }
+
+// locales are the locales the POSIX scripts run under in the tests. Under
+// en_US.UTF-8, bash 3.2 (the /bin/sh of macOS) lets [a-f] match some
+// uppercase letters unless the script sets LC_ALL=C itself.
+var locales = []string{"C", "en_US.UTF-8"}
 
 func runEnv(cmd *exec.Cmd, env []string) (string, error) {
 	var out bytes.Buffer
@@ -170,7 +177,15 @@ func runEnv(cmd *exec.Cmd, env []string) (string, error) {
 }
 
 // baseEnv is a minimal environment whose home and install directory are
-// temporary. PQCHECK_* settings from the caller's environment are dropped.
+// temporary. PQCHECK_* settings and, outside Windows, the locale (LANG,
+// LC_*) from the caller's environment are dropped; a test that needs a
+// locale sets LC_ALL.
+//
+// PSModulePath is kept as it is on purpose. The CI runs go test from
+// pwsh, so a child powershell.exe inherits PowerShell 7's module path and
+// may not load the Windows PowerShell 5.1 cmdlets (Get-FileHash among
+// them). A user who starts Windows PowerShell from PowerShell 7 gets the
+// same, so install.ps1 must work with it rather than the test hiding it.
 func baseEnv(t *testing.T, dir string, extra ...string) []string {
 	t.Helper()
 	home := t.TempDir()
@@ -179,6 +194,8 @@ func baseEnv(t *testing.T, dir string, extra ...string) []string {
 		k := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
 		switch {
 		case strings.HasPrefix(k, "PQCHECK_"), k == "HOME", k == "USERPROFILE", k == "LOCALAPPDATA":
+			continue
+		case runtime.GOOS != "windows" && (k == "LANG" || strings.HasPrefix(k, "LC_")):
 			continue
 		}
 		env = append(env, kv)
@@ -317,6 +334,11 @@ func TestInstallRefusesBadRelease(t *testing.T) {
 		{"missing binary", func(r *fakeRelease, host string) {
 			delete(r.files, host)
 		}, "could not fetch"},
+		// A to E sort inside a-f in en_US.UTF-8, F does not, so the
+		// digest holds no F: bash 3.2 without LC_ALL=C would take it.
+		{"uppercase digest", func(r *fakeRelease, host string) {
+			r.sums = []byte(strings.Repeat("A0", 32) + "  " + host + "\n")
+		}, "not a SHA-256"},
 	}
 	for _, in := range installers(t) {
 		for _, c := range cases {

@@ -16,6 +16,10 @@
 # Everything runs inside main, so a download cut short runs nothing.
 
 main() {
+	# Bracket ranges such as [a-f] follow the locale; bash 3.2, the /bin/sh
+	# of macOS, matches uppercase with them under UTF-8. C keeps them ASCII.
+	LC_ALL=C
+	export LC_ALL
 	set -eu
 	version=${PQCHECK_VERSION:-latest}
 	base=${PQCHECK_BASE_URL:-https://github.com/afsharid/pqcheck/releases}

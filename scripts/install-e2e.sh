@@ -16,6 +16,11 @@
 #
 # Exit status: 0 when every image passes, 1 when one fails, 2 on a
 # usage or setup error.
+
+# Bracket ranges such as [a-f] follow the locale; bash 3.2, the /bin/sh
+# of macOS, matches uppercase with them under UTF-8. C keeps them ASCII.
+LC_ALL=C
+export LC_ALL
 set -eu
 
 images="buildpack-deps:bookworm-scm curlimages/curl:8.23.0"

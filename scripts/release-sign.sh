@@ -12,6 +12,11 @@
 #       Checks <dir>/SHA256SUMS.sig against <dir>/SHA256SUMS.
 #
 # No key material is printed.
+
+# Bracket ranges such as [a-f] follow the locale; bash 3.2, the /bin/sh
+# of macOS, matches uppercase with them under UTF-8. C keeps them ASCII.
+LC_ALL=C
+export LC_ALL
 set -eu
 
 ns=pqcheck-release

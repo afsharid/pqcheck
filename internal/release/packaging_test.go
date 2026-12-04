@@ -30,10 +30,10 @@ func packagingArgs(t *testing.T) (sums string, args []string) {
 	}
 }
 
-func runPackaging(t *testing.T, args []string) (string, error) {
+func runPackaging(t *testing.T, loc string, args []string) (string, error) {
 	t.Helper()
 	script := repoFile(t, filepath.Join("scripts", "release-packaging.sh"))
-	return runEnv(exec.Command("sh", append([]string{script}, args...)...), baseEnv(t, t.TempDir()))
+	return runEnv(exec.Command("sh", append([]string{script}, args...)...), baseEnv(t, t.TempDir(), "LC_ALL="+loc))
 }
 
 func TestPackaging(t *testing.T) {
@@ -41,7 +41,7 @@ func TestPackaging(t *testing.T) {
 		t.Skip("the packaging script runs on Linux and macOS")
 	}
 	_, args := packagingArgs(t)
-	out, err := runPackaging(t, args)
+	out, err := runPackaging(t, "en_US.UTF-8", args)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -105,7 +105,7 @@ func TestPackaging(t *testing.T) {
 	}
 
 	// A non-empty output directory is refused.
-	if out, err := runPackaging(t, args); err == nil {
+	if out, err := runPackaging(t, "C", args); err == nil {
 		t.Errorf("second run into the same directory succeeded:\n%s", out)
 	}
 }
@@ -140,18 +140,20 @@ func TestPackagingRefusesBadInput(t *testing.T) {
 		}},
 		{"no SHA256SUMS", func(sums string, _ []string) { os.Remove(sums) }},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			sums, args := packagingArgs(t)
-			c.edit(sums, args)
-			out, err := runPackaging(t, args)
-			if err == nil {
-				t.Fatalf("accepted:\n%s", out)
-			}
-			if _, err := os.Stat(filepath.Join(args[5], "homebrew", "pqcheck.rb")); err == nil {
-				t.Errorf("wrote a formula despite bad input")
-			}
-		})
+	for _, loc := range locales {
+		for _, c := range cases {
+			t.Run(loc+"/"+c.name, func(t *testing.T) {
+				sums, args := packagingArgs(t)
+				c.edit(sums, args)
+				out, err := runPackaging(t, loc, args)
+				if err == nil {
+					t.Fatalf("accepted:\n%s", out)
+				}
+				if _, err := os.Stat(filepath.Join(args[5], "homebrew", "pqcheck.rb")); err == nil {
+					t.Errorf("wrote a formula despite bad input")
+				}
+			})
+		}
 	}
 }
 
@@ -163,7 +165,7 @@ func TestPackagingLocalDryRun(t *testing.T) {
 	args[0] = "v0.0.0"
 	args[2] = "http://127.0.0.1:8000/download/v0.0.0"
 	args[3] = "file:///tmp/pqcheck-0.0.0.tar.gz"
-	if out, err := runPackaging(t, args); err != nil {
+	if out, err := runPackaging(t, "en_US.UTF-8", args); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }

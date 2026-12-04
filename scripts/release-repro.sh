@@ -13,6 +13,11 @@
 # the builds then differ and the script exits 1.
 #
 # Exit codes: 0 identical, 1 different, 2 usage, other: a step failed.
+
+# Bracket ranges such as [a-f] follow the locale; bash 3.2, the /bin/sh
+# of macOS, matches uppercase with them under UTF-8. C keeps them ASCII.
+LC_ALL=C
+export LC_ALL
 set -eu
 
 [ $# -le 2 ] || { echo "usage: scripts/release-repro.sh [version [second version]]" >&2; exit 2; }

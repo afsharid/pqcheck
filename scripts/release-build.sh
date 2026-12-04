@@ -7,6 +7,11 @@
 # with GOTOOLCHAIN. Inputs the environment could change are pinned or
 # cleared, so that the same commit gives the same bytes on any host.
 # The output directory must not exist or must be empty.
+
+# Bracket ranges such as [a-f] follow the locale; bash 3.2, the /bin/sh
+# of macOS, matches uppercase with them under UTF-8. C keeps them ASCII.
+LC_ALL=C
+export LC_ALL
 set -eu
 
 die() {

@@ -17,6 +17,11 @@
 # files in <output dir>/winget/. URLs must be https; http is accepted only
 # for 127.0.0.1 and localhost, and file:// only for the source tarball,
 # so that a dry run can stay on one machine.
+
+# Bracket ranges such as [a-f] follow the locale; bash 3.2, the /bin/sh
+# of macOS, matches uppercase with them under UTF-8. C keeps them ASCII.
+LC_ALL=C
+export LC_ALL
 set -eu
 
 die() {
