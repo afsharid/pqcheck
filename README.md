@@ -500,6 +500,11 @@ Limits:
   lists a host key algorithm pqcheck cannot offer (such as
   `sk-ssh-ed25519@openssh.com`) that your ssh may use instead, a hybrid
   result is `unknown` and the evidence names it.
+- OpenSSH matches known_hosts host names in lower case; the library
+  pqcheck uses does not. pqcheck looks the host name and `HostKeyAlias` up
+  lowercased, and a known_hosts file whose unhashed host field holds an
+  upper-case letter makes the result `unknown` before any connection; the
+  message names the file and line.
 - It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it

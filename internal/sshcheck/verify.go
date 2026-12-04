@@ -290,10 +290,12 @@ func knownHostsFiles(c Client, i int, v string) ([]string, string) {
 }
 
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
-	kh := knownHosts{name: net.JoinHostPort(hostname, port)}
+	// OpenSSH lowercases the host name (sshconnect.c ssh_login) and
+	// HostKeyAlias (ssh.c) before it looks them up.
+	kh := knownHosts{name: net.JoinHostPort(asciiLower(hostname), port)}
 	if c.HostKeyAlias != "" {
 		// OpenSSH looks the alias up without the port.
-		kh.name = net.JoinHostPort(c.HostKeyAlias, "22")
+		kh.name = net.JoinHostPort(asciiLower(c.HostKeyAlias), "22")
 	}
 	var files []string
 	for i, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
@@ -317,6 +319,12 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		kh.note = "no known_hosts file found"
 		return kh
 	}
+	for _, p := range files {
+		if fail := upperCaseHostField(p); fail != "" {
+			kh.fail = fail
+			return kh
+		}
+	}
 	cb, err := knownhosts.New(files...)
 	if err != nil {
 		kh.note = "known_hosts could not be read: " + err.Error()
@@ -324,6 +332,44 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	}
 	kh.cb = cb
 	return kh
+}
+
+// asciiLower lowercases A to Z only, as OpenSSH's lowercase() does in the
+// C locale.
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
+// upperCaseHostField returns why pqcheck does not use the known_hosts file
+// p when a line's host field, not hashed ("|1|"), holds an ASCII upper-case
+// letter: OpenSSH matches the patterns lowercased (match.c match_hostname)
+// and x/crypto's knownhosts does not, so the two may disagree on which
+// lines name the host (docs/FACTS.md "Upper case in known_hosts"). The
+// host field is the first field, or the one after a "@" marker; blank and
+// comment lines are skipped.
+func upperCaseHostField(p string) string {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Sprintf("the known_hosts file %q cannot be read (%v)", p, err)
+	}
+	for n, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && strings.HasPrefix(fields[0], "@") {
+			fields = fields[1:]
+		}
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") || strings.HasPrefix(fields[0], "|1|") {
+			continue
+		}
+		if strings.ContainsFunc(fields[0], func(r rune) bool { return r >= 'A' && r <= 'Z' }) {
+			return fmt.Sprintf("the known_hosts file %q line %d has an upper-case letter in its host field; OpenSSH matches host names lowercased and the library pqcheck uses does not, so pqcheck does not use the file", p, n+1)
+		}
+	}
+	return ""
 }
 
 // knownHostsEntry looks at one known_hosts path p of a list

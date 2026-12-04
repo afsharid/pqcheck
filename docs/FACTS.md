@@ -1556,6 +1556,41 @@ From round Y (Y2), `verify ssh` dials `tcp` for an absent value or `any`,
 before connecting. Which address of a name with several ssh tries first,
 compared with Go's dialer, is under "Unverified".
 
+### Upper case in known_hosts (read and observed 2026-12-04)
+
+Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3:
+`ssh.c` lowercases the host unless it is an address
+([L1255-L1257](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1255-L1257))
+and always lowercases `HostKeyAlias`
+([L1387-L1388](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1387-L1388));
+`ssh_login` lowercases the host it then uses
+([sshconnect.c L1603-L1605](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect.c#L1603-L1605));
+`match_hostname` calls `match_pattern_list` with `dolower` set, which
+lowercases each pattern ([match.c L122-L170](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L122-L170)).
+golang.org/x/crypto v0.59.0 `knownhosts` matches the host name as given,
+case-sensitively (`hostKeyDB.checkAddr`, read in the module source).
+
+Observed with the setup of "Host key order" above (known_hosts holds the
+ed25519 key), the same in 9.2p1 and 10.0p2:
+
+| config | known_hosts host field | ssh |
+|---|---|---|
+| (none), `ssh t` | `*,!T` | `No ED25519 host key is known for t`, refused |
+| (none), `ssh T` | `*,!T` | the same |
+| (none), `ssh t` and `ssh T` | `T` | accepted |
+| `HostName Example.Test` | `*,!example.test` | `No ED25519 host key is known for example.test`, refused |
+| `HostName Example.Test` | `example.test` | accepted |
+| `HostKeyAlias MyAlias` | `*,!myalias` | `No ED25519 host key is known for myalias`, refused |
+| `HostKeyAlias MyAlias` | `myalias` or `MyAlias` | accepted |
+
+`ssh -G` prints `hostname example.test` and `hostkeyalias myalias` for
+these configs.
+
+From round Y (Y3), `verify ssh` looks the host name and `HostKeyAlias` up
+with A to Z lowercased, and a known_hosts file it reads whose unhashed host
+field (the first field, or the one after a `@` marker) holds A to Z is
+`unknown` before connecting, the message naming the file and line.
+
 ### OpenSSL (read and observed 2026-12-03)
 
 Sources:
