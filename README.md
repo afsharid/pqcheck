@@ -495,8 +495,11 @@ Limits:
 - ssh prints the known_hosts paths joined by spaces, unquoted. pqcheck
   joins a part that does not start a path to the one before it, so a path
   with a space is read as one. A path that is not absolute is never opened,
-  and it, or a rejoined path that is missing or unreadable, makes the result
-  `unknown` before any connection.
+  and it, or a rejoined path that exists but cannot be read, makes the result
+  `unknown` before any connection. A rejoined path that is missing counts as
+  a missing file (as the default `known_hosts2` usually is) when no shorter
+  join of its parts exists either; when one does, ssh could be reading
+  something else and the result is `unknown`.
 - known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
   lines it cannot parse. A skipped line (for example an `@revoked` entry in a
   form it does not read) plays no part in the check. A file with no line it

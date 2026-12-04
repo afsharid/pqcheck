@@ -1263,9 +1263,13 @@ start a path (`~`, a `%` token, `none`, `/`; on Windows also a drive path,
 (`knownHostsList`, `internal/sshcheck/client.go`). A run of several spaces
 becomes one. A path that is not absolute after `~` expansion and, on
 Windows, `localPath` mapping is never opened and makes the result
-`unknown` before any connection; so does a rejoined path that is missing or
-cannot be opened. With the default `A A2` form and no `known_hosts2`, a
-home with a space therefore gives `unknown`. Checked by
+`unknown` before any connection; so does a rejoined path that exists but
+cannot be opened. A rejoined path that is missing counts as a missing file
+when no shorter join of its parts (`/home/a` for `/home/a b/...`) exists;
+pqcheck only `Lstat`s those absolute joins. When one exists, the result is
+`unknown` (round S, S1). With the default `A A2` form and no
+`known_hosts2`, a home with a space therefore reads `known_hosts` and goes
+on. Checked by
 `TestParseGKnownHostsRejoinsSpaces` (string forms above) and the
 loopback tests in `internal/sshcheck/knownhostspath_test.go`; not
 observed with a real client on a home with a space.

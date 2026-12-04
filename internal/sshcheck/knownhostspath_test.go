@@ -133,9 +133,11 @@ func TestVerifyDefaultPairWithSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = verifyWith(t, s, c, nil)
-	if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "no known_hosts file found") {
-		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want protected, host key not checked",
-			r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+	c.UserKnownHosts = []string{filepath.Join(t.TempDir(), "known_hosts")}
+	plain := verifyWith(t, s, c, nil)
+	if r.dials != 1 || r.f.Status != plain.f.Status || !strings.Contains(r.f.Evidence, "host key not checked: no known_hosts file found") {
+		t.Errorf("both missing: got %s, dials %d, evidence %q, detail %q; want one connection and %s with no known_hosts file, as for a missing path without a space",
+			r.f.Status, r.dials, r.f.Evidence, r.f.Detail, plain.f.Status)
 	}
 }
 

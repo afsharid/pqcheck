@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -159,6 +160,24 @@ func knownHostsPath(c Client, p string) (string, bool) {
 	return p, filepath.IsAbs(p)
 }
 
+// joinedPrefixExists reports the first shorter join of p's space-separated
+// parts that is not known to be absent: one that exists, or that pqcheck
+// cannot map to an absolute path or Lstat. Nothing is opened.
+func joinedPrefixExists(c Client, p string) (string, bool) {
+	parts := strings.Split(p, " ")
+	for k := 1; k < len(parts); k++ {
+		q := strings.Join(parts[:k], " ")
+		local, ok := knownHostsPath(c, q)
+		if !ok {
+			return q, true
+		}
+		if _, err := os.Lstat(local); !errors.Is(err, fs.ErrNotExist) {
+			return q, true
+		}
+	}
+	return "", false
+}
+
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	kh := knownHosts{name: net.JoinHostPort(hostname, port)}
 	if c.HostKeyAlias != "" {
@@ -176,6 +195,18 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 			return kh
 		}
 		fi, err := os.Stat(local)
+		if strings.Contains(p, " ") && errors.Is(err, fs.ErrNotExist) {
+			// Rejoined from parts ssh -G split at spaces (knownHostsList)
+			// and missing, such as the default known_hosts2 in a home with
+			// a space. It is a missing file when no shorter join of its
+			// parts exists either: then no reading of the line names a
+			// file ssh reads. Only absolute joins are looked at, by Lstat.
+			if q, ok := joinedPrefixExists(c, p); ok {
+				kh.fail = fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, does not exist, but %q does, so pqcheck cannot tell which file ssh reads", p, q)
+				return kh
+			}
+			continue
+		}
 		if strings.Contains(p, " ") {
 			// Rejoined from parts ssh -G split at spaces (knownHostsList):
 			// it must be a file pqcheck can open, or the join was a guess.
