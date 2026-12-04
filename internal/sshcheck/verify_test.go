@@ -588,3 +588,20 @@ func TestParseGHostKeyRules(t *testing.T) {
 		t.Fatalf("got %+v", c)
 	}
 }
+
+// Item 9 of review 1: a client whose HostKeyAlgorithms lists only names
+// x/crypto cannot run would otherwise be replaced by the x/crypto
+// default, which the client would never offer. pqcheck connects nowhere.
+func TestVerifyNoRunnableHostKeyConnectsNowhere(t *testing.T) {
+	s := startServer(t, hybrid)
+	c := s.client(t, hybrid)
+	c.HostKeys = []string{"ssh-ed448", "sk-ssh-ed25519@openssh.com-cert-v01@openssh.com"}
+	r := verifyWith(t, s, c, nil)
+	if r.f.Status != finding.Unknown || r.dials != 0 || s.accepted.Load() != 0 || strings.Contains(r.log, "connecting to") {
+		t.Fatalf("status %s, dials %d, server accepted %d, log %q; want unknown, no connection and no \"connecting to\" line",
+			r.f.Status, r.dials, s.accepted.Load(), r.log)
+	}
+	if !strings.Contains(r.f.Detail, "HostKeyAlgorithms") || !strings.Contains(r.f.Detail, "ssh-ed448") || !strings.Contains(r.f.Detail, "connected nowhere") {
+		t.Fatalf("detail %q", r.f.Detail)
+	}
+}
