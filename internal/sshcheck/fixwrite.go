@@ -1503,7 +1503,13 @@ func (fx Fixer) Undo(ctx context.Context) int {
 			worse(FixExitNotDone)
 			continue
 		case err != nil:
-			fx.say("  CHECK %s: restoring failed: %v; the undo record is %s\n", path, err, rec)
+			// The backup is the file as it was: the one to restore from
+			// by hand when the write stopped part way.
+			also := ""
+			if m.Existed {
+				also = "; the backup is " + bak
+			}
+			fx.say("  CHECK %s: restoring failed: %v%s; the undo record is %s\n", path, err, also, rec)
 			worse(FixExitFileOp)
 			continue
 		}
