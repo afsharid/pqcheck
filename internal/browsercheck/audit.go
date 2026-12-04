@@ -12,36 +12,15 @@ import (
 
 func joinPath(p ...string) string { return filepath.Join(p...) }
 
-// looksEverywhere reports whether finding no browser is an observation
-// that none of the known ones is installed: on Linux every place is fixed
-// or under an absolute home (else it is skipped and named); on Windows the
-// registry is read and every variable of winDirs is set. On macOS Safari
-// is part of the system, so an empty result is never an observation; nor
-// is it on a system pqcheck does not look at.
-func (s System) looksEverywhere() bool {
-	switch s.GOOS {
-	case "linux":
-		return true
-	case "windows":
-		if s.RegRead == nil {
-			return false
-		}
-		for _, d := range winDirs {
-			if s.Getenv(d.env) == "" {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
 // guideName is docs/guides/browsers.md.
 const guideName = "browsers"
 
 // Audit reports every installed browser it finds. It reads files and runs
 // only the read-only queries readOnlyCommand allows; it never starts a
-// browser. With no browser found it returns one unknown finding.
+// browser. With no browser found it returns one unknown finding, which is
+// never Absent: "no browser" is the absence of a whole class, which pqcheck
+// cannot observe (a Flatpak, a failed query or an unknown place hides one),
+// so it stays counted (docs/FACTS.md, "Absent items").
 func Audit(ctx context.Context, s System) []finding.Finding {
 	var found []install
 	var skipped []string
@@ -66,7 +45,6 @@ func Audit(ctx context.Context, s System) []finding.Finding {
 		out = append(out, finding.Finding{
 			ID: "browser.none", Title: "Web browsers", Status: finding.Unknown,
 			Detail: "pqcheck found no browser it knows in the places it looks on " + s.GOOS + "; see README, \"audit for browsers\"",
-			Absent: len(skipped) == 0 && s.looksEverywhere(),
 		})
 	}
 	for i := range out {

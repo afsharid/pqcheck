@@ -275,23 +275,26 @@ func TestNothingFound(t *testing.T) {
 		if len(fs) != 1 || fs[0].ID != "browser.none" || fs[0].Status != finding.Unknown {
 			t.Errorf("%s: %+v", goos, fs)
 		}
-		// Linux looked in every place; Windows lacks the registry and its
-		// directory variables here; macOS always has Safari.
-		if want := goos == "linux"; fs[0].Absent != want {
-			t.Errorf("%s: absent %v, want %v", goos, fs[0].Absent, want)
+		// No browser found is a blind spot, never an observation: the
+		// finding stays counted on every system.
+		if fs[0].Absent {
+			t.Errorf("%s: browser.none is absent", goos)
 		}
 	}
-	// Windows with the registry and every directory variable: absent.
+	// Not even when Windows has the registry and every directory variable.
 	e := map[string]string{"SystemRoot": `C:\Windows`, "ProgramFiles": "/pf", "ProgramFiles(x86)": "/pf86", "LOCALAPPDATA": "/l"}
 	reg := func(string, string) (string, error) { return "", errors.New("absent") }
 	s := System{GOOS: "windows", Root: t.TempDir(), Home: "/h", Getenv: env(e), Run: (&recorder{}).run, RegRead: reg}
-	if fs := Audit(context.Background(), s); len(fs) != 1 || !fs[0].Absent {
+	if fs := Audit(context.Background(), s); len(fs) != 1 || fs[0].Absent {
 		t.Errorf("windows, all looked at: %+v", fs)
 	}
-	// A skipped place (relative home) is not an observation.
-	s = System{GOOS: "linux", Root: t.TempDir(), Home: "h", Getenv: env(nil), Run: (&recorder{}).run}
+	// Nor on Linux with dpkg-query and rpm present and answering "no".
+	root := t.TempDir()
+	s = System{GOOS: "linux", Root: root, Home: "/h", Getenv: env(nil), Run: (&recorder{}).run}
+	write(t, s.path(dpkgQuery), "")
+	write(t, s.path(rpmBin), "")
 	if fs := Audit(context.Background(), s); len(fs) != 1 || fs[0].Absent {
-		t.Errorf("linux, relative home: %+v", fs)
+		t.Errorf("linux, package tools present: %+v", fs)
 	}
 }
 
