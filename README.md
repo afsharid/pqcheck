@@ -453,7 +453,8 @@ How it works:
    for this host.
 2. It prints `connecting to host:port` and makes one connection. It offers
    your order minus the algorithms it cannot run, in the same order, and
-   likewise your `HostKeyAlgorithms`. When either list has nothing left,
+   likewise your `HostKeyAlgorithms`, in the order OpenSSH offers them
+   (see the limits). When either list has nothing left,
    the result is `unknown` and nothing is contacted. The
    server picks the first offered algorithm it also lists (RFC 4253 §7.1);
    pqcheck reads both lists from the plaintext key exchange messages.
@@ -490,6 +491,15 @@ Limits:
   because pqcheck never runs that command, which may revoke the key or
   record another. Rules it does not apply: `CheckHostIP`,
   `VerifyHostKeyDNS`.
+- OpenSSH offers the host key algorithms of the key types known_hosts
+  holds for the host first only when `HostKeyAlgorithms` is not set or
+  starts with `+` or `-`. pqcheck does the same only when its config scan
+  shows that no config file ssh reads sets `HostKeyAlgorithms`; otherwise
+  it offers your list as it is. It does not move certificate algorithms
+  first for an `@cert-authority` line as OpenSSH does. When the server
+  lists a host key algorithm pqcheck cannot offer (such as
+  `sk-ssh-ed25519@openssh.com`) that your ssh may use instead, a hybrid
+  result is `unknown` and the evidence names it.
 - It connects directly to the host name and port from `ssh -G`, even when your
   config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
   server only.

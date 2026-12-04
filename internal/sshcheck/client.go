@@ -61,6 +61,11 @@ type Client struct {
 	// OpenSSH's built-in default (loadKnownHosts).
 	khSet    [2]string
 	khProven [2]bool
+	// hkaProven says the scan covered every config file ssh read, saw no
+	// line that may set HostKeyAlgorithms, and pqcheck passed no such
+	// option, so OpenSSH puts the host key algorithms of the key types
+	// known_hosts holds first (sshHostKeyOrder).
+	hkaProven bool
 }
 
 var (
@@ -224,11 +229,15 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 	}
 	c := ParseG(string(o))
 	c.sshPath = path
-	c.khSet = sc.khSet
-	passed := slices.ContainsFunc(extra, func(a string) bool { return strings.Contains(strings.ToLower(a), "knownhostsfile") })
-	for i := range c.khProven {
-		c.khProven[i] = !opts.skipPrescan && !passed && sc.khSet[i] == ""
+	c.khSet = [2]string{sc.set[kwUserKnownHosts], sc.set[kwGlobalKnownHosts]}
+	passes := func(kw string) bool {
+		return slices.ContainsFunc(extra, func(a string) bool { return strings.Contains(strings.ToLower(a), kw) })
 	}
+	passed := passes("knownhostsfile")
+	for i := range c.khProven {
+		c.khProven[i] = !opts.skipPrescan && !passed && c.khSet[i] == ""
+	}
+	c.hkaProven = !opts.skipPrescan && !passes(scanKeywords[kwHostKeyAlgorithms]) && sc.set[kwHostKeyAlgorithms] == ""
 	if len(c.Kex) == 0 {
 		return c, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
@@ -447,9 +456,9 @@ type scanner struct {
 	sshPath string
 	// scanned holds every file opened, for cover and unchanged.
 	scanned []scannedFile
-	// khSet is the first line seen setting UserKnownHostsFile [0] and
-	// GlobalKnownHostsFile [1], as "path" line n.
-	khSet [2]string
+	// set holds, for each of scanKeywords, the first line seen that may
+	// set it, as "path" line n.
+	set [len(scanKeywords)]string
 }
 
 // scannedFile is one file as the prescan read it.
@@ -500,8 +509,8 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 		if err != nil {
 			return fmt.Errorf("%w (%s line %d)", err, path, n)
 		}
-		if i := knownHostsKeyword(bs.Text()); i >= 0 && sc.khSet[i] == "" {
-			sc.khSet[i] = fmt.Sprintf("%q line %d", path, n)
+		if i := scanKeyword(bs.Text()); i >= 0 && sc.set[i] == "" {
+			sc.set[i] = fmt.Sprintf("%q line %d", path, n)
 		}
 		if depth < 0 {
 			// cover scans a file ssh reported; the files its Include lines
@@ -575,19 +584,33 @@ func configNorm(raw string) (norm string, ok bool) {
 	return strings.TrimLeft(norm, " \t\r="), true
 }
 
-// knownHostsKeyword returns 0 for a line that may set UserKnownHostsFile,
-// 1 for one that may set GlobalKnownHostsFile, and -1 otherwise. Like
-// scanner.line it takes a superset: any line whose normalized form starts
-// with the keyword, in any Host or Match block. A false match costs only
-// the proof that the list is OpenSSH's default.
-func knownHostsKeyword(raw string) int {
+// scanKeywords are the config keywords whose lines the scan records
+// (scanner.set), lowercased; the kw constants index them.
+var scanKeywords = [...]string{
+	kwUserKnownHosts:    "userknownhostsfile",
+	kwGlobalKnownHosts:  "globalknownhostsfile",
+	kwHostKeyAlgorithms: "hostkeyalgorithms",
+}
+
+const (
+	kwUserKnownHosts = iota
+	kwGlobalKnownHosts
+	kwHostKeyAlgorithms
+)
+
+// scanKeyword returns the index in scanKeywords of the keyword a line may
+// set, or -1. Like scanner.line it takes a superset: any line whose
+// normalized form starts with the keyword, in any Host or Match block. A
+// false match costs only the proof that the setting is OpenSSH's default.
+func scanKeyword(raw string) int {
 	norm, ok := configNorm(raw)
-	switch {
-	case !ok:
-	case strings.HasPrefix(norm, "userknownhostsfile"):
-		return 0
-	case strings.HasPrefix(norm, "globalknownhostsfile"):
-		return 1
+	if !ok {
+		return -1
+	}
+	for i, kw := range scanKeywords {
+		if strings.HasPrefix(norm, kw) {
+			return i
+		}
 	}
 	return -1
 }

@@ -466,23 +466,80 @@ func keyTypeOf(algo string) string {
 	return algo
 }
 
-// hostKeyOrder keeps the client's host key order minus names x/crypto does
-// not implement, with the types known_hosts holds for this host first, as
-// OpenSSH does. An empty result for an empty list means the x/crypto
-// default; VerifyClient connects nowhere when a list it was given empties.
-func hostKeyOrder(names, known []string) []string {
+// plainKeyType maps a host key algorithm to the plain key type known_hosts
+// stores: a certificate algorithm to its key's type (sshkey_type_plain),
+// an RSA signature algorithm to ssh-rsa.
+func plainKeyType(algo string) string {
+	if base, ok := strings.CutSuffix(algo, "-cert-v01@openssh.com"); ok {
+		algo = base
+		if strings.HasPrefix(base, "sk-") {
+			algo += "@openssh.com"
+		}
+	}
+	return keyTypeOf(algo)
+}
+
+// sshHostKeyOrder returns the host key algorithms OpenSSH offers, from
+// names, the HostKeyAlgorithms ssh -G printed, and known, the key types
+// known_hosts holds for the host (sshconnect2.c ssh_kex2 and
+// order_hostkeyalgs; docs/FACTS.md "Host key order"). OpenSSH reorders
+// only when HostKeyAlgorithms is unset or starts with "+" or "-"; reorder
+// is true only when pqcheck has evidence of that (Client.hkaProven).
+// Then, when the plain type of the first name is known, the list is used
+// as it is; otherwise the names of known types go first, each group in
+// its order. pqcheck does not mirror the "@cert-authority" rule, which
+// also puts every certificate algorithm first.
+func sshHostKeyOrder(names, known []string, reorder bool) []string {
+	if !reorder || len(names) == 0 || slices.Contains(known, plainKeyType(names[0])) {
+		return names
+	}
 	var first, rest []string
 	for _, n := range names {
-		if !slices.Contains(ssh.SupportedAlgorithms().HostKeys, n) && !slices.Contains(ssh.InsecureAlgorithms().HostKeys, n) {
-			continue
-		}
-		if slices.Contains(known, keyTypeOf(n)) {
+		if slices.Contains(known, plainKeyType(n)) {
 			first = append(first, n)
 		} else {
 			rest = append(rest, n)
 		}
 	}
 	return append(first, rest...)
+}
+
+// offerable reports whether x/crypto implements the host key algorithm.
+func offerable(n string) bool {
+	return slices.Contains(ssh.SupportedAlgorithms().HostKeys, n) || slices.Contains(ssh.InsecureAlgorithms().HostKeys, n)
+}
+
+// hostKeyOrder returns OpenSSH's order (sshHostKeyOrder) minus names
+// x/crypto does not implement. An empty result for an empty list means
+// the x/crypto default; VerifyClient connects nowhere when a list it was
+// given empties.
+func hostKeyOrder(names, known []string, reorder bool) []string {
+	var out []string
+	for _, n := range sshHostKeyOrder(names, known, reorder) {
+		if offerable(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// unofferedHostKeys returns the host key algorithms in order, ssh's order,
+// that pqcheck left out because x/crypto does not implement them, that
+// the server lists, and that ssh may negotiate instead of neg, the one
+// negotiated: those before neg in order, and those of a key type known
+// lists. When neg is not in order, every such name counts.
+func unofferedHostKeys(order, server, known []string, neg string) []string {
+	at := slices.Index(order, neg)
+	var out []string
+	for i, n := range order {
+		if offerable(n) || !slices.Contains(server, n) {
+			continue
+		}
+		if at < 0 || i < at || slices.Contains(known, plainKeyType(n)) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // VerifyClient makes one connection to the server named by c. It offers
@@ -523,7 +580,9 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		f.Detail = kh.fail + "; it connected nowhere"
 		return f
 	}
-	hostKeys := hostKeyOrder(c.HostKeys, kh.knownTypes())
+	known := kh.knownTypes()
+	sshOrder := sshHostKeyOrder(c.HostKeys, known, c.hkaProven)
+	hostKeys := hostKeyOrder(c.HostKeys, known, c.hkaProven)
 	if len(c.HostKeys) > 0 && len(hostKeys) == 0 {
 		// An empty list would mean the x/crypto default, which this
 		// client never offers.
@@ -599,6 +658,13 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		f.Evidence += "; your client prefers " + strings.Join(skipped, ", ") + " before it, which pqcheck cannot offer"
 	}
 	f.Status, f.Detail = judge(x, skipped, hc)
+	if other := unofferedHostKeys(sshOrder, conn.received.hostKeyList(), known, negotiated(conn.sent.hostKeyList(), conn.received.hostKeyList())); len(other) > 0 {
+		f.Evidence += "; the server lists the host key algorithm " + strings.Join(other, ", ") + ", which your ssh may use and pqcheck cannot offer"
+		if f.Status == finding.Protected {
+			f.Status = finding.Unknown
+			f.Detail = "your ssh may check the host key with " + strings.Join(other, " or ") + ", which pqcheck cannot offer, so pqcheck did not see the host key ssh would check"
+		}
+	}
 	f.Detail = strings.ReplaceAll(f.Detail, "<host>", host) + "; " + note
 	return f
 }

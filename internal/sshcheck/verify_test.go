@@ -298,7 +298,7 @@ func TestVerifyKnownHostsOtherTypeOnly(t *testing.T) {
 }
 
 func TestHostKeyOrderPutsKnownTypesFirst(t *testing.T) {
-	got := hostKeyOrder([]string{"ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "sk-ssh-ed25519@openssh.com"}, []string{"ssh-rsa"})
+	got := hostKeyOrder([]string{"ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "sk-ssh-ed25519@openssh.com"}, []string{"ssh-rsa"}, true)
 	want := []string{"rsa-sha2-512", "ssh-ed25519", "ecdsa-sha2-nistp256"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %q, want %q", got, want)

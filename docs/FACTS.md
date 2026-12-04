@@ -1484,6 +1484,64 @@ is not a drive (`/c/...`) is `unknown` before connecting. The config
 scan's mapping (`localPath`) is unchanged. Which other directories Git
 for Windows mounts was not read; see "Unverified".
 
+### Host key order (read and observed 2026-12-04)
+
+Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3
+(`sshconnect2.c`):
+
+- `ssh_kex2` sets `use_known_hosts_order` only when
+  `options.hostkeyalgorithms` is NULL (not set) or starts with `-` or `+`
+  ([L230-L250](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect2.c#L230-L250)).
+  A `^` prefix and a plain list do not reorder.
+- `order_hostkeyalgs` loads the keys of the user and global known_hosts
+  files and of `KnownHostsCommand`. When a plain key of the type of the
+  first algorithm is there, the list is used "verbatim"; otherwise the
+  algorithms whose plain key type is known go first, and with an
+  `@cert-authority` marker every certificate algorithm too, each group in
+  its order
+  ([L120-L214](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect2.c#L120-L214)).
+
+Observed in Docker `--network none`, `buildpack-deps:bookworm-scm`
+(`OpenSSH_9.2p1 Debian-2+deb12u10`) and `golang:1.27`
+(`OpenSSH_10.0p2 Debian-7+deb13u4`), same results in both. The server is
+a one-connection x/crypto SSH server with an ed25519 and an ECDSA P-256
+host key, run as `ProxyCommand`; ssh ran with `BatchMode=yes`,
+`StrictHostKeyChecking=yes`, `PasswordAuthentication=no`, `GlobalKnownHostsFile
+/dev/null`. "Accepted" means ssh went on to authentication
+(`Permission denied (password).`); "refused" means it printed
+`Host key verification failed.`.
+
+| known_hosts holds | `HostKeyAlgorithms` | ssh |
+|---|---|---|
+| ed25519 | not set | accepted |
+| ed25519 | `ecdsa-sha2-nistp256,ssh-ed25519` | refused |
+| ed25519 | `+ssh-rsa` | accepted |
+| ed25519 | `-ssh-rsa` | accepted |
+| ed25519 | `^ecdsa-sha2-nistp256` | refused |
+| ECDSA | `ssh-ed25519,ecdsa-sha2-nistp256` | refused |
+| ECDSA | not set | accepted |
+
+`ssh -G -F none t` prints, in both:
+`hostkeyalgorithms ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp521-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,sk-ecdsa-sha2-nistp256-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256`.
+With `HostKeyAlgorithms ^ecdsa-sha2-nistp256` it prints that name first,
+then the default without it.
+
+golang.org/x/crypto v0.59.0 (go.mod), listed with go1.27.4, offers these host key
+algorithms (`ssh.SupportedAlgorithms().HostKeys` and
+`InsecureAlgorithms().HostKeys`): the RSA SHA-2, ECDSA, ed25519 and ML-DSA
+names and their certificates, and `ssh-rsa` with its certificate; no
+`sk-` name.
+
+From round Y (Y1), `verify ssh` reorders only with evidence that
+`HostKeyAlgorithms` is OpenSSH's default (`Client.hkaProven`: the config
+scan ran, no scanned line starts with `hostkeyalgorithms` after
+normalizing, and pqcheck passed no such option); then it applies the
+verbatim rule and the known-types-first rule above, without the
+`@cert-authority` rule. Without that evidence it offers the client's
+order as it is. A name it cannot offer that the server lists and that
+comes before the negotiated one in that order, or whose key type
+known_hosts holds, makes a hybrid result `unknown`.
+
 ### OpenSSL (read and observed 2026-12-03)
 
 Sources:
