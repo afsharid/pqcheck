@@ -37,19 +37,21 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 		t.Skip("SKIPPED: the real-ssh comparison does not run on Windows")
 	}
 	bin, err := exec.LookPath("ssh")
+	var version string
 	if err == nil {
 		var out []byte
 		out, err = exec.Command(bin, "-V").CombinedOutput()
-		if err == nil && !strings.Contains(string(out), "OpenSSH_") {
+		version = strings.TrimSpace(string(out))
+		if err == nil && !strings.Contains(version, "OpenSSH_") {
 			err = fmt.Errorf("%s -V printed %q, not an OpenSSH version", bin, out)
 		}
-		t.Logf("%s -V: %s", bin, strings.TrimSpace(string(out)))
+		t.Logf("%s -V: %s", bin, version)
 	}
 	if err != nil {
 		if os.Getenv(requireSSHEnv) == "1" {
 			t.Fatalf("no OpenSSH client (%v) and %s=1", err, requireSSHEnv)
 		}
-		t.Skipf("SKIPPED: no OpenSSH client (%v); the comparison did not run", err)
+		t.Skipf("SKIPPED: the real-ssh comparison did not run: no OpenSSH client (%v)", err)
 	}
 
 	fx := newKHFixture(t, hybrid, ssh.KeyExchangeCurve25519)
@@ -60,7 +62,7 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 	}
 	cases := append(fx.refusedCases(), fx.extraCases()...)
 	cases = append(cases, fx.guardCases()...)
-	var refused, controls int
+	var refused, controls, wrong int
 	for _, c := range cases {
 		name := c.class + " " + c.name
 		kh := writeCase(t, c)
@@ -70,6 +72,7 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 		switch {
 		case sshVerdict == "refused" && f.Status == finding.Protected:
 			t.Errorf("%s: ssh refuses this file and pqcheck says protected; evidence %q", name, f.Evidence)
+			wrong++
 		case c.class == "guard" && !c.revoked && (sshVerdict != "accepted" || f.Status != finding.Protected):
 			t.Errorf("%s: control file: ssh %s, pqcheck %s (%q); want both to accept it", name, sshVerdict, f.Status, f.Detail)
 		case c.class == "guard" && c.revoked && sshVerdict != "refused":
@@ -85,6 +88,8 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 	if refused == 0 || controls == 0 {
 		t.Errorf("ssh refused %d files and %d control files were accepted by both; want at least one of each", refused, controls)
 	}
+	t.Logf("real-ssh comparison ran against %s (%s): ssh refused %d files, pqcheck said protected for %d of them; %d control files accepted by both",
+		version, bin, refused, wrong, controls)
 }
 
 // extraCases are files with a NUL or a CR, which only the rule reads;
