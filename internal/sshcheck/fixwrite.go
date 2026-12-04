@@ -563,9 +563,15 @@ func looseDir(dir string) string {
 			dir = r
 		}
 	}
+	// The mode as chmod and ls show it: setuid, setgid and sticky too.
 	bits := uint32(fi.Mode().Perm())
-	if fi.Mode()&fs.ModeSticky != 0 {
-		bits |= 0o1000
+	for _, b := range []struct {
+		m fs.FileMode
+		v uint32
+	}{{fs.ModeSetuid, 0o4000}, {fs.ModeSetgid, 0o2000}, {fs.ModeSticky, 0o1000}} {
+		if fi.Mode()&b.m != 0 {
+			bits |= b.v
+		}
 	}
 	arg, ok := shellArg(dir, scanGOOS)
 	if !ok {
