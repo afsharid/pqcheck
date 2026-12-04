@@ -1,0 +1,176 @@
+package sshcheck
+
+import (
+	"crypto/rand"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+// known_hosts files that real OpenSSH (9.2p1 and 10.0p2, reviewer's probe
+// on 4de1f97) refuses for the host, and that pqcheck read with x/crypto's
+// knownhosts and called protected. Each must be unknown before
+// connecting, the evidence naming the file, the line and the reason.
+
+// khCase is one known_hosts file.
+type khCase struct {
+	class, name string
+	content     string // the whole file
+	line        int    // the line pqcheck must name; 0 for a file it uses
+	host, alias string // the host name and HostKeyAlias looked up
+	cert        bool   // the certificate server
+	revoked     bool   // ssh refuses the key as revoked; pqcheck must not say protected
+}
+
+// khFixture holds the two servers the cases refer to.
+type khFixture struct {
+	s, cs       *testServer
+	port, cport string
+	key, cakey  string // "type base64" of the host key and of the CA key
+}
+
+func newKHFixture(t *testing.T, kex ...string) khFixture {
+	t.Helper()
+	ca := newEd25519(t)
+	fx := khFixture{s: startServer(t, kex...), cs: startCertServerFor(t, ca, kex, "localhost", "127.0.0.1", "t", "h.example.com")}
+	_, fx.port, _ = net.SplitHostPort(fx.s.addr)
+	_, fx.cport, _ = net.SplitHostPort(fx.cs.addr)
+	fx.key = strings.TrimPrefix(knownhosts.Line([]string{"x"}, fx.s.hostKey), "x ")
+	fx.cakey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ca.PublicKey())))
+	return fx
+}
+
+// startCertServerFor offers a host certificate signed by ca for the given
+// principals, with the given key exchanges, and counts connections and
+// authentication requests.
+func startCertServerFor(t *testing.T, ca ssh.Signer, kex []string, principals ...string) *testServer {
+	t.Helper()
+	host := newEd25519(t)
+	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.HostCert, Serial: 1,
+		ValidPrincipals: principals, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewCertSigner(cert, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &testServer{hostKey: cert}
+	cfg := &ssh.ServerConfig{Config: ssh.Config{KeyExchanges: kex}, NoClientAuth: true,
+		AuthLogCallback: func(ssh.ConnMetadata, string, error) { s.auths.Add(1) }}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.addr = ln.Addr().String()
+	var wg sync.WaitGroup
+	t.Cleanup(func() { ln.Close(); wg.Wait() })
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			s.accepted.Add(1)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				if sc, _, _, err := ssh.NewServerConn(c, cfg); err == nil {
+					sc.Close()
+				}
+			}()
+		}
+	}()
+	return s
+}
+
+// server returns the server and port of case c.
+func (fx khFixture) server(c khCase) (*testServer, string) {
+	if c.cert {
+		return fx.cs, fx.cport
+	}
+	return fx.s, fx.port
+}
+
+// client is the configuration pqcheck verifies for case c, with the
+// known_hosts file kh.
+func (fx khFixture) client(c khCase, kh string) Client {
+	_, port := fx.server(c)
+	cl := Client{Hostname: c.host, Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}, HostKeyAlias: c.alias}
+	if c.cert {
+		cl.HostKeys = []string{ssh.CertAlgoED25519v01, ssh.KeyAlgoED25519}
+	}
+	return cl
+}
+
+// refusedCases are files real ssh refuses for the host; pqcheck must name
+// the line given.
+func (fx khFixture) refusedCases() []khCase {
+	var cs []khCase
+	for _, group := range []func(*khCases){fx.k1Cases} {
+		var g khCases
+		group(&g)
+		cs = append(cs, g...)
+	}
+	return cs
+}
+
+type khCases []khCase
+
+func (cs *khCases) add(class, name, content string, line int) *khCase {
+	*cs = append(*cs, khCase{class: class, name: name, content: content, line: line, host: "localhost"})
+	return &(*cs)[len(*cs)-1]
+}
+
+func certCase(c *khCase, host, alias string) { c.cert, c.host, c.alias = true, host, alias }
+
+// k1Cases: a "#" at the start of the host field after a marker, which
+// pqcheck's upper-case check took for a comment (reviewer's K1).
+func (fx khFixture) k1Cases(cs *khCases) {
+	cp := fx.cport
+	certCase(cs.add("K1", "#foo, upper-case negation, [*]:CP", "@cert-authority #foo,![LOCALHOST]:"+cp+",[*]:"+cp+" "+fx.cakey+"\n", 1), "localhost", "")
+	certCase(cs.add("K1", "comment line, then #foo,!T,* with alias t", "# comment\n@cert-authority #foo,!T,* "+fx.cakey+"\n", 2), "127.0.0.1", "t")
+	certCase(cs.add("K1", "TAB after the marker, #foo, upper-case negation", "@cert-authority\t#foo,![LOCALHOST]:"+cp+",[*]:"+cp+"\t"+fx.cakey+"\n", 1), "localhost", "")
+}
+
+// writeCase writes c to a new file named known_hosts.
+func writeCase(t *testing.T, c khCase) string {
+	t.Helper()
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(kh, []byte(c.content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return kh
+}
+
+func TestVerifyKnownHostsFormatRefused(t *testing.T) {
+	fx := newKHFixture(t, hybrid)
+	for _, c := range fx.refusedCases() {
+		name := c.class + " " + c.name
+		kh := writeCase(t, c)
+		s, _ := fx.server(c)
+		before := s.accepted.Load()
+		r := caseRun(t, s, fx.client(c, kh))
+		wantNoConnection(t, name, s, before, r)
+		want := fmt.Sprintf("%q line %d ", kh, c.line)
+		if i := strings.Index(r.f.Evidence, want); i < 0 || len(strings.TrimSpace(r.f.Evidence[i+len(want):])) == 0 {
+			t.Errorf("%s: evidence %q does not name %s and a reason", name, r.f.Evidence, strings.TrimSpace(want))
+		}
+		if !strings.HasSuffix(r.f.Detail, "; it connected nowhere") || r.f.Absent {
+			t.Errorf("%s: detail %q, absent %v; want a reason ending in \"; it connected nowhere\" and not absent", name, r.f.Detail, r.f.Absent)
+		}
+	}
+}
