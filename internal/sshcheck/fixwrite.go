@@ -862,9 +862,10 @@ func isSHA256(s string) bool {
 
 // undoTargets lists the user configs --undo looks at without letting ssh
 // read any of them: a config ssh refuses is exactly when --undo is needed.
-// They are <home>/.ssh/config for the account database's home and for the
-// home each client reports with ssh -F none -G (which reads no config);
-// notes name each client that reported none. With --ssh, the home that
+// They are <home>/.ssh/config for the home each client reports with
+// ssh -F none -G (which reads no config), or for the account database's
+// home when no client reports one; notes name each client that reported
+// none. With --ssh, the home that
 // client reports, and an error when it reports none: pqcheck does not
 // guess which file that client reads. With ConfigFile, that file only.
 func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err error) {
@@ -891,9 +892,6 @@ func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err err
 		return []string{filepath.Join(h, ".ssh", "config")}, nil, nil
 	}
 	var homes []string
-	if aerr == nil {
-		homes = append(homes, acct)
-	}
 	for _, c := range clients {
 		h, err := clientHome(ctx, c)
 		if err != nil {
@@ -901,6 +899,13 @@ func (fx Fixer) undoTargets(ctx context.Context) (paths, notes []string, err err
 			continue
 		}
 		homes = append(homes, h)
+	}
+	// The account database's home only when no client reported one: --apply
+	// writes where the clients say, so a home only the account database
+	// gives (on Windows it may differ from the client's) would make --undo
+	// refuse what --apply let through (homeMismatch).
+	if len(homes) == 0 && aerr == nil {
+		homes = append(homes, acct)
 	}
 	for _, h := range homes {
 		p := filepath.Join(h, ".ssh", "config")

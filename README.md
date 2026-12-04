@@ -550,10 +550,13 @@ What it writes, and where:
    with the backup and the record, `fix` prints a `CHECK` line naming the
    backup (the line pqcheck wrote may still be in the file), and exits 3.
 
-`fix --undo` finds the user config without letting ssh read it (the
-account's home and each client's `ssh -F none -G` home), so a config ssh
-now refuses can still be undone. A client that reports no home gets a
-`note` line. With `--ssh <path>` it looks only in the home that client
+`fix --undo` finds the user config without letting ssh read it (each
+client's `ssh -F none -G` home), so a config ssh now refuses can still be
+undone. It looks at the account database's home only when no client
+reports a home: a home only the account database gives (on Windows it can
+differ from the one Git's ssh reports) is not looked at, so `--undo` is not
+refused for a home `--apply` did not write to. A client that reports no
+home gets a `note` line. With `--ssh <path>` it looks only in the home that client
 reports; if that client reports none, it restores nothing and exits 1 with
 the reason (run `fix --undo` without `--ssh`). Before it reads an undo
 record it checks that `.ssh` is a plain directory (yours on POSIX), that

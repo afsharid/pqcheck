@@ -207,3 +207,92 @@ func TestHomeMismatchUnsetWording(t *testing.T) {
 		}
 	}
 }
+
+// FAKE ssh reports home A, the account database gives another home D, and
+// HOME (USERPROFILE too) is A. --apply writes under A; --undo with the same
+// environment must not refuse because of D, which --apply never targeted:
+// it looks at the account database's home only when no client reports
+// one. With an existing config this system's rules reach this point; the
+// Windows rules are in TestUndoTargetsAccountHome.
+func TestFixFakeUndoSkipsAccountHome(t *testing.T) {
+	a, fx, out := oneFake(t)
+	d := t.TempDir()
+	fakeAccountHome(t, d)
+	const classical = "KexAlgorithms curve25519-sha256\n"
+	cfg := writeCfg(t, a, classical)
+	beforeD := snapshot(t, d)
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("apply exit %d\n%s", code, out)
+	}
+	out.Reset()
+	if code := fx.Undo(context.Background()); code != FixExitOK || !strings.Contains(out.String(), "restored") {
+		t.Fatalf("undo exit %d\n%s", code, out)
+	}
+	if strings.Contains(out.String(), "refused") || strings.Contains(out.String(), d) {
+		t.Fatalf("undo named the account database's home:\n%s", out)
+	}
+	if got, _ := os.ReadFile(cfg); string(got) != classical {
+		t.Fatalf("after undo the config is %q", got)
+	}
+	if after := snapshot(t, d); after != beforeD {
+		t.Fatalf("the account database's home changed\n%s", out)
+	}
+}
+
+// undoTargets takes the account database's home only when no client
+// reports a home; a client that reports one is the only source then. An
+// environment home equal to the client's passes homeMismatch for those
+// targets, and one elsewhere is still refused.
+func TestUndoTargetsAccountHome(t *testing.T) {
+	a, fx, _ := oneFake(t)
+	d := t.TempDir()
+	fakeAccountHome(t, d)
+	paths, notes, err := fx.undoTargets(context.Background())
+	if err != nil || len(paths) != 1 || !samePath(paths[0], filepath.Join(a, ".ssh", "config")) || len(notes) != 0 {
+		t.Fatalf("client reports a home: %q %q %v", paths, notes, err)
+	}
+	if msg := homeMismatch(paths); msg != "" {
+		t.Fatalf("HOME at the client's home refused: %s", msg)
+	}
+	setEnvHome(t, d)
+	if msg := homeMismatch(paths); !strings.Contains(msg, "refused:") || !strings.Contains(msg, a) {
+		t.Fatalf("HOME elsewhere not refused: %q", msg)
+	}
+	fc := &fakeClient{list: withHybrid, deflt: classicalFirst, fnone: "fail"}
+	fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": fc})
+	fakeAccountHome(t, d)
+	paths, notes, err = fx.undoTargets(context.Background())
+	if err != nil || len(paths) != 1 || !samePath(paths[0], filepath.Join(d, ".ssh", "config")) || len(notes) != 1 {
+		t.Fatalf("no client reports a home: %q %q %v", paths, notes, err)
+	}
+	fakeAccountHome(t, "")
+	if _, _, err := fx.undoTargets(context.Background()); err == nil {
+		t.Fatal("no home from anywhere: no error")
+	}
+}
+
+// The Windows environment rule on the targets --undo takes: with HOME
+// empty, USERPROFILE at the client's home passes and USERPROFILE at the
+// account database's home is refused. (clientHome stats the home, so the
+// client's home is a real directory here, not a C: path.)
+func TestUndoTargetsAccountHomeWindowsEnv(t *testing.T) {
+	a, fx, _ := oneFake(t)
+	d := t.TempDir()
+	fakeAccountHome(t, d)
+	paths, _, err := fx.undoTargets(context.Background())
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("%q %v", paths, err)
+	}
+	old := scanGOOS
+	t.Cleanup(func() { scanGOOS = old })
+	scanGOOS = "windows"
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", a)
+	if msg := homeMismatch(paths); msg != "" {
+		t.Fatalf("USERPROFILE at the client's home refused: %s", msg)
+	}
+	t.Setenv("USERPROFILE", d)
+	if msg := homeMismatch(paths); !strings.Contains(msg, "refused: USERPROFILE is "+d) || !strings.Contains(msg, a) {
+		t.Fatalf("USERPROFILE elsewhere: %q", msg)
+	}
+}
