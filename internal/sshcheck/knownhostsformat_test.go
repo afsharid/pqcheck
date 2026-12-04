@@ -136,7 +136,7 @@ func setUnusedBit(s string) string {
 // the line given.
 func (fx khFixture) refusedCases() []khCase {
 	var cs []khCase
-	for _, group := range []func(*khCases){fx.k1Cases, fx.probeCases} {
+	for _, group := range []func(*khCases){fx.k1Cases, fx.probeCases, fx.upperCRCases} {
 		var g khCases
 		group(&g)
 		cs = append(cs, g...)
@@ -210,6 +210,16 @@ func (fx khFixture) probeCases(cs *khCases) {
 	add("M3", "hashed, salt with a non-zero unused bit", "|1|"+setUnusedBit(salt)+"|"+hash+" "+fx.key+"\n", 1)
 	add("M3", "hashed, hash with a non-zero unused bit", "|1|"+salt+"|"+setUnusedBit(hash)+" "+fx.key+"\n", 1)
 
+}
+
+// upperCRCases: an upper-case letter in a host field (round Y), which
+// pqcheck refused without evidence.
+func (fx khFixture) upperCRCases(cs *khCases) {
+	h := "[*]:" + fx.port
+	ok := h + " " + fx.key + "\n"
+	add := cs.add
+	add("U", "upper-case negation", "# A Comment\n\n"+ok+h+",![LocalHost]:"+fx.port+" "+fx.key+"\n", 4)
+	add("U", "upper case after a marker", "# A Comment\n\n"+ok+"@revoked [Localhost]:"+fx.port+" "+fx.key+"\n", 4)
 }
 
 // writeCase writes c to a new file named known_hosts.
