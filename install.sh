@@ -8,8 +8,9 @@
 #                        https://github.com/afsharid/pqcheck/releases);
 #                        https, or http only for 127.0.0.1 and localhost
 #
-# It prints every URL before it fetches it and installs nothing unless
-# the binary's SHA-256 matches its line in SHA256SUMS. It uses no sudo
+# It prints each URL it requests before it fetches it (redirects curl
+# follows are not printed) and installs nothing unless the binary's
+# SHA-256 matches its line in SHA256SUMS. It uses no sudo
 # and changes no shell startup file and no PATH. It does not check the
 # release signature (see README, "Install").
 #

@@ -9,8 +9,9 @@
 #                        https://github.com/afsharid/pqcheck/releases);
 #                        https, or http only for 127.0.0.1 and localhost
 #
-# It prints every URL before it fetches it and installs nothing unless
-# the binary's SHA-256 matches its line in SHA256SUMS. It needs no
+# It prints each URL it requests before it fetches it (a redirect it
+# follows is checked against the rule below but not printed) and installs
+# nothing unless the binary's SHA-256 matches its line in SHA256SUMS. It needs no
 # administrator rights and changes no PATH. It does not check the
 # release signature (see README, "Install"). Errors are thrown rather
 # than exiting, so a window that ran it through iex stays open.

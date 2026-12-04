@@ -30,8 +30,10 @@ On Windows, in PowerShell:
 irm https://github.com/afsharid/pqcheck/releases/latest/download/install.ps1 | iex
 ```
 
-The scripts print every URL before they fetch it and install nothing unless
-the binary's SHA-256 matches its line in `SHA256SUMS`. They use no
+The scripts print each URL they request before they fetch it. A redirect
+they follow is not printed; it must stay on https, or on 127.0.0.1 or
+localhost when the base URL is a local http test server. They install
+nothing unless the binary's SHA-256 matches its line in `SHA256SUMS`. They use no
 administrator rights and change no PATH and no shell startup file; when the
 install directory is not on PATH they print the command that adds it.
 Three environment variables change what they do:
