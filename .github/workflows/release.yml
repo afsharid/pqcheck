@@ -52,7 +52,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$EVENT" = push ] && [ "${REF#refs/tags/}" != "$REF" ]; then
-            if ! printf '%s\n' "$REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            if ! sh scripts/release-tag.sh "$REF_NAME"; then
               echo "::error::tag $REF_NAME is not a release version such as v1.2.3"
               exit 1
             fi

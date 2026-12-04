@@ -2232,6 +2232,30 @@ place that was skipped.
   `toolchain` line; the Homebrew binary is therefore not expected to equal
   the release binary. `Library/Homebrew/formula.rb` defines
   `std_go_args(output: bin/name, ldflags: nil, gcflags: nil, tags: nil)`.
+- Homebrew/brew commit 683ae7ad0065337df60ab7cfea3de3244e91dba4 (read
+  2026-12-04):
+  - `Library/Homebrew/ast_constants.rb` L10-L17,
+    `FORMULA_COMPONENT_PRECEDENCE_LIST`: `url`, `mirror`, `version`,
+    `sha256`, in that order; `pqcheck.rb.in` puts `version` between `url`
+    and `sha256`.
+  - `Library/Homebrew/resource_auditor.rb` L77-L90 runs every `audit_*`
+    method unless `--only`/`--except` leaves it out, and L93-L108
+    `audit_version` reports "`version #{version_text}` is redundant with
+    version scanned from URL" when `Version.detect` on the URL gives the
+    same text; neither depends on `--strict` or on the tap.
+  - `Library/Homebrew/version.rb` L383 `NUMERIC_WITH_DOTS`, L392
+    `PRERELEASE_SUFFIX` (`alpha`, `beta`, `pre`, `rc`, case-insensitive),
+    L468-L472 a `StemParser` for `.../archive/v2.074.0-rc1.tar.gz`;
+    `Library/Homebrew/test/version_spec.rb` L716-L717 expects `2.074.0-rc1`
+    from that URL. So for `.../archive/refs/tags/v0.1.0.tar.gz` or
+    `v0.1.0-rc.2.tar.gz` the formula's explicit `version` equals the
+    scanned one, and `brew audit` may call it redundant. No workflow runs
+    `brew audit`; `release-packaging.sh` writes the `version` line so the
+    formula's version does not depend on that scan (`TestFormulaVersion`).
+- Release tags: `scripts/release-tag.sh` holds the one rule,
+  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`; the release workflow's
+  "mode and version" step and `release-packaging.sh` call it
+  (`TestReleaseTagRule`, `TestReleaseWorkflowTagRule`).
 
 ### Release and CI workflows, first run (observed 2026-12-04, commit ffaf289)
 
