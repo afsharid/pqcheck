@@ -132,7 +132,7 @@ func TestFixFakePutBackWithoutHardLinks(t *testing.T) {
 	onReplaceWith(t, moveAway(nil))
 	noLinks(t, syscall.ENOTSUP)
 	code := fx.Apply(context.Background())
-	temps, _ := filepath.Glob(filepath.Join(home, ".ssh", ".pqcheck-*"))
+	temps := pqTemps(t, filepath.Join(home, ".ssh"))
 	if code != FixExitNotDone || readStr(t, cfg) != recOrig || len(temps) != 0 || !strings.Contains(out.String(), "pqcheck put the file back as it was") {
 		t.Fatalf("exit %d, config %q, temporary files %q\n%s", code, readStr(t, cfg), temps, out)
 	}
@@ -153,7 +153,7 @@ func TestFixFakeReplaceKeptNamesNotWritten(t *testing.T) {
 		return errors.New("injected ERROR_UNABLE_TO_REMOVE_REPLACED")
 	})
 	code := fx.Apply(context.Background())
-	temps, _ := filepath.Glob(filepath.Join(home, ".ssh", ".pqcheck-*"))
+	temps := pqTemps(t, filepath.Join(home, ".ssh"))
 	if code != FixExitNotDone || readStr(t, cfg) != raced || len(temps) != 0 {
 		t.Errorf("exit %d, config %q, temporary files %q", code, readStr(t, cfg), temps)
 	}

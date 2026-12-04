@@ -468,8 +468,9 @@ func (fx Fixer) printPlan(p FixPlan) {
 		fx.say("  no automatic change: %s\n", p.Reason)
 	case FixPlanned:
 		fx.say("  planned change: %s\n  hybrid order: %s\n  note: %s\n", p.Change, p.Order, otherClients)
-		// The diff escapes the path in its header (unifiedDiff); its
-		// lines are the file's own.
+		// unifiedDiff escapes the path in its header and every line it
+		// shows, a TAB in a line excepted; the file pqcheck writes keeps its
+		// own bytes.
 		fmt.Fprint(fx.Out, p.Diff)
 	}
 }

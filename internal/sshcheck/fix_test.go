@@ -271,7 +271,7 @@ func TestFixFakeModes(t *testing.T) {
 	if code := fx2.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("exit %d\n%s", code, out2)
 	}
-	baks, _ := filepath.Glob(filepath.Join(home2, ".ssh", backupDir, "*.bak"))
+	baks := listDir(t, filepath.Join(home2, ".ssh", backupDir), func(n string) bool { return strings.HasSuffix(n, ".bak") })
 	for _, p := range append(baks, cfg) {
 		if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
 			t.Errorf("%s mode %v", p, fi.Mode())

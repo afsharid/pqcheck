@@ -71,7 +71,7 @@ func TestFixFakeConfirmedBeforeOutput(t *testing.T) {
 	if got, _ := os.ReadFile(cfg); bytes.Equal(got, old) {
 		t.Fatalf("the confirmed write was undone:\n%s", got)
 	}
-	recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+	recs, _ := records(t, filepath.Join(home, ".ssh", backupDir))
 	if len(recs) != 1 {
 		t.Fatalf("records: %q", recs)
 	}

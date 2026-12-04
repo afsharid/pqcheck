@@ -110,7 +110,7 @@ func TestFixFakeCrashEveryStep(t *testing.T) {
 						if code := fx.Undo(ctx); code != FixExitOK || readStr(t, cfg) != recOrig {
 							t.Fatalf("crash at %s, then --apply and --undo: exit %d, config %q\n%s", step, code, readStr(t, cfg), out)
 						}
-						left, _ := filepath.Glob(filepath.Join(home, ".ssh", ".pqcheck-*"))
+						left := pqTemps(t, filepath.Join(home, ".ssh"))
 						t.Logf("crash at %s left %d temporary files", step, len(left))
 						for _, l := range left {
 							os.Remove(l)
@@ -168,7 +168,7 @@ func TestFixFakeReplaceFailures(t *testing.T) {
 			if code != c.code || !strings.Contains(out.String(), c.want) {
 				t.Fatalf("exit %d, want %d and %q\n%s", code, c.code, c.want, out)
 			}
-			temps, _ := filepath.Glob(filepath.Join(home, ".ssh", ".pqcheck-*"))
+			temps := pqTemps(t, filepath.Join(home, ".ssh"))
 			if c.code == FixExitNotDone {
 				if got := readStr(t, cfg); got != recOrig {
 					t.Fatalf("config %q", got)

@@ -31,8 +31,7 @@ func appliedOnce(t *testing.T) (home, cfg, bdir string, fx Fixer, out *strings.B
 // onlyRecord returns the one undo record in bdir and its backup.
 func onlyRecord(t *testing.T, bdir string) (rec, bak string) {
 	t.Helper()
-	recs, _ := filepath.Glob(filepath.Join(bdir, "config.*.json"))
-	baks, _ := filepath.Glob(filepath.Join(bdir, "config.*.bak"))
+	recs, baks := records(t, bdir)
 	if len(recs) != 1 || len(baks) != 1 {
 		t.Fatalf("records %q, backups %q", recs, baks)
 	}

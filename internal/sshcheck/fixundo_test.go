@@ -32,7 +32,7 @@ func windowsStyle(t *testing.T) {
 // rewriteRecord applies edit to the only undo record under home.
 func rewriteRecord(t *testing.T, home string, edit func(rec map[string]any)) string {
 	t.Helper()
-	recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+	recs, _ := records(t, filepath.Join(home, ".ssh", backupDir))
 	if len(recs) != 1 {
 		t.Fatalf("records %v", recs)
 	}
@@ -61,7 +61,7 @@ func TestFixFakeUndoRecordTargetElsewhere(t *testing.T) {
 			t.Fatalf("apply exit %d\n%s", code, out)
 		}
 		written, _ = os.ReadFile(cfg)
-		baks, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.bak"))
+		_, baks := records(t, filepath.Join(home, ".ssh", backupDir))
 		if len(baks) != 1 {
 			t.Fatalf("backups %v", baks)
 		}
@@ -243,7 +243,7 @@ func TestFixFakeUndoChecksDirsFirst(t *testing.T) {
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("apply exit %d\n%s", code, out)
 	}
-	recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+	recs, _ := records(t, filepath.Join(home, ".ssh", backupDir))
 	os.WriteFile(recs[0], []byte("not json"), 0o600)
 	os.Chmod(filepath.Join(home, ".ssh", backupDir), 0o777)
 	t.Cleanup(func() { os.Chmod(filepath.Join(home, ".ssh", backupDir), 0o700) })
@@ -518,7 +518,7 @@ func TestFixFakeUndoRejectsRawRecord(t *testing.T) {
 			if code := fx.Apply(context.Background()); code != FixExitOK {
 				t.Fatalf("apply exit %d\n%s", code, out)
 			}
-			recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+			recs, _ := records(t, filepath.Join(home, ".ssh", backupDir))
 			if name == "not json" {
 				os.WriteFile(recs[0], []byte("{"), 0o600)
 			} else {
@@ -763,7 +763,7 @@ func TestFixFakeUndoIgnoresUnprefixedRecord(t *testing.T) {
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("apply exit %d\n%s", code, out)
 	}
-	recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+	recs, _ := records(t, filepath.Join(home, ".ssh", backupDir))
 	if len(recs) != 1 {
 		t.Fatalf("records %v", recs)
 	}

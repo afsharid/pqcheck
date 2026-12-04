@@ -18,7 +18,7 @@ import (
 // noTemps fails when a temporary file of pqcheck is left beside cfg.
 func noTemps(t *testing.T, cfg string) {
 	t.Helper()
-	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(cfg), ".pqcheck-*")); len(left) != 0 {
+	if left := pqTemps(t, filepath.Dir(cfg)); len(left) != 0 {
 		t.Errorf("temporary files left: %q", left)
 	}
 }

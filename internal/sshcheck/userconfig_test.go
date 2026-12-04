@@ -26,21 +26,21 @@ func testUserConfig(t *testing.T) {
 	// No file yet: the account database answers, never $HOME.
 	reportingSSH(t, mlkemG)
 	got, err := UserConfig(ctx, ssh)
-	if err != nil || got.How != AccountDatabase || got.Path != filepath.Join(account, ".ssh", "config") {
+	if err != nil || got.How != AccountDatabase || !samePath(got.Path, filepath.Join(account, ".ssh", "config")) {
 		t.Fatalf("no file: %+v, %v", got, err)
 	}
 
 	// The file exists and ssh reads it first: observed.
 	cfg := writeFile(t, filepath.Join(account, ".ssh", "config"), "Host x\n")
 	reportingSSH(t, mlkemG, cfg, "/etc/ssh/ssh_config")
-	if got, err := UserConfig(ctx, ssh); err != nil || got.How != Observed || got.Path != cfg {
+	if got, err := UserConfig(ctx, ssh); err != nil || got.How != Observed || !samePath(got.Path, cfg) {
 		t.Fatalf("observed: %+v, %v", got, err)
 	}
 
 	// It exists but ssh reads another user file: ssh's answer wins.
 	other := writeFile(t, filepath.Join(t.TempDir(), ".ssh", "config"), "Host x\n")
 	reportingSSH(t, mlkemG, other)
-	if got, err := UserConfig(ctx, ssh); err != nil || got.How != Observed || got.Path != other {
+	if got, err := UserConfig(ctx, ssh); err != nil || got.How != Observed || !samePath(got.Path, other) {
 		t.Fatalf("other: %+v, %v", got, err)
 	}
 

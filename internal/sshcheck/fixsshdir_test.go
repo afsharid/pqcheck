@@ -28,8 +28,8 @@ func TestFixFakeSSHDirLooseAtWrite(t *testing.T) {
 	beforeWrite = func(string) { os.Chmod(sshDir, 0o777) }
 	t.Cleanup(func() { beforeWrite = old; os.Chmod(sshDir, 0o700) })
 	code := fx.Apply(context.Background())
-	names, _ := filepath.Glob(filepath.Join(sshDir, "*"))
-	hidden, _ := filepath.Glob(filepath.Join(sshDir, ".*"))
+	names := listDir(t, sshDir, func(string) bool { return true })
+	hidden := listDir(t, sshDir, func(n string) bool { return strings.HasPrefix(n, ".") })
 	if code != FixExitNotDone || readStr(t, cfg) != recOrig || len(names) != 1 || len(hidden) != 0 {
 		t.Errorf("exit %d, config %q, .ssh holds %q and %q", code, readStr(t, cfg), names, hidden)
 	}

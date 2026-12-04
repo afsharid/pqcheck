@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,4 +51,10 @@ func TestListHelpersHomeWithBracket(t *testing.T) {
 	if e := backupEntries(t, home); len(e) != 4 {
 		t.Errorf("backupEntries: %q", e)
 	}
+}
+
+// pqTemps lists the temporary files pqcheck creates beside a config.
+func pqTemps(t *testing.T, dir string) []string {
+	t.Helper()
+	return listDir(t, dir, func(n string) bool { return strings.HasPrefix(n, ".pqcheck-") })
 }

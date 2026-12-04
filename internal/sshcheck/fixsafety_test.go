@@ -162,7 +162,7 @@ func TestFixFakeUndoRejectsTamperedRecord(t *testing.T) {
 			if code := fx.Apply(context.Background()); code != FixExitOK {
 				t.Fatalf("apply exit %d\n%s", code, out)
 			}
-			recs, _ := filepath.Glob(filepath.Join(home, ".ssh", backupDir, "config.*.json"))
+			recs, _ := records(t, filepath.Join(home, ".ssh", backupDir))
 			if len(recs) != 1 {
 				t.Fatalf("records %v", recs)
 			}
