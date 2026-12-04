@@ -45,7 +45,9 @@ Usage:
       After fix --apply --ssh <path>, undo with pqcheck fix --undo --ssh
       <path>. When the clients report more than one home, fix, --apply and
       --undo refuse; run them with --ssh <path> for one client, with HOME
-      set to its home.
+      set to its home. On POSIX, fix, --apply and --undo refuse while
+      ~/.ssh or ~/.ssh/pqcheck-backup is writable by group or others; run
+      chmod go-w <dir> first.
   pqcheck version
       Prints the pqcheck version, the Go release it was built with and the
       system and architecture. Also --version. Writes no file and opens no

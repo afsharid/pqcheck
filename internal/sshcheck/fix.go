@@ -500,6 +500,10 @@ func (fx Fixer) Show(ctx context.Context) int {
 		fmt.Fprintln(fx.Out, "pqcheck fix:", msg)
 		return FixExitNotDone
 	}
+	if msg := looseDirs(planTargets(plans)); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix:", msg)
+		return FixExitNotDone
+	}
 	code := FixExitOK
 	for _, p := range plans {
 		fx.printPlan(p)

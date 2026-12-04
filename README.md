@@ -505,6 +505,21 @@ What it writes, and where:
 - A new `.ssh` is created 0700 and a new config 0600. An existing file
   keeps its permission bits; see below for what else it keeps.
 
+On POSIX, `fix`, `fix --apply` and `fix --undo` refuse, before they show,
+write or restore anything, when `.ssh` or an existing `pqcheck-backup` is
+writable by group or others (any mode with `g+w` or `o+w`, such as 0770,
+0707 or 0777; 0700, 0750 and 0755 pass). The refusal names the directory,
+its mode and the command that clears it, `chmod go-w <dir>`, and exits 1.
+Another user who can write there could replace or plant a config, a backup
+or an undo record between pqcheck's checks and its write. The sticky bit
+(mode 1777, say) does not lift the rule: it stops others from removing or
+renaming what they do not own, not from creating a name that is missing
+(docs/FACTS.md). A `.ssh` that is a symlink is judged by the directory it
+resolves to, which the refusal names; `--apply` and `--undo` refuse the
+symlink itself (step 1). This rule reads mode bits only; ownership of
+`.ssh` and `pqcheck-backup` is the rule of steps 1 and 2. Windows is out of
+scope: Go reports no such mode bits there and pqcheck reads no ACL.
+
 `fix --apply`:
 
 1. Refuses, printing the diff and the reason, when `.ssh` or `config` is a

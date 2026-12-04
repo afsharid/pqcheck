@@ -485,10 +485,62 @@ func checkBackupDir(dir string) error {
 	if !ownedByMe(fi) {
 		return fmt.Errorf("%w: %s is not owned by the current user", errUnsafe, dir)
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%w: %s is writable by group or others (mode %v)", errUnsafe, dir, fi.Mode().Perm())
+	if why := looseDir(dir); why != "" {
+		return fmt.Errorf("%w: %s", errUnsafe, why)
 	}
 	return nil
+}
+
+// looseDir says why, on POSIX, a directory group or others can write is
+// refused: another user could replace or plant a file pqcheck shows,
+// writes or restores there (a config, a backup, an undo record) between
+// its checks and its write. It looks at the directory in use: a symlink is
+// followed and the resolved directory named (--apply and --undo refuse
+// the link itself). The sticky bit does not help: it stops others from
+// removing or renaming what they do not own, not from creating a name
+// that is missing. Ownership is checkTarget's, checkBackupDir's and
+// undoChecks' rule. Windows reports no such mode bits; pqcheck reads no
+// ACL there (README). "" means the rule passes or dir is not there.
+func looseDir(dir string) string {
+	if scanGOOS == "windows" {
+		return ""
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o022 == 0 {
+		return ""
+	}
+	if lfi, err := os.Lstat(dir); err == nil && lfi.Mode()&fs.ModeSymlink != 0 {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = r
+		}
+	}
+	bits := uint32(fi.Mode().Perm())
+	if fi.Mode()&fs.ModeSticky != 0 {
+		bits |= 0o1000
+	}
+	arg, ok := shellArg(dir, scanGOOS)
+	if !ok {
+		arg = "<that directory>"
+	}
+	return fmt.Sprintf("%s is writable by group or others (mode %04o), so another user could change what pqcheck shows, writes or restores there; run chmod go-w %s, then pqcheck again", dir, bits, arg)
+}
+
+// looseDirs applies looseDir to the .ssh directory of each path and to its
+// pqcheck-backup. fix, --apply and --undo print the refusal and stop
+// before they show, write or restore anything.
+func looseDirs(paths []string) string {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		sshDir := filepath.Dir(p)
+		for _, d := range []string{sshDir, filepath.Join(sshDir, backupDir)} {
+			if why := looseDir(d); why != "" {
+				return "refused: " + why + ". pqcheck shows, writes and restores nothing until then."
+			}
+		}
+	}
+	return ""
 }
 
 // stampLayout is the time in the names of backups and undo records.
@@ -777,6 +829,10 @@ func (fx Fixer) Apply(ctx context.Context) int {
 		return FixExitNotDone
 	}
 	if msg := homeMismatch(planTargets(plans)); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", msg)
+		return FixExitNotDone
+	}
+	if msg := looseDirs(planTargets(plans)); msg != "" {
 		fmt.Fprintln(fx.Out, "pqcheck fix --apply:", msg)
 		return FixExitNotDone
 	}
@@ -1165,6 +1221,10 @@ func (fx Fixer) Undo(ctx context.Context) int {
 	// A refusal prints the refusal alone: the notes are about homes
 	// --undo would look at, and it looks at none.
 	if msg := homeMismatch(paths); msg != "" {
+		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
+		return FixExitNotDone
+	}
+	if msg := looseDirs(paths); msg != "" {
 		fmt.Fprintln(fx.Out, "pqcheck fix --undo:", msg)
 		return FixExitNotDone
 	}

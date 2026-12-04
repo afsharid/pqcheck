@@ -2582,6 +2582,39 @@ Per check:
   the ssh pqcheck starts; one caught with `signal.Notify` is reset. pqcheck
   uses Notify for SIGPIPE.
 
+### Sticky bit on a directory (read and run 2026-12-04)
+
+The Open Group Base Specifications Issue 8 (IEEE Std 1003.1-2024):
+`sys/stat.h` gives `S_ISVTX` "On directories, restricted deletion flag"
+(https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_stat.h.html).
+XBD 4.5 "Directory Protection"
+(https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html)
+limits, in a writable directory with `S_ISVTX` set, removing or renaming
+a file to a process whose effective user ID owns the file or the
+directory, or that has appropriate privileges; `rename()` lists the
+`[EPERM]`/`[EACCES]` error for it
+(https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).
+Neither restricts creating a new name. Run in Docker (`--network none`,
+`buildpack-deps:bookworm-scm`, Linux), as root then as `nobody`:
+
+```sh
+docker run --rm --network none buildpack-deps:bookworm-scm sh -c 'mkdir -m 1777 /d; echo a > /d/config; stat -c "%a %U %n" /d /d/config; su nobody -s /bin/sh -c "echo b > /d/record.json && echo created: \$(stat -c \"%U %n\" /d/record.json); mv /d/config /d/x; echo mv exit \$?; rm -f /d/config; echo rm exit \$?"'
+```
+
+```text
+1777 root /d
+644 root /d/config
+created: nobody /d/record.json
+mv: cannot move '/d/config' to '/d/x': Operation not permitted
+mv exit 1
+rm: cannot remove '/d/config': Operation not permitted
+rm exit 1
+```
+
+So a `.ssh` or `pqcheck-backup` with mode 1777 still lets another user
+create a missing config, backup or undo record there; `fix` refuses it
+(README, "`fix`").
+
 ### `ReplaceFileW` (read 2026-12-04)
 
 Microsoft, "ReplaceFileW function (winbase.h)",
