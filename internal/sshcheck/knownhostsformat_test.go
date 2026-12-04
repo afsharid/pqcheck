@@ -116,11 +116,27 @@ func (fx khFixture) client(c khCase, kh string) Client {
 	return cl
 }
 
+// hashedName returns the hashed host field for name, and its salt and
+// hash.
+func hashedName(name string) (field, salt, hash string) {
+	field = knownhosts.HashHostname(name)
+	p := strings.Split(field, "|") // "", "1", salt, hash
+	return field, p[2], p[3]
+}
+
+// setUnusedBit sets the lowest of the two unused bits of a 20-byte base64
+// value (28 digits, one "="), which canonical base64 leaves zero.
+func setUnusedBit(s string) string {
+	const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	i := strings.Index(s, "=") - 1
+	return s[:i] + string(abc[strings.IndexByte(abc, s[i])|1]) + s[i+1:]
+}
+
 // refusedCases are files real ssh refuses for the host; pqcheck must name
 // the line given.
 func (fx khFixture) refusedCases() []khCase {
 	var cs []khCase
-	for _, group := range []func(*khCases){fx.k1Cases} {
+	for _, group := range []func(*khCases){fx.k1Cases, fx.probeCases} {
 		var g khCases
 		group(&g)
 		cs = append(cs, g...)
@@ -144,6 +160,56 @@ func (fx khFixture) k1Cases(cs *khCases) {
 	certCase(cs.add("K1", "#foo, upper-case negation, [*]:CP", "@cert-authority #foo,![LOCALHOST]:"+cp+",[*]:"+cp+" "+fx.cakey+"\n", 1), "localhost", "")
 	certCase(cs.add("K1", "comment line, then #foo,!T,* with alias t", "# comment\n@cert-authority #foo,!T,* "+fx.cakey+"\n", 2), "127.0.0.1", "t")
 	certCase(cs.add("K1", "TAB after the marker, #foo, upper-case negation", "@cert-authority\t#foo,![LOCALHOST]:"+cp+",[*]:"+cp+"\t"+fx.cakey+"\n", 1), "localhost", "")
+}
+
+// probeCases: the 28 files the reviewer's probe on 4de1f97 flagged, by
+// class.
+func (fx khFixture) probeCases(cs *khCases) {
+	typ, blob, _ := strings.Cut(fx.key, " ")
+	h := "[*]:" + fx.port
+	ok := h + " " + fx.key + "\n"
+	cp := fx.cport
+	_, salt, hash := hashedName(knownhosts.Normalize(net.JoinHostPort("localhost", fx.port)))
+	long := func(n int) string { return strings.Repeat("x", n) }
+	add := cs.add
+	cert := certCase
+
+	// B1: a VT or FF byte in the key of a @revoked line; ssh still reads
+	// the key and refuses it as revoked.
+	for _, b := range []string{"\x0b", "\x0c"} {
+		x := fmt.Sprintf("%#02x", b[0])
+		add("B1", "revoked, "+x+" inside the key", ok+"@revoked * "+typ+" "+blob[:20]+b+blob[20:]+"\n", 2).revoked = true
+		add("B1", "revoked, "+x+" at the end of the key", ok+"@revoked * "+typ+" "+blob+b+"\n", 2).revoked = true
+		add("B1", "revoked, "+x+" before the key", ok+"@revoked * "+typ+" "+b+blob+"\n", 2).revoked = true
+		add("B1", "revoked, "+x+" at the end of the key, then a comment", ok+"@revoked * "+typ+" "+blob+b+" c\n", 2).revoked = true
+	}
+	// B2: a CR in a hashed host field, which Go's base64 skips.
+	add("B2", "hashed, CR inside the salt", "|1|"+salt[:5]+"\r"+salt[5:]+"|"+hash+" "+fx.key+"\n", 1)
+	add("B2", "hashed, CR inside the hash", "|1|"+salt+"|"+hash[:5]+"\r"+hash[5:]+" "+fx.key+"\n", 1)
+	add("B2", "hashed, CR at the end of the hash", "|1|"+salt+"|"+hash+"\r "+fx.key+"\n", 1)
+	// B3: a TAB after @cert-authority, then a space (10.0p2 refuses).
+	cert(add("B3", "@cert-authority, TAB then a space", "@cert-authority\t[127.0.0.1]:"+cp+" "+fx.cakey+"\n", 1), "127.0.0.1", "")
+	// B4: a pattern of 1023 bytes or more makes ssh match nothing.
+	add("B4", "second pattern 1023 bytes", h+","+long(1023)+" "+fx.key+"\n", 1)
+	add("B4", "first pattern 1023 bytes", long(1023)+","+h+" "+fx.key+"\n", 1)
+	add("B4", "second pattern 5000 bytes", h+","+long(5000)+" "+fx.key+"\n", 1)
+	add("B4", "negated pattern 1023 bytes", h+",!"+long(1023)+" "+fx.key+"\n", 1)
+	// M1: a port without brackets, or port 22 for an alias.
+	add("M1", "host:port without brackets", "localhost:"+fx.port+" "+fx.key+"\n", 1)
+	add("M1", "alias [name]:22", "[myalias]:22 "+fx.key+"\n", 1).alias = "myalias"
+	add("M1", "alias name:22", "myalias:22 "+fx.key+"\n", 1).alias = "myalias"
+	// M2: negations ssh matches and x/crypto does not.
+	add("M2", "negation, trailing star on the full name", h+",![localhost*]:"+fx.port+" "+fx.key+"\n", 1)
+	add("M2", "negation, two trailing stars", h+",![localhost**]:"+fx.port+" "+fx.key+"\n", 1)
+	add("M2", "negation, bare star", h+",!* "+fx.key+"\n", 1)
+	add("M2", "negation, star around the name", h+",!*localhost* "+fx.key+"\n", 1)
+	add("M2", "negation, star port", h+",![localhost]:* "+fx.key+"\n", 1)
+	add("M2", "negation, ? for the brackets", h+",!?localhost?:"+fx.port+" "+fx.key+"\n", 1)
+	add("M2", "alias, negation name*", "*,!myalias* "+fx.key+"\n", 1).alias = "myalias"
+	// M3: non-canonical base64 in a hashed host field.
+	add("M3", "hashed, salt with a non-zero unused bit", "|1|"+setUnusedBit(salt)+"|"+hash+" "+fx.key+"\n", 1)
+	add("M3", "hashed, hash with a non-zero unused bit", "|1|"+salt+"|"+setUnusedBit(hash)+" "+fx.key+"\n", 1)
+
 }
 
 // writeCase writes c to a new file named known_hosts.
