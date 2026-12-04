@@ -165,3 +165,26 @@ func TestVerifyJoinedKnownHostsPrefixExistsIsUnknown(t *testing.T) {
 		t.Errorf("status %s, dials %d, detail %q; want unknown and no connection", r.f.Status, r.dials, r.f.Detail)
 	}
 }
+
+// S2 of round S. OpenSSH accepts "none" in UserKnownHostsFile and
+// GlobalKnownHostsFile only alone (readconf.c, docs/FACTS.md), so a "none"
+// next to another path in ssh -G output is part of a path with a space,
+// such as "/dir/known_hosts none". pqcheck cannot tell which file that is:
+// unknown, nothing contacted, and /dir/known_hosts is not taken for it.
+func TestVerifyKnownHostsNoneBesidePathIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	kh := knownHostsFile(t, s.line())
+	for _, key := range []string{"userknownhostsfile", "globalknownhostsfile"} {
+		c := s.client(t, hybrid)
+		g := ParseG(key + " " + filepath.ToSlash(kh) + " none\n")
+		if key == "userknownhostsfile" {
+			c.UserKnownHosts = g.UserKnownHosts
+		} else {
+			c.GlobalKnownHosts = g.GlobalKnownHosts
+		}
+		r := verifyWith(t, s, c, nil)
+		if r.f.Status != finding.Unknown || r.dials != 0 {
+			t.Errorf("%s %q none: status %s, dials %d, evidence %q; want unknown and no connection", key, kh, r.f.Status, r.dials, r.f.Evidence)
+		}
+	}
+}
