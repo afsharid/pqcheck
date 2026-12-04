@@ -269,14 +269,19 @@ func TestVerifyKnownHostsExplicitTwoPathsBothRead(t *testing.T) {
 	rev := knownHostsFile(t, "@revoked "+s.line())
 	for _, k := range khKeys {
 		r := khList(t, s, k.key, kh+" "+rev, k.kw+" "+kh+" "+rev+"\n", false)
-		if r.f.Status == finding.Protected {
-			t.Errorf("%s: protected though the second file revokes the key; detail %q", k.key, r.f.Detail)
-		}
 		// On Windows the join of two drive paths holds a ":" inside a
 		// name; Lstat fails with an error other than not-found there, and
 		// pqcheck then takes the list as unknown before connecting.
-		if runtime.GOOS != "windows" && r.dials != 1 {
-			t.Errorf("%s: dials %d, detail %q; want both files read and one connection", k.key, r.dials, r.f.Detail)
+		if runtime.GOOS == "windows" {
+			if r.f.Status != finding.Unknown || r.dials != 0 {
+				t.Errorf("%s: status %s, dials %d, detail %q; want unknown before connecting", k.key, r.f.Status, r.dials, r.f.Detail)
+			}
+			continue
+		}
+		if r.f.Status != finding.Unknown || r.dials != 1 ||
+			!strings.Contains(r.f.Evidence+r.f.Detail, "@revoked") {
+			t.Errorf("%s: status %s, dials %d, evidence %q, detail %q; want both files read, one connection and unknown for the @revoked record",
+				k.key, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 		}
 	}
 }
