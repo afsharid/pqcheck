@@ -58,12 +58,12 @@ curl --proto '=https' -sSfLO https://github.com/afsharid/pqcheck/releases/downlo
 curl --proto '=https' -sSfLO https://github.com/afsharid/pqcheck/releases/download/v0.1.0/pqcheck_linux_amd64
 curl --proto '=https' -sSfL -o allowed_signers https://raw.githubusercontent.com/afsharid/pqcheck/v0.1.0/release/allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS
-grep ' pqcheck_linux_amd64$' SHA256SUMS | shasum -a 256 -c
+grep ' pqcheck_linux_amd64$' SHA256SUMS | sha256sum -c
 ```
 
-`ssh-keygen` prints `Good "pqcheck-release" signature` and `shasum` prints
-`pqcheck_linux_amd64: OK`. On Linux, `sha256sum -c` does the same as
-`shasum -a 256 -c`.
+`ssh-keygen` prints `Good "pqcheck-release" signature` and `sha256sum`
+prints `pqcheck_linux_amd64: OK`. macOS has no `sha256sum`; there, use
+`shasum -a 256 -c` in its place, with a `pqcheck_darwin_*` binary.
 
 On Windows, after downloading the same files with `pqcheck_windows_amd64.exe`
 in place of the Linux binary, run this in PowerShell; PowerShell reserves
