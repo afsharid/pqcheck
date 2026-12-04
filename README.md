@@ -515,10 +515,16 @@ Limits:
   value). A relative path is never opened. A leading `~` is the
   account's home directory from the account database, which ssh expands
   it to, never `$HOME`; when pqcheck cannot look that up the result is
-  `unknown` before any connection, and `~user` is `unknown` too. The cost: a path with a space
-  set in a config file is `unknown` even when it is one existing file. The
-  limit: pqcheck sees config files, not an `-o UserKnownHostsFile=...` that
-  a wrapper ssh (given with `--ssh` or found on `PATH`) adds itself.
+  `unknown` before any connection, and `~user` is `unknown` too. On
+  Windows, a POSIX path from Git for Windows' ssh is read under its
+  install directory only below `/etc/ssh/`; any other `/...` path that is
+  not a drive (`/c/...`) is `unknown` before any connection, because ssh
+  reads it through a mount table pqcheck does not read. The cost: a path
+  with a space set in a config file is `unknown` even when it is one
+  existing file. The limits: pqcheck sees config files, not an
+  `-o UserKnownHostsFile=...` that a wrapper ssh (given with `--ssh` or
+  found on `PATH`) adds itself, and it does not see an edited Git for
+  Windows `/etc/fstab` that mounts `/etc` elsewhere (unverified).
 - known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
   lines it cannot parse. A skipped line (for example an `@revoked` entry in a
   form it does not read) plays no part in the check. A file with no line it

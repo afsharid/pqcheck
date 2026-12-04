@@ -10,12 +10,12 @@ import (
 
 // X6 of round X. Git for Windows' ssh prints known_hosts paths in POSIX
 // form. /etc/ssh is <root>\etc\ssh under its MSYS root, but other root
-// directories may be mounts pqcheck does not read: /lib is <root>\usr\lib
-// in Git for Windows' default fstab (docs/FACTS.md, Unverified), so
-// <root>\lib\revoked is missing while the file ssh reads exists, and a
-// list that holds it read as protected. Only /etc/ssh/ is mapped for a
-// known_hosts path; any other root POSIX path is unknown before
-// connecting. The tests run with scanGOOS "windows" on every system.
+// directories may be mounts pqcheck does not read (/tmp is the user's
+// %TEMP%; docs/FACTS.md): when /lib is one, <root>\lib\revoked is
+// missing while the file ssh reads exists, and a list that holds it read
+// as protected. Only /etc/ssh/ is mapped for a known_hosts path; any
+// other root POSIX path is unknown before connecting. The tests run with
+// scanGOOS "windows" on every system.
 func msysClient(t *testing.T, s *testServer, value string) (Client, string) {
 	t.Helper()
 	old := scanGOOS

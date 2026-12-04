@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -156,6 +157,14 @@ func knownHostsPath(c Client, p string) (string, string) {
 		if len(p) >= 2 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\') {
 			return "", unmapped
 		}
+		// Git for Windows' ssh reads a root POSIX path through its mount
+		// table, which pqcheck does not read: /tmp, for one, is the user's
+		// %TEMP%, not <root>\tmp (docs/FACTS.md, "POSIX known_hosts paths
+		// on Windows"). Only a clean path under /etc/ssh/ is mapped
+		// through the MSYS root.
+		if strings.HasPrefix(p, "/") && !isMSYSDrive(p) && !msysEtcSSH(p) {
+			return "", "is a POSIX path outside /etc/ssh/, which Git for Windows' ssh may read through a mount pqcheck does not read"
+		}
 		var ok bool
 		if p, ok = (&scanner{sshPath: c.sshPath}).localPath(p); !ok {
 			return "", unmapped
@@ -165,6 +174,13 @@ func knownHostsPath(c Client, p string) (string, string) {
 		return "", unmapped
 	}
 	return p, ""
+}
+
+// msysEtcSSH reports whether p names a file under /etc/ssh/ with no
+// "." or ".." element, no empty element and no backslash.
+func msysEtcSSH(p string) bool {
+	const dir = "/etc/ssh/"
+	return len(p) > len(dir) && strings.HasPrefix(p, dir) && !strings.Contains(p, `\`) && path.Clean(p) == p
 }
 
 // maxKnownHostsParts bounds the single-space parts of one known_hosts

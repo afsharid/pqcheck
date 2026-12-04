@@ -206,7 +206,7 @@ func (sc *scanner) localPath(p string) (string, bool) {
 		return root + p[len(pd):], true
 	case isDrivePath(p):
 		return p, true
-	case len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/'):
+	case isMSYSDrive(p):
 		return p[1:2] + ":/" + strings.TrimPrefix(p[2:], "/"), true
 	case p == "/tmp" || strings.HasPrefix(p, "/tmp/"):
 		// Git for Windows mounts the user's %TEMP% at /tmp, not <root>\tmp
@@ -221,6 +221,12 @@ func (sc *scanner) localPath(p string) (string, bool) {
 		return filepath.Join(root, filepath.FromSlash(p)), true
 	}
 	return "", false
+}
+
+// isMSYSDrive reports whether p is MSYS's form of a drive path: "/c" or
+// "/c/...".
+func isMSYSDrive(p string) bool {
+	return len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/')
 }
 
 func isASCIILetter(c byte) bool {

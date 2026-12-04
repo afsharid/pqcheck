@@ -1464,6 +1464,26 @@ more, L1355-L1360 above), and pqcheck does not; whether a differing or
 revoked address entry makes ssh refuse a key the host name entry matches
 was not observed.
 
+### POSIX known_hosts paths on Windows (2026-12-04)
+
+Git for Windows' ssh prints paths in POSIX form, and a root path is not
+always `<root>\<path>` under its install directory:
+
+- `/etc/ssh`: the CI runner's `C:\Program Files\Git\usr\bin\ssh.exe`
+  logged `Reading configuration data /etc/ssh/ssh_config`, a line ssh
+  prints only after it opened the file ("CI runner, Windows (run
+  47147812867)" above). That this is `<root>\etc\ssh\ssh_config` is
+  inferred from Git for Windows' layout; the directory was not listed.
+- `/tmp` is the user's `%TEMP%`, not `<root>\tmp` (CI run 47155147454,
+  above).
+
+From round X (X6), `knownHostsPath` maps a known_hosts path through the
+MSYS root only when it is a clean path below `/etc/ssh/` (no `.` or `..`
+element, no empty element, no backslash). Any other root POSIX path that
+is not a drive (`/c/...`) is `unknown` before connecting. The config
+scan's mapping (`localPath`) is unchanged. Which other directories Git
+for Windows mounts was not read; see "Unverified".
+
 ### OpenSSL (read and observed 2026-12-03)
 
 Sources:
@@ -3160,6 +3180,13 @@ tag `v2.106.1` (commit `9171e63e7e6028db976bd064d9f65ce62c93d2ff`).
 ## Unverified
 
 Check each before relying on it.
+
+- Git for Windows' mount table: pqcheck reads a known_hosts path below
+  `/etc/ssh/` as `<root>\etc\ssh\...`. An edited `/etc/fstab` that mounts
+  `/etc` (or `/etc/ssh`) elsewhere would make ssh read another file than
+  pqcheck does; not checked on Windows, and pqcheck does not read the
+  mount table. Which directories besides `/`, `/tmp` and the drives the
+  default installation mounts was not read either.
 
 - An environment's deployment tag rule `v*`: whether it matches a tag
   push of `v0.1.0`. GitHub says the rule "is matched against the
