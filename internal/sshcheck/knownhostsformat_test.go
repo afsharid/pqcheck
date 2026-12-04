@@ -21,7 +21,8 @@ import (
 // on 4de1f97) refuses for the host, and that pqcheck read with x/crypto's
 // knownhosts and called protected. Each must be unknown before
 // connecting, the evidence naming the file, the line and the reason. The
-// guard files below must stay protected.
+// guard files below must stay protected. knownhostsrealssh_test.go gives
+// the same files to the real OpenSSH client.
 
 // khCase is one known_hosts file.
 type khCase struct {
