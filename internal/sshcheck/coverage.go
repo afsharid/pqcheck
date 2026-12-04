@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -215,6 +216,9 @@ func (sc *scanner) localPath(p string) (string, bool) {
 	case isDrivePath(p):
 		return p, true
 	case isMSYSDrive(p):
+		if !cleanMSYSDrive(p) {
+			return "", false
+		}
 		return p[1:2] + ":/" + strings.TrimPrefix(p[2:], "/"), true
 	case p == "/tmp" || strings.HasPrefix(p, "/tmp/"):
 		// Git for Windows mounts the user's %TEMP% at /tmp, not <root>\tmp
@@ -235,6 +239,13 @@ func (sc *scanner) localPath(p string) (string, bool) {
 // "/c/...".
 func isMSYSDrive(p string) bool {
 	return len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/')
+}
+
+// cleanMSYSDrive reports whether the MSYS drive path p has no ".", ".."
+// or empty element and no backslash: /c/../x would map to c:/../x, a path
+// pqcheck does not take for the one ssh reads (Z3 of round Z).
+func cleanMSYSDrive(p string) bool {
+	return !strings.Contains(p, `\`) && path.Clean(p) == p
 }
 
 func isASCIILetter(c byte) bool {

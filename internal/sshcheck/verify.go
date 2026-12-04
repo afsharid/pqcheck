@@ -173,6 +173,9 @@ func knownHostsPath(c Client, p string) (string, string) {
 		if strings.HasPrefix(p, "/") && !isMSYSDrive(p) && !msysEtcSSH(p) {
 			return "", "is a POSIX path outside /etc/ssh/, which Git for Windows' ssh may read through a mount pqcheck does not read"
 		}
+		if isMSYSDrive(p) && !cleanMSYSDrive(p) {
+			return "", "is a drive path in MSYS form with a \".\", \"..\" or empty element or a backslash, which pqcheck does not map"
+		}
 		var ok bool
 		if p, ok = (&scanner{sshPath: c.sshPath}).localPath(p); !ok {
 			return "", unmapped

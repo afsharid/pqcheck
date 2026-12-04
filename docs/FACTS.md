@@ -1515,6 +1515,15 @@ is not a drive (`/c/...`) is `unknown` before connecting. The config
 scan's mapping (`localPath`) is unchanged. Which other directories Git
 for Windows mounts was not read; see "Unverified".
 
+From round Z (Z3), a drive path (`/c/...`) is mapped, by `knownHostsPath`
+and by the config scan's `localPath`, only when it has no backslash and
+`path.Clean` leaves it as it is. Before, `/c/../lib/revoked` was mapped
+to `c:/../lib/revoked`, which Windows takes for an absolute path; when
+that file was missing it was skipped. A known_hosts path of that form is
+now `unknown` before connecting, and a config file ssh logs in that form
+leaves the scan without evidence. What Git for Windows' ssh itself makes
+of such a path was not observed.
+
 ### Host key order (read and observed 2026-12-04)
 
 Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3
