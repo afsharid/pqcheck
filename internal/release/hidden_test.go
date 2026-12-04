@@ -45,7 +45,7 @@ func hiddenIn(b []byte) []string {
 }
 
 func TestHiddenIn(t *testing.T) {
-	got := hiddenIn([]byte("a‮b\nc\x1bd\x07⁦‎‏‍"))
+	got := hiddenIn([]byte("a\u202eb\nc\x1bd\x07\u2066\u200e\u200f\u200d"))
 	want := []string{"1:2 U+202E", "2:2 U+001B", "2:4 U+0007", "2:5 U+2066", "2:6 U+200E", "2:7 U+200F"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("hiddenIn = %q, want %q", got, want)

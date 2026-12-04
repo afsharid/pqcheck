@@ -16,7 +16,7 @@ import (
 // cannot move the cursor, recolour the terminal or reorder the line.
 
 const (
-	oddHome   = "h\x1b[31m‮me"
+	oddHome   = "h\x1b[31m\u202eme"
 	oddClient = "/fake/b\x1b]0;t\x07in/ssh"
 )
 
@@ -26,7 +26,7 @@ const (
 // the client path, which is never created, keeps its ESC and BEL.
 func oddHomeHere() string {
 	if runtime.GOOS == "windows" {
-		return "h‮me"
+		return "h\u202eme"
 	}
 	return oddHome
 }
@@ -63,7 +63,7 @@ func oddFake(t *testing.T) (home string, fx Fixer, out *strings.Builder) {
 // escaped U+202E, so that the odd home was printed at all.
 func checkNoRaw(t *testing.T, out string) {
 	t.Helper()
-	for _, r := range []string{"\x1b", "\x07", "‮"} {
+	for _, r := range []string{"\x1b", "\x07", "\u202e"} {
 		if strings.Contains(out, r) {
 			t.Errorf("output holds a raw %q", r)
 		}
@@ -143,7 +143,7 @@ func TestFixFakeOutputEscaped(t *testing.T) {
 		}},
 		{"HOME differs", false, func(t *testing.T, home string, fx Fixer, out *strings.Builder) int {
 			writeCfg(t, home, recOrig)
-			setEnvHome(t, filepath.Join(t.TempDir(), "o\x1b[2J‮h"))
+			setEnvHome(t, filepath.Join(t.TempDir(), "o\x1b[2J\u202eh"))
 			return fx.Show(ctx)
 		}},
 	}
