@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -58,12 +59,23 @@ func TestHiddenIn(t *testing.T) {
 // slash-separated. In a checkout they are the files git tracks, so build
 // output is not scanned. A copy without .git, such as git archive gives
 // and the release source tarball is, holds only tracked files: there, or
-// when git cannot list them, the tree is walked, every directory named
-// .git skipped and only regular files listed.
+// when git cannot list them, the tree is walked and only regular files
+// listed. The walk skips every entry named .git, directory or file, and
+// at the root the build output: out/ (the release scripts' directory)
+// and each directory the root's .gitignore names as /<name>/ (/bin/,
+// /dist/).
 func trackedFiles(root string) ([]string, error) {
 	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil {
 		if out, err := exec.Command("git", "-C", root, "ls-files", "-z").Output(); err == nil {
 			return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+		}
+	}
+	skip := map[string]bool{"out": true}
+	if b, err := os.ReadFile(filepath.Join(root, ".gitignore")); err == nil {
+		for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+			if m := rootDirEntry.FindStringSubmatch(l); m != nil {
+				skip[m[1]] = true
+			}
 		}
 	}
 	var names []string
@@ -71,21 +83,28 @@ func trackedFiles(root string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
+		}
+		if d.Name() == ".git" || (d.IsDir() && skip[filepath.ToSlash(rel)]) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
 		}
 		names = append(names, filepath.ToSlash(rel))
 		return nil
 	})
 	return names, err
 }
+
+// rootDirEntry is a .gitignore line for one directory at the root, such
+// as /bin/, without wildcards.
+var rootDirEntry = regexp.MustCompile(`^/([^/*?\[\\!]+)/$`)
 
 // H1 of round T: a source copy without .git, such as git archive gives,
 // still lists its files. A .git directory that git cannot read is skipped
@@ -143,7 +162,7 @@ func TestTrackedFilesNoHiddenCharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(names) < 10 {
-		t.Fatalf("git ls-files listed %d files", len(names))
+		t.Fatalf("trackedFiles found %d files in %s (git ls-files, or the walk without git), want at least 10", len(names), root)
 	}
 	for _, n := range names {
 		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(n)))
