@@ -112,6 +112,40 @@ jobs:
             sleep 10
           done
           exit 1
+      # fix with HOME elsewhere: ssh reads the runner account's ~/.ssh, HOME
+      # names a temporary directory. fix --apply must refuse (non-zero) and
+      # change nothing in either place: listing, modes, sizes, mtimes and
+      # hashes are compared before and after.
+      - name: fix refuses a HOME elsewhere
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          test -x /usr/bin/ssh
+          other="$RUNNER_TEMP/elsewhere"
+          mkdir -p "$other"
+          hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+          # Full modification times: -T on macOS, --full-time on Linux.
+          long() { if [ "$RUNNER_OS" = macOS ]; then ls -ldnT "$@"; else ls -ldn --full-time "$@"; fi; }
+          snap() {
+            for d in "$HOME/.ssh" "$other"; do
+              if [ ! -e "$d" ]; then echo "$d absent"; continue; fi
+              find "$d" -print0 | sort -z | while IFS= read -r -d '' f; do long "$f"; done
+              find "$d" -type f -print0 | sort -z | while IFS= read -r -d '' f; do hash "$f"; done
+            done
+          }
+          before=$(snap)
+          set +e
+          out=$(HOME="$other" ./pqcheck-ci fix --apply --ssh /usr/bin/ssh 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit code: $code"
+          after=$(snap)
+          echo "$after"
+          if [ "$code" -eq 0 ]; then echo "FAIL: fix --apply with HOME elsewhere exited 0"; exit 1; fi
+          if [ "$before" != "$after" ]; then echo "FAIL: something changed"; diff <(echo "$before") <(echo "$after") || true; exit 1; fi
+          if ! grep -qF "$other" <<<"$out" || ! grep -qF "$HOME" <<<"$out"; then echo "FAIL: the output does not name both homes"; exit 1; fi
+          echo "refused, nothing changed"
       # The wrong-protected report on bd1f658: $HOME elsewhere or unset must
       # not make audit read the wrong user config. Real OpenSSH 10.0p2
       # (golang:1.27) and 9.2p1 (buildpack-deps:bookworm-scm), no network.
