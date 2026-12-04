@@ -2297,8 +2297,11 @@ Check each before relying on it.
 - Release workflow, not run yet (nothing is pushed): winget's presence on
   `windows-latest`; whether `winget install --manifest` accepts an
   `http://127.0.0.1` `InstallerUrl` and needs `LocalManifestFiles`;
-  how long `brew tap homebrew/core --force` takes with
-  `HOMEBREW_NO_INSTALL_FROM_API=1`; whether `Invoke-RestMethod` returns the
+  whether the local-tap formula installs in Homebrew's default API mode
+  (the mode a user's `brew install` uses), with `depends_on "go" =>
+  :build` resolved without a local homebrew/core tap; whether
+  `scripts/install-e2e.sh` passes on the linux/amd64 `ubuntu-latest`
+  runner; whether `Invoke-RestMethod` returns the
   script as a string for `application/octet-stream` under PowerShell 5.1
   and 7; whether the Windows rebuild gives the same `SHA256SUMS`.
 - Whether a file written by `Invoke-WebRequest -OutFile` (as `install.ps1`
