@@ -146,6 +146,8 @@ func (v Verifier) Verify(ctx context.Context, target string) finding.Finding {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// addr needs no escaping: ParseTarget passes only an IP address or an
+	// ASCII DNS name and a decimal port.
 	fmt.Fprintf(v.Log, "connecting to %s\n", addr)
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {

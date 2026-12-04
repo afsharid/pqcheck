@@ -420,7 +420,8 @@ func verifyTLSCmd(args []string, stdout, stderr io.Writer) int {
 		return report.ExitUsage
 	}
 	if _, _, err := tlscheck.ParseTarget(pos[0]); err != nil {
-		fmt.Fprintln(stderr, "pqcheck verify tls:", err)
+		// net.SplitHostPort names the argument as it is.
+		fmt.Fprintln(stderr, "pqcheck verify tls:", report.Escape(err.Error()))
 		return report.ExitUsage
 	}
 

@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/report"
 )
 
 const (
@@ -98,7 +99,8 @@ func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
 	}
 	f.Client = path
 	f.Version, _ = Version(ctx, path)
-	fmt.Fprintf(v.Log, "reading the ssh configuration for %s with %s -G (no connection)\n", host, path)
+	// The host, the path and ssh -G's HostName are escaped for the terminal.
+	fmt.Fprintf(v.Log, "reading the ssh configuration for %s with %s -G (no connection)\n", report.Escape(host), report.Escape(path))
 	c, err := Resolve(ctx, path, host, v.Options)
 	if err != nil {
 		f.Detail = unknownDetail(err) + "; pqcheck connected nowhere"
@@ -466,7 +468,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		dial = (&net.Dialer{}).DialContext
 	}
 
-	fmt.Fprintf(v.Log, "connecting to %s\n", addr)
+	fmt.Fprintf(v.Log, "connecting to %s\n", report.Escape(addr))
 	raw, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		f.Detail = fmt.Sprintf("could not connect to %s: %v", addr, err)
