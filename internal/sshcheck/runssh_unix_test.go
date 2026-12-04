@@ -4,6 +4,7 @@ package sshcheck
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,22 +37,34 @@ func shClient(t *testing.T, body string) string {
 	return p
 }
 
+// capBackstop ends a client the limit did not stop, and capStay is how
+// long the client would otherwise stay. A client that is slow to start
+// (a new script's first run on macOS took up to 3 s) still returns well
+// before the backstop; only a client the limit did not stop reaches it.
+const (
+	capBackstop = 15 * time.Second
+	capStay     = "600"
+)
+
 func TestRunSSHOutputCap(t *testing.T) {
 	for name, redirect := range map[string]string{"stdout": "", "stderr": " >&2"} {
 		t.Run(name, func(t *testing.T) {
 			// 2 MiB, then the client stays: runSSH must stop it, not wait.
-			p := shClient(t, "head -c 2097152 /dev/zero"+redirect+"\nexec sleep 5")
+			p := shClient(t, "head -c 2097152 /dev/zero"+redirect+"\nexec sleep "+capStay)
+			ctx, cancel := context.WithTimeout(context.Background(), capBackstop)
+			defer cancel()
 			start := time.Now()
-			o, e, err := runSSH(context.Background(), p, "-G", "x")
+			o, e, err := runSSH(ctx, p, "-G", "x")
 			took := time.Since(start)
-			if err == nil {
-				t.Errorf("err nil after %d+%d bytes, want an error past %d bytes", len(o), len(e), wantMaxSSHOutput)
+			t.Logf("returned after %v", took)
+			if !errors.Is(err, errSSHOutputTooLarge) {
+				t.Errorf("err %v after %d+%d bytes, want %v past %d bytes", err, len(o), len(e), errSSHOutputTooLarge, wantMaxSSHOutput)
 			}
 			if len(o) > wantMaxSSHOutput || len(e) > wantMaxSSHOutput {
 				t.Errorf("kept %d stdout and %d stderr bytes, over %d", len(o), len(e), wantMaxSSHOutput)
 			}
-			if took > 3*time.Second {
-				t.Errorf("returned after %v; the client was not stopped at the limit", took)
+			if ctx.Err() != nil {
+				t.Errorf("returned after %v, at the %v backstop; the client was not stopped at the limit", took, capBackstop)
 			}
 		})
 	}
