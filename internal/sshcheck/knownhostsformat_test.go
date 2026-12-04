@@ -13,12 +13,15 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/afsharid/pqcheck/internal/finding"
 )
 
 // known_hosts files that real OpenSSH (9.2p1 and 10.0p2, reviewer's probe
 // on 4de1f97) refuses for the host, and that pqcheck read with x/crypto's
 // knownhosts and called protected. Each must be unknown before
-// connecting, the evidence naming the file, the line and the reason.
+// connecting, the evidence naming the file, the line and the reason. The
+// guard files below must stay protected.
 
 // khCase is one known_hosts file.
 type khCase struct {
@@ -225,6 +228,34 @@ func (fx khFixture) upperCRCases(cs *khCases) {
 	add("CR", "CR then |1|, upper-case negation", "# comment\n\r|1|x,![LocalHost]:"+fx.port+",[*]:"+fx.port+" "+fx.key+"\n", 2)
 }
 
+// guardCases are files real ssh and pqcheck both read: each must stay
+// protected, except the @revoked one, which both refuse.
+func (fx khFixture) guardCases() []khCase {
+	p := fx.port
+	hashed, _, _ := hashedName(knownhosts.Normalize(net.JoinHostPort("localhost", p)))
+	var cs []khCase
+	add := func(name, content string) *khCase {
+		cs = append(cs, khCase{class: "guard", name: name, content: content, host: "localhost"})
+		return &cs[len(cs)-1]
+	}
+	add("host key (alias)", "h.example.com "+fx.key+"\n").alias = "h.example.com"
+	add("host,ip key (alias)", "h.example.com,127.0.0.1 "+fx.key+"\n").alias = "h.example.com"
+	add("[host]:port key", "[localhost]:"+p+" "+fx.key+"\n")
+	add("[host]:port,[ip]:port key", "[localhost]:"+p+",[127.0.0.1]:"+p+" "+fx.key+"\n")
+	add("hashed, as ssh-keygen -H writes it", hashed+" "+fx.key+"\n")
+	add("comment, blank line, comment after the key", "# known hosts\n\n[localhost]:"+p+" "+fx.key+" user@example\n")
+	add("wildcard [*]:port", "[*]:"+p+" "+fx.key+"\n")
+	add("wildcard ? in the name", "[local?ost]:"+p+" "+fx.key+"\n")
+	add("wildcard *.example.com (alias)", "*.example.com "+fx.key+"\n").alias = "h.example.com"
+	add("no newline at the end", "[localhost]:"+p+" "+fx.key)
+	c := add("@cert-authority *.example.com (alias)", "@cert-authority *.example.com "+fx.cakey+"\n")
+	c.cert, c.host, c.alias = true, "127.0.0.1", "h.example.com"
+	c = add("@cert-authority [127.0.0.1]:port", "@cert-authority [127.0.0.1]:"+fx.cport+" "+fx.cakey+"\n")
+	c.cert, c.host = true, "127.0.0.1"
+	add("@revoked refuses a known key", "[localhost]:"+p+" "+fx.key+"\n@revoked * "+fx.key+"\n").revoked = true
+	return cs
+}
+
 // writeCase writes c to a new file named known_hosts.
 func writeCase(t *testing.T, c khCase) string {
 	t.Helper()
@@ -250,6 +281,22 @@ func TestVerifyKnownHostsFormatRefused(t *testing.T) {
 		}
 		if !strings.HasSuffix(r.f.Detail, "; it connected nowhere") || r.f.Absent {
 			t.Errorf("%s: detail %q, absent %v; want a reason ending in \"; it connected nowhere\" and not absent", name, r.f.Detail, r.f.Absent)
+		}
+	}
+}
+
+func TestVerifyKnownHostsFormatGuards(t *testing.T) {
+	fx := newKHFixture(t, hybrid)
+	for _, c := range fx.guardCases() {
+		name := c.class + " " + c.name
+		s, _ := fx.server(c)
+		r := caseRun(t, s, fx.client(c, writeCase(t, c)))
+		switch {
+		case c.revoked && r.f.Status == finding.Protected:
+			t.Errorf("%s: protected; the key is revoked", name)
+		case !c.revoked && (r.f.Status != finding.Protected || r.dials != 1):
+			t.Errorf("%s: status %s, dials %d, evidence %q, detail %q; want protected and one connection",
+				name, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
 		}
 	}
 }
