@@ -184,6 +184,15 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		// OpenSSH looks the alias up without the port.
 		kh.name = net.JoinHostPort(c.HostKeyAlias, "22")
 	}
+	// OpenSSH takes "none" only as the whole value (readconf.c,
+	// docs/FACTS.md); beside another part it is part of a path with a
+	// space that pqcheck cannot place.
+	for _, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
+		if len(l) > 1 && slices.ContainsFunc(l, func(p string) bool { return strings.EqualFold(p, "none") }) {
+			kh.fail = fmt.Sprintf("the known_hosts value %q has \"none\" beside a path, which OpenSSH accepts only alone, so it is a path with a space pqcheck cannot place", strings.Join(l, " "))
+			return kh
+		}
+	}
 	var files []string
 	for _, p := range append(slices.Clone(c.UserKnownHosts), c.GlobalKnownHosts...) {
 		if strings.Contains(p, "%") || strings.EqualFold(p, "none") {

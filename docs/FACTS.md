@@ -1267,7 +1267,12 @@ Windows, `localPath` mapping is never opened and makes the result
 cannot be opened. A rejoined path that is missing counts as a missing file
 when no shorter join of its parts (`/home/a` for `/home/a b/...`) exists;
 pqcheck only `Lstat`s those absolute joins. When one exists, the result is
-`unknown` (round S, S1). With the default `A A2` form and no
+`unknown` (round S, S1). OpenSSH accepts `none` in `UserKnownHostsFile`
+and `GlobalKnownHostsFile` only alone: "Allow \"none\" only in first
+position", an error otherwise
+([readconf.c L1472-L1479 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L1472-L1479)).
+A `none` part beside another part in `ssh -G` output is therefore part of
+a path with a space, and the result is `unknown` (round S, S2). With the default `A A2` form and no
 `known_hosts2`, a home with a space therefore reads `known_hosts` and goes
 on. Checked by
 `TestParseGKnownHostsRejoinsSpaces` (string forms above) and the
