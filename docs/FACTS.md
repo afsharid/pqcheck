@@ -2223,6 +2223,29 @@ place that was skipped.
     `DefaultLocale`, `ManifestType`, `ManifestVersion`.
   The three filled manifests validated against these schemas; a copy
   without `InstallerSha256` was rejected.
+- winget manifest schema 1.12.0, which the templates use (read and
+  checked 2026-12-04):
+  - microsoft/winget-pkgs commit 51991f3f7b55c7086315acacdfab4f2dc7b30267,
+    `doc/ValidationFailureGuide.md` L71-L75, `Manifest-Version-Deprecated`:
+    "The recommended schema version is **1.28.0** (1.12.0 is also
+    accepted)"; `doc/manifest/README.md` L10-L21 lists 1.28.0, 1.12.0,
+    1.10.0, 1.9.0, 1.7.0 and marks 1.0.0 to 1.6.0 "(deprecated)".
+  - microsoft/winget-cli commit 794d29b57265de6508aae1fefb41839b7e7a1006,
+    `schemas/JSON/manifests/v1.12.0/manifest.installer.1.12.0.json`
+    L55-L70: `InstallerType` allows `portable`; `portable` is absent from
+    the v1.1.0 installer schema and first appears in v1.2.0. The 1.12.0
+    schemas require the same fields as the 1.28.0 ones listed above.
+    The three manifests `release-packaging.sh` fills for `v0.1.0-rc.1`
+    validated against the three 1.12.0 schemas (Python `jsonschema` in
+    Docker `python:3-slim`); a copy without `InstallerSha256` was rejected
+    ("'InstallerSha256' is a required property").
+  - microsoft/winget-cli tag v1.11.510,
+    `src/AppInstallerCommonCore/Public/winget/ManifestCommon.h` L45-L51:
+    the newest manifest version it names is `s_ManifestVersionV1_10 =
+    "1.10.0"`. The CI runner's winget is v1.11.510, so its schema header
+    warning (see "Release and CI workflows, third run") is expected with
+    1.12.0 too; not observed. The release workflow's tolerance for exit
+    -1978335192 with that one warning per file stays.
 - winget-pkgs puts manifests under the lower-case first letter of the
   identifier, for example `manifests/m/Microsoft/PowerShell/<version>`;
   pqcheck's go to `manifests/a/afsharid/pqcheck/<version>`.
@@ -3134,8 +3157,11 @@ Check each before relying on it.
   the refusal itself was seen only on this Mac and in Docker. No CI step
   gives it a key with a passphrase.
 - Why `winget validate` v1.11.510 warns about the 1.28.0 schema header.
-  One guess, without evidence: the client knows an older newest schema
-  than 1.28.0. The manifests keep `ManifestVersion: 1.28.0`.
+  Its `ManifestCommon.h` names 1.10.0 as the newest manifest version
+  (see "Packaging"), which fits, but the warning's source line was not
+  read. The manifests now use `ManifestVersion: 1.12.0`, still newer than
+  1.10.0; whether v1.11.510 warns the same way about 1.12.0 has not been
+  observed.
 - Why Windows PowerShell 5.1 started from pwsh did not find
   `Get-FileHash`. The likely cause, not confirmed: the child inherits
   PowerShell 7's `PSModulePath` and loads the wrong
