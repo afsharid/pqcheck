@@ -23,13 +23,15 @@ func readme(t *testing.T) string {
 // started is not stopped (TestRunSSHWaitDelay shows a grandchild still
 // running). pqcheck runs ssh only with -V, -Q kex and -G, which exit before
 // OpenSSH would connect (docs/FACTS.md; fakeSSHRaw checks every run), so no
-// ProxyCommand or ProxyJump starts. README names what can be left behind.
+// ProxyCommand or ProxyJump starts. README names what can be left behind:
+// a wrapper found on PATH is in the same place as one given with --ssh (W3
+// of round W).
 func TestReadmeSSHStopsOnlySSH(t *testing.T) {
 	r := readme(t)
 	for _, w := range []string{
 		"pqcheck stops only the program it started",
 		"OpenSSH prints and exits on each of them before it would connect, so no `ProxyCommand`, `ProxyJump` or `KnownHostsCommand` starts",
-		"a process started by a program you gave with `--ssh`, such as a wrapper script",
+		"a process started by the ssh program pqcheck runs when that program is not OpenSSH itself: a wrapper script you gave with `--ssh`, or one pqcheck found as `ssh` on `PATH`",
 		"the command of a `Match exec` in a file the scan missed, on Windows' own OpenSSH",
 	} {
 		if !strings.Contains(r, w) {
