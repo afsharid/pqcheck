@@ -193,6 +193,8 @@ jobs:
           # the directory and does the round trip.
           if [ $had_dir = yes ] && [ -n "$(find "$HOME/.ssh" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]; then
             ls -ld "$HOME/.ssh"
+            # The names are the runner's own; ls -A lists them as they are.
+            # shellcheck disable=SC2012
             before=$(ls -A "$HOME/.ssh" | sort)
             set +e
             out=$(./pqcheck-ci fix --ssh /usr/bin/ssh 2>&1)
@@ -210,6 +212,7 @@ jobs:
             test "$code" -eq 1
             grep -qF 'writable by group or others' <<<"$out"
             test ! -e "$HOME/.ssh/config"
+            # shellcheck disable=SC2012
             test "$(ls -A "$HOME/.ssh" | sort)" = "$before"
             echo "loose ~/.ssh refused, nothing written"
             chmod go-w "$HOME/.ssh"
