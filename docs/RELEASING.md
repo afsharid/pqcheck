@@ -131,6 +131,11 @@ gh release edit v0.1.0 --repo afsharid/pqcheck --draft=false
 Afterwards, run the install command from README, "Install", on a machine
 of each system, then `pqcheck audit`.
 
+Once the repository is public and the release is published, remove from
+README, "Install", the paragraph that starts "No release of pqcheck is
+published yet", in a normal pull request. Keep the rest of that section;
+its download commands now work.
+
 ## Homebrew and winget
 
 **Owner approval required.** Both use files that
@@ -199,3 +204,22 @@ gh pr create --repo microsoft/winget-pkgs --head afsharid:afsharid.pqcheck-0.1.0
 
 `--web` opens the pull request form in the browser so that the repository's
 own checklist can be filled in.
+
+## Update README after Homebrew and winget
+
+Each change below is a normal pull request against `main`, made only after
+the thing it describes exists.
+
+Once the tap `afsharid/homebrew-pqcheck` exists and `brew test` passes,
+add this command to README, "Install", for macOS and Linux:
+
+```sh
+brew install afsharid/pqcheck/pqcheck
+```
+
+Once microsoft/winget-pkgs has merged the pull request for
+`afsharid.pqcheck`, add this command to README, "Install", for Windows:
+
+```powershell
+winget install afsharid.pqcheck
+```
