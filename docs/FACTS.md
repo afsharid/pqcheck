@@ -2550,6 +2550,38 @@ Per check:
 - Disk encryption: never.
 `verify` never sets `Absent`.
 
+### Go `os/signal` (checked 2026-12-04, `go doc os/signal`, go1.27.4 darwin/arm64)
+
+- SIGPIPE: "If the program has not called Notify to receive SIGPIPE
+  signals ... A write to a broken pipe on file descriptors 1 or 2 (standard
+  output or standard error) will cause the program to exit with a SIGPIPE
+  signal." and "If the program has called Notify to receive SIGPIPE
+  signals, the file descriptor number does not matter. The SIGPIPE signal
+  will be delivered to the Notify channel, and the write will fail with a
+  syscall.EPIPE error." Observed: before `catchSIGPIPE`, a `pqcheck audit`
+  child whose stdout was a closed pipe died with `signal: broken pipe`
+  (`TestClosedStdoutExitCodes`, commit bb4d605).
+- Default: "A SIGHUP, SIGINT, or SIGTERM signal causes the program to
+  exit." Observed: a `fix --apply` child sent each of them while its FAKE
+  ssh waited in confirm died with `signal: interrupt`, `terminated` and
+  `hangup`, the written config left in place (`TestApplySignalDuringConfirm`,
+  commit bb4d605).
+- Windows: "If Notify is called for os.Interrupt, ^C or ^BREAK will cause
+  os.Interrupt to be sent on the channel, and the program will not exit.
+  os.Interrupt is the only signal that can be used on Windows." and "if
+  Notify is called, and Windows sends CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT or
+  CTRL_SHUTDOWN_EVENT to the process, Notify will return syscall.SIGTERM.
+  ... the process will still get terminated unless it exits. But receiving
+  syscall.SIGTERM will give the process an opportunity to clean up before
+  termination." pqcheck therefore catches `os.Interrupt` and
+  `syscall.SIGTERM` on Windows, and `SIGHUP` too elsewhere.
+- Caught versus ignored across exec: `runtime/signal_unix.go`,
+  `clearSignalHandlers`, "clears all signal handlers that are not ignored
+  back to the default. This is called by the child after a fork". A
+  signal set to `SIG_IGN` with `signal.Ignore` therefore stays ignored in
+  the ssh pqcheck starts; one caught with `signal.Notify` is reset. pqcheck
+  uses Notify for SIGPIPE.
+
 ## Unverified
 
 Check each before relying on it.

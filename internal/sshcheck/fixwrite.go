@@ -681,7 +681,12 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, erro
 }
 
 // Apply writes each planned change, then asks the clients. A change they
-// do not confirm is rolled back.
+// do not confirm is rolled back. From the first backup to the end of the
+// confirm or rollback, SIGINT, SIGTERM and SIGHUP (Windows: Ctrl-C, and a
+// console close as SIGTERM) are caught: a write not yet confirmed is
+// rolled back, a second signal does not stop the rollback, and no later
+// target is written. The result is printed only after the file is final,
+// so a failed print cannot leave a write unconfirmed and in place.
 func (fx Fixer) Apply(ctx context.Context) int {
 	plans, err := fx.Plan(ctx)
 	if err != nil {
@@ -698,6 +703,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			code = c
 		}
 	}
+	var sig chan os.Signal
 	for _, p := range plans {
 		fx.printPlan(p)
 		switch p.State {
@@ -711,6 +717,15 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			fmt.Fprintf(fx.Out, "  not written: %v\n", err)
 			worse(FixExitNotDone)
 			continue
+		}
+		if sig == nil {
+			sig = make(chan os.Signal, 4)
+			defer notifyInterrupt(sig)()
+		}
+		if s := pending(sig); s != nil {
+			fmt.Fprintf(fx.Out, "  not written: interrupted (%v); pqcheck stops here\n", s)
+			worse(FixExitNotDone)
+			break
 		}
 		m, recPath, left, err := fx.write(p)
 		fx.leftover(left)
@@ -731,40 +746,79 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			worse(FixExitNotDone)
 			continue
 		}
-		after, cerr := fx.confirm(ctx, p)
-		for _, f := range after {
-			fmt.Fprintf(fx.Out, "  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+		after, got, cerr := fx.confirmOrSignal(ctx, p, sig)
+		if got != nil {
+			cerr = fmt.Errorf("interrupted (%v) before the clients confirmed the change", got)
 		}
+		// The file becomes final here, before anything is printed.
+		var outcome []string
 		if cerr != nil {
-			fmt.Fprintf(fx.Out, "  rolled back: %v\n", cerr)
+			outcome = append(outcome, fmt.Sprintf("  rolled back: %v", cerr))
 			left, rerr := restore(m, p.Target, recPath)
-			fx.leftover(left)
+			if left != "" {
+				outcome = append(outcome, fmt.Sprintf("  note: pqcheck could not remove its temporary file %s; delete it by hand", left))
+			}
 			if errors.Is(rerr, errChanged) {
 				where := "pqcheck had created it, so there is no backup"
 				if m.Existed {
 					where = "backup: " + filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup)
 				}
-				fmt.Fprintf(fx.Out, "  CHECK %s changed while pqcheck was confirming; %s; the line pqcheck wrote may still be in it; pqcheck left the file alone\n", p.Target, where)
+				outcome = append(outcome, fmt.Sprintf("  CHECK %s changed while pqcheck was confirming; %s; the line pqcheck wrote may still be in it; pqcheck left the file alone", p.Target, where))
 				worse(FixExitFileOp)
 			} else if rerr != nil {
-				fmt.Fprintf(fx.Out, "  CHECK %s: the rollback failed: %v; the undo record is %s\n", p.Target, rerr, recPath)
+				outcome = append(outcome, fmt.Sprintf("  CHECK %s: the rollback failed: %v; the undo record is %s", p.Target, rerr, recPath))
 				worse(FixExitFileOp)
 			} else {
-				fmt.Fprintf(fx.Out, "  %s is as it was; to try by hand, put this line where it applies to hosts without their own settings: %s\n", p.Target, kexLine(p.Hybrids))
+				outcome = append(outcome, fmt.Sprintf("  %s is as it was; to try by hand, put this line where it applies to hosts without their own settings: %s", p.Target, kexLine(p.Hybrids)))
 			}
 			worse(FixExitNotDone)
-			continue
-		}
-		if m.Existed {
-			fmt.Fprintf(fx.Out, "  written; backup: %s\n", filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup))
 		} else {
-			fmt.Fprintf(fx.Out, "  written; pqcheck created %s (no backup: there was no file)\n", p.Target)
+			if m.Existed {
+				outcome = append(outcome, "  written; backup: "+filepath.Join(filepath.Dir(p.Target), backupDir, m.Backup))
+			} else {
+				outcome = append(outcome, fmt.Sprintf("  written; pqcheck created %s (no backup: there was no file)", p.Target))
+			}
+			outcome = append(outcome, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: pqcheck fix --undo")
 		}
-		fmt.Fprintln(fx.Out, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint)
-		fmt.Fprintln(fx.Out, "  undo with: pqcheck fix --undo")
+		for _, f := range after {
+			fmt.Fprintf(fx.Out, "  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+		}
+		for _, l := range outcome {
+			fmt.Fprintln(fx.Out, l)
+		}
+		if got != nil {
+			fmt.Fprintln(fx.Out, "  pqcheck stops here: it was interrupted")
+			break
+		}
 	}
 	fx.footer()
 	return code
+}
+
+// confirmOrSignal runs confirm until it returns or a signal arrives on
+// sig. On a signal it cancels confirm, waits for it to end and returns
+// the signal. A signal that arrived while confirm was returning counts
+// too.
+func (fx Fixer) confirmOrSignal(ctx context.Context, p FixPlan, sig <-chan os.Signal) ([]finding.Finding, os.Signal, error) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		after []finding.Finding
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		a, err := fx.confirm(cctx, p)
+		done <- result{a, err}
+	}()
+	select {
+	case r := <-done:
+		return r.after, pending(sig), r.err
+	case s := <-sig:
+		cancel()
+		r := <-done
+		return r.after, s, r.err
+	}
 }
 
 // leftover notes a temporary file pqcheck could not remove. The result

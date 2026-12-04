@@ -176,10 +176,19 @@ without --ssh, which looks in each client's home, and in your account's
 home only when no client reports one).
 Only SSH is changed; other items have no automatic fix. fix opens no network
 connection.
+fix --apply prints its result only after the file is final. From its first
+backup until the clients confirmed the change or it was rolled back,
+SIGINT, SIGTERM and SIGHUP (Windows: Ctrl-C, Ctrl-Break, and closing the
+console as SIGTERM) roll the write back, stop before any further file and
+exit 1, or 3 if the rollback failed; a second signal does not stop the
+rollback.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,
 refused or rolled back, or no backup to undo, 2 usage error or output that
 could not be written, 3 a file operation failed part way (the message names
 the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
+After a signal, 1 means the write was rolled back and 3 that the rollback
+failed. A closed stdout is output that could not be written, for every
+command; it does not end pqcheck with SIGPIPE.
 
 pqcheck scans your ssh config for "Match exec" before ssh -G runs and
 refuses it (unknown). Windows' own OpenSSH ignores the SHELL guard, so a
@@ -281,6 +290,7 @@ func (e *errWriter) Write(p []byte) (int, error) {
 }
 
 func main() {
+	catchSIGPIPE()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -306,8 +316,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "audit", "verify", "fix", "version":
 		if wantsHelp(args[1:]) {
-			fmt.Fprint(stdout, usage)
-			return 0
+			return printUsage(stdout, stderr)
 		}
 	}
 	switch args[0] {
@@ -320,12 +329,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version", "-version", "--version":
 		return printVersion(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
-		fmt.Fprint(stdout, usage)
-		return 0
+		return printUsage(stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pqcheck: unknown command %q\n\n%s", args[0], usage)
 		return report.ExitUsage
 	}
+}
+
+// printUsage prints the help on stdout: 0, or 2 when it could not be written.
+func printUsage(stdout, stderr io.Writer) int {
+	if _, err := fmt.Fprint(stdout, usage); err != nil {
+		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		return report.ExitUsage
+	}
+	return 0
 }
 
 func audit(args []string, stdout, stderr io.Writer) int {

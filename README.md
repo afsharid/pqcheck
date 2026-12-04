@@ -116,11 +116,20 @@ Exit codes of `audit` and `verify`:
 
 An item `audit` observed as not installed is `unknown` and absent, and is
 not counted (see "Statuses"). `fix` has its own:
-0 done or nothing to change, 1 some config not changed, refused or rolled
-back (or no backup to undo), 2 usage error or output that could not be
-written, 3 a file operation failed part way (the message names the file).
+
+| Code | Meaning |
+|---|---|
+| 0 | done, or nothing to change |
+| 1 | some config not changed, refused or rolled back (or no backup to undo); also `fix --apply` interrupted by a signal and its write rolled back |
+| 2 | usage error, or output that could not be written |
+| 3 | a file operation failed part way (the message names the file); also an interrupted `fix --apply` whose rollback failed |
+
 Output that could not be written turns `fix`'s 0 into 2; 1 and 3 stay, as
-they say more. `--help` after any command prints the usage and exits 0.
+they say more. A closed standard output (a pipe whose reader quit, as in
+`pqcheck audit | head -1`) is such output: every command reports it with
+exit 2 (or `fix`'s 1 or 3) instead of being ended by `SIGPIPE`, and
+`fix --apply` still finishes its rollback first. `--help` after any
+command prints the usage and exits 0, or 2 when it could not be written.
 
 ## Statuses
 
@@ -550,6 +559,19 @@ What it writes, and where:
    If the file changed while the clients were asked, it is left as it is
    with the backup and the record, `fix` prints a `CHECK` line naming the
    backup (the line pqcheck wrote may still be in the file), and exits 3.
+   The result is printed only after this step, so the file's final state
+   does not depend on any output being written.
+5. From the first backup until step 4 is done, `SIGINT` (Ctrl-C),
+   `SIGTERM` and `SIGHUP` do not end pqcheck: it stops asking the clients,
+   rolls the write back as in step 4, prints `interrupted`, writes no
+   further file and exits 1 (3 if the rollback failed). A second signal
+   does not stop the rollback. A signal before the first backup ends
+   pqcheck with nothing written. On Windows, Go delivers Ctrl-C and
+   Ctrl-Break as an interrupt and closing the console, logging off or
+   shutting down as `SIGTERM`; for those three Windows ends the process
+   soon after (go doc os/signal), so a slow rollback may not finish.
+   `SIGKILL` and a power loss cannot be caught: then the backup and the
+   undo record stay and `fix --undo` restores.
 
 `fix --undo` finds the user config without letting ssh read it (each
 client's `ssh -F none -G` home), so a config ssh now refuses can still be
