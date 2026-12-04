@@ -1676,6 +1676,78 @@ From round N1, a NUL byte anywhere in a known_hosts file `verify ssh`
 reads makes the result `unknown` before connecting, the evidence naming
 the file and the line of the first NUL. A NUL only in a comment, which ssh
 accepts, is `unknown` too: the cost of not modelling where ssh stops.
+From round K1 both checks are part of "known_hosts line format" below.
+
+### known_hosts line format (read and observed 2026-12-04)
+
+From round K1, `verify ssh` uses a known_hosts file only when every line
+has the form below; one line in any other form makes the result `unknown`
+before connecting, the evidence naming the file, the line and the reason
+(`khBadLine` in `internal/sshcheck/knownhostsformat.go`, which replaces the
+NUL and upper-case checks above). pqcheck reads each file once, checks
+those bytes and passes `knownhosts.New` private copies of them in a new
+temporary directory, removed after parsing, because `knownhosts.New` takes
+file names only (golang.org/x/crypto v0.59.0 `ssh/knownhosts/knownhosts.go` (read in the module source), `New` L444-L463). Each form is one OpenSSH
+(commit d01efaa, as above) and x/crypto read the same way, or one where
+x/crypto finds a subset of the lines OpenSSH finds for the host.
+
+Sources for each rule:
+
+| rule | OpenSSH | x/crypto v0.59.0 |
+|---|---|---|
+| Lines end at LF; a final line without LF is read. | `getline`, then the LF is cut: [hostfile.c L804-L806](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L806) | `bufio.Scanner` with `ScanLines`, which also drops a CR before LF (`Read` L403-L434) |
+| No byte 0x00-0x1F or 0x7F, comments included. | A NUL ends the C string ([hostfile.c L804-L845](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L845)); `sshkey_read` ends fields at space or tab only ([sshkey.c L1303](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1303), [sshkey.c L1320](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1320)) and `b64_pton` skips other white space, so VT/FF/CR inside a key are read differently from Go | `trimSpace` trims `" \t"` (L576-L578), `nextWord` splits on `"\t "` (L184-L191), `base64.StdEncoding` skips CR and LF |
+| Empty line, or `#` at byte 0: skipped. | [hostfile.c L819-L829](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L829) | `Read` L414-L416 |
+| An indented line is refused. | Leading space/tab skipped ([hostfile.c L819-L821](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L821)) | `trimSpace` (L576-L578); the same, but refused to keep one form |
+| Fields separated by exactly one 0x20. | Host field ends at space or tab ([hostfile.c L838-L848](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L838-L848)); a marker ends at the first space, else tab, in the whole line, so `@cert-authority<TAB>h<SP>k` ends it at the space ([hostfile.c L181-L213](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L181-L213)) | `nextWord` (L184-L191) |
+| Marker exactly `@cert-authority` or `@revoked`. | `check_markers` [hostfile.c L181-L213](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L181-L213) | `parseLine` L193-L205 |
+| Key type: `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, `ssh-rsa`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com` (`khKeyTypes`); `ssh-dss`, ML-DSA and certificate types are refused. | `sshkey_read` [sshkey.c L1288-L1359](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1288-L1359) | `parseLine` L215-L230 with `ssh.ParsePublicKey` (`keys.go` `parsePubKey` L76-L97) |
+| Key: canonical standard base64 (decode, re-encode, equal); parses; its type equals the key type field. | `sshkey_read` | `parseLine` L215-L230 |
+| What follows the key after a space is a comment. | `sshkey_read` reads one word ([sshkey.c L1320](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1320)) | `parseLine` keeps one word (L215) |
+| Hashed host field: the whole field starts with `\|` and is `\|1\|` + 28 base64 digits (20 bytes) + `\|` + 28 digits (20 bytes), canonical. | `match_maybe_hashed` compares the whole field to the canonical `host_hash` output ([hostfile.c L768-L785](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L768-L785), [hostfile.c L116-L150](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L116-L150), `extract_salt` [hostfile.c L69-L113](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L69-L113)) | `decodeHash` (L512-L531) decodes with `base64.StdEncoding`, which skips CR and accepts non-zero unused bits, then compares HMACs |
+| Plain host field: a comma list with no empty entry and no `!`. | `match_pattern_list` ([match.c L122-L172](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L122-L172)): negation returns -1 for the whole list | `newHostnameMatcher` (L272-L309) skips empty entries; its negation and wildcard rules differ from OpenSSH's (reviewer's M2) |
+| No upper case in a plain host field. | `match_hostname` lowercases patterns ([match.c L194](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L194)) | case-sensitive |
+| Each pattern at most 255 bytes. | A pattern of 1023 bytes or more makes the list match nothing ([match.c L147-L149](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L147-L149)) | no limit |
+| A pattern is `[a-z0-9._*?-]+`, a bare IPv6 address (`[0-9a-f:.]`, no zone, no wildcard), or `[X]:P` with X one of those and P decimal 1-65535, no leading zero, not 22. A `:` outside brackets is refused unless the pattern is an IPv6 address. | ssh looks up `host` for port 22 and `[host]:port` otherwise; a pattern is a glob over that string (`match_pattern` [match.c L57-L113](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L57-L113)) | `newHostnameMatcher`: `[` → `net.SplitHostPort`; otherwise `SplitHostPort`, falling back to port 22 (L291-L302), so `host:2222` names port 2222 to x/crypto and a literal string to ssh; `[host]:22` matches in x/crypto and never in ssh |
+| Wildcards. | `*` matches any run, also empty (`match_pattern`) | `wildcardMatch` (L78-L107): a final `*` does not match an empty rest, so x/crypto matches a subset; a bare pattern matches port 22 only (`hostPattern.match` L109-L111) while ssh's glob may also match `[host]:port`, a subset again |
+| Line at most 4096 bytes. | no limit | `bufio.Scanner` fails on a line over 64 KiB |
+
+`@revoked` is global in x/crypto (`IsRevoked` L171-L179, keyed by the key)
+and per host in OpenSSH; x/crypto revokes more, which errs towards not
+`protected`.
+
+Measured: the hashed form `ssh-keygen -H` writes. In `golang:1.27`
+(`OpenSSH_10.0p2 Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm`
+(`OpenSSH_9.2p1 Debian-2+deb12u10`), `--network none`:
+
+```
+ssh-keygen -q -t ed25519 -N "" -f k
+printf "[localhost]:2222 %s\n" "$(cut -d" " -f1,2 k.pub)" > kh
+ssh-keygen -H -f kh                      # exit 0
+cut -d" " -f1 kh | awk -F"|" '{print NF, $2, length($3), length($4)}'
+# 4 1 28 28   (both images)
+ssh-keygen -F "[localhost]:2222" -f kh   # exit 0
+```
+
+Measured: `TestKnownHostsAgainstRealSSH` (`internal/sshcheck/knownhostsrealssh_test.go`)
+gives 53 files to the real client and to pqcheck: the 36 files of
+`TestVerifyKnownHostsFormatRefused` (reviewer's K1, the 28 files the probe
+on 4de1f97 flagged, upper case and leading CR), two NUL and two CR files,
+and 13 controls. Run on 2026-12-04, `--network none`, the test binary
+built with `go test -c`:
+
+| client | ssh refused | pqcheck `protected` among them | controls accepted by both | `@revoked` control |
+|---|---|---|---|---|
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 35 | 0 | 12 of 12 | refused by both |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 35 | 0 | 12 of 12 | refused by both |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 35 | 0 | 12 of 12 | refused by both |
+
+All 40 non-control files are `unknown` with no connection. ssh accepts
+five of them (one upper-case file with an earlier matching line, the two
+NUL files, the CRLF file and the lower-case leading-CR file): the cost of
+the rule. The comparison covers ed25519 host keys and an ed25519 CA,
+IPv4, and ports other than 22; the other key types and IPv6 patterns
+rest on the sources above, not on a run.
 
 ### An unexpanded `~` on Windows (2026-12-04)
 

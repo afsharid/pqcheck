@@ -504,16 +504,27 @@ Limits:
   lists a host key algorithm pqcheck cannot offer (such as
   `sk-ssh-ed25519@openssh.com`) that your ssh may use instead, a hybrid
   result is `unknown` and the evidence names it.
-- OpenSSH matches known_hosts host names in lower case; the library
-  pqcheck uses does not. pqcheck looks the host name and `HostKeyAlias` up
-  lowercased, and a known_hosts file whose unhashed host field holds an
-  upper-case letter makes the result `unknown` before any connection; the
-  message names the file and line. As in OpenSSH, the host field ends at
-  the first space or tab only.
-- OpenSSH reads a known_hosts line only up to a NUL byte; the library
-  pqcheck uses reads past it. A known_hosts file with a NUL byte anywhere,
-  even in a comment ssh would accept, makes the result `unknown` before any
-  connection; the evidence names the file and line.
+- pqcheck looks the host name and `HostKeyAlias` up lowercased, as
+  OpenSSH does, and uses a known_hosts file only when every line has a
+  form that OpenSSH and the library pqcheck uses read the same way
+  (docs/FACTS.md "known_hosts line format"). One line in any other form
+  makes the result `unknown` before any connection; the evidence names the
+  file, the line and the reason. Accepted: empty lines, comments with `#`
+  at the start of the line, and `[marker ]hosts keytype key[ comment]`
+  with single spaces, where the marker is `@cert-authority` or `@revoked`,
+  the key type is a plain `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`,
+  `ssh-rsa`, `sk-ssh-ed25519@openssh.com` or
+  `sk-ecdsa-sha2-nistp256@openssh.com` key in canonical base64, and the
+  host field is either a hashed name exactly as `ssh-keygen -H` writes it
+  or a comma list of lower-case names, IPv4 or IPv6 addresses and `*`/`?`
+  wildcards, each at most 255 bytes, optionally as `[host]:port` with a
+  port other than 22. Files ssh reads but pqcheck refuses, and so report
+  `unknown`: CRLF line ends, tabs or runs of spaces between fields,
+  indented lines, a NUL or other control byte (even in a comment), a
+  UTF-8 BOM, upper case or `!` negation in a host field, `host:port`
+  without brackets, `[host]:22`, `ssh-dss` and certificate key types,
+  non-canonical base64, lines longer than 4096 bytes, and lines x/crypto
+  would skip as unparsable.
 - It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it
@@ -557,11 +568,6 @@ Limits:
   `-o UserKnownHostsFile=...` that a wrapper ssh (given with `--ssh` or
   found on `PATH`) adds itself, and it does not see an edited Git for
   Windows `/etc/fstab` that mounts `/etc` elsewhere (unverified).
-- known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
-  lines it cannot parse. A skipped line (for example an `@revoked` entry in a
-  form it does not read) plays no part in the check. A file with no line it
-  can parse is unreadable, the identity is not checked and a hybrid result is
-  `unknown`.
 - OpenSSH 9.0 to 9.9 put sntrup761 first by default
   (`sntrup761x25519-sha512@openssh.com`, from 9.9 also `sntrup761x25519-sha512`). pqcheck
   cannot run it, so `verify ssh` gives `unknown` with those clients. Check
@@ -927,6 +933,12 @@ The release itself is protected differently:
 - Data already recorded before a fix stays readable to whoever recorded it
   if classical key exchange is broken later. A fix protects what comes
   after it.
+- `verify ssh` reads each known_hosts file once and checks the bytes it
+  read; the library pqcheck uses gets private temporary copies of those
+  bytes, so a file that changes during the run is not read twice. ssh
+  reads the file again when you connect, and a later edit is not covered.
+  A known_hosts file in a form outside the accepted one (see `verify
+  ssh`) gives `unknown`, even when ssh would read it correctly.
 - The Windows build is tested in CI, not on a Windows machine at hand.
 
 ## License
