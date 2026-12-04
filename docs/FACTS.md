@@ -1607,6 +1607,21 @@ with A to Z lowercased, and a known_hosts file it reads whose unhashed host
 field (the first field, or the one after a `@` marker) holds A to Z is
 `unknown` before connecting, the message naming the file and line.
 
+### An unexpanded `~` on Windows (2026-12-04)
+
+`ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key
+sources pqcheck does not read", above), and the user list too when an
+older client prints it so. On Windows the home ssh expands it with is not
+one pqcheck can look up with certainty: in CI run 47161915989 Git for
+Windows' ssh, started from Git's bash with `HOME=D:/a/…`, expanded `~` to
+`/c/Users/runneradmin` (see "CI run 47161915989" above and "Unverified"),
+and Win32-OpenSSH has its own lookup, not read. From round Y (Y6), with
+`scanGOOS` `windows`, a known_hosts path `~` or `~/…` is `unknown` before
+connecting; POSIX is unchanged. The user list Win32-OpenSSH and Git's ssh
+print by default is already expanded (`C:\Users\runneradmin/.ssh/…`,
+`/c/Users/runneradmin/.ssh/…`, above), so the rule touches only a value a
+config sets with `~`.
+
 ### OpenSSL (read and observed 2026-12-03)
 
 Sources:

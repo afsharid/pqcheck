@@ -2,6 +2,7 @@ package sshcheck
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -32,7 +33,13 @@ func TestVerifyKnownHostsTildeIsAccountHome(t *testing.T) {
 	setHOME(t, b)
 	mkfile(t, filepath.Join(a, ".ssh", "revoked"), []byte("@revoked "+s.line()+"\n"))
 	for _, k := range khKeys {
+		before := s.accepted.Load()
 		r := khList(t, s, k.key, kh+" ~/.ssh/revoked", "", false)
+		if runtime.GOOS == "windows" {
+			// Y6: on Windows "~" is unknown before connecting.
+			wantNoConnection(t, k.key, s, before, r)
+			continue
+		}
 		if r.f.Status == finding.Protected || !strings.Contains(r.f.Evidence, "@revoked") {
 			t.Errorf("%s: status %s, evidence %q; want not protected and the revocation in the evidence", k.key, r.f.Status, r.f.Evidence)
 		}
@@ -65,7 +72,13 @@ func TestVerifyKnownHostsTildeDefaultPair(t *testing.T) {
 	setHOME(t, a)
 	for _, k := range khKeys {
 		mkfile(t, filepath.Join(a, ".ssh", k.name), []byte(s.line()+"\n"))
+		before := s.accepted.Load()
 		r := khList(t, s, k.key, "~/.ssh/"+k.name+" ~/.ssh/"+k.name+"2", "", false)
+		if runtime.GOOS == "windows" {
+			// Y6: on Windows "~" is unknown before connecting.
+			wantNoConnection(t, k.key, s, before, r)
+			continue
+		}
 		if r.f.Status != finding.Protected || r.dials != 1 {
 			t.Errorf("%s: status %s, dials %d, detail %q; want protected", k.key, r.f.Status, r.dials, r.f.Detail)
 		}

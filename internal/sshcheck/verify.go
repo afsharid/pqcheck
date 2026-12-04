@@ -140,13 +140,21 @@ type knownHosts struct {
 // may open, or says why it does not (a clause after the path). A leading
 // "~" or "~/" is the account's home directory (lookupAccountHome), which
 // ssh expands it to (tilde_expand_paths, docs/FACTS.md), never $HOME;
-// "~user" and Windows' "~\" are not expanded. On Windows the result takes
+// "~user" and Windows' "~\" are not expanded, and on Windows "~" and "~/"
+// are refused. On Windows the result takes
 // the forms of scanner.localPath; a path starting with two slashes can
 // name a network share and is refused. The result must be absolute; a
 // relative path is never opened.
 func knownHostsPath(c Client, p string) (string, string) {
 	const unmapped = "is not an absolute path pqcheck can map"
 	if p == "~" || strings.HasPrefix(p, "~/") {
+		if scanGOOS == "windows" {
+			// Win32-OpenSSH and Git for Windows' MSYS ssh each expand "~"
+			// to a home directory of their own, and Git's ssh was seen
+			// expanding it to another home than $HOME (docs/FACTS.md,
+			// "An unexpanded ~ on Windows").
+			return "", "starts with ~, which ssh on Windows expands to a home directory pqcheck does not look up"
+		}
 		home, err := lookupAccountHome()
 		if err != nil {
 			return "", fmt.Sprintf("starts with ~, which ssh expands to the account's home directory, and pqcheck cannot look that up (%v)", err)

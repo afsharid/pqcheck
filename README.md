@@ -540,6 +540,8 @@ Limits:
   account's home directory from the account database, which ssh expands
   it to, never `$HOME`; when pqcheck cannot look that up the result is
   `unknown` before any connection, and `~user` is `unknown` too. On
+  Windows a `~` path is `unknown` before any connection, because ssh
+  there may expand it to a home pqcheck does not look up. On
   Windows, a POSIX path from Git for Windows' ssh is read under its
   install directory only below `/etc/ssh/`; any other `/...` path that is
   not a drive (`/c/...`) is `unknown` before any connection, because ssh
