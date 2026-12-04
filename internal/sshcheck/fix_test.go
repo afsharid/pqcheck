@@ -200,7 +200,7 @@ func tree(t *testing.T, dir string) string {
 	return b.String()
 }
 
-// roundtrip runs audit unprotected -> fix --apply -> audit protected ->
+// roundtrip runs audit unprotected -> fix --apply -> audit capable ->
 // fix --undo -> the home byte for byte as before.
 func roundtrip(t *testing.T, home string, fx Fixer, out *strings.Builder) []byte {
 	t.Helper()
@@ -212,12 +212,17 @@ func roundtrip(t *testing.T, home string, fx Fixer, out *strings.Builder) []byte
 	if code := fx.Apply(ctx); code != FixExitOK {
 		t.Fatalf("apply exit %d:\n%s", code, out)
 	}
+	for _, want := range []string{"after:   [capable]", "(capable); to prove what a host negotiates, run `pqcheck verify ssh <host>`"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("apply output lacks %q:\n%s", want, out)
+		}
+	}
 	cfg := filepath.Join(home, ".ssh", "config")
 	if fx.ConfigFile != "" {
 		cfg = fx.ConfigFile
 	}
 	written, _ := os.ReadFile(cfg)
-	if s := status(t, fx); s != finding.Protected {
+	if s := status(t, fx); s != finding.Capable {
 		t.Fatalf("after apply: %s\n%s", s, out)
 	}
 	if code := fx.Undo(ctx); code != FixExitOK {
@@ -552,13 +557,18 @@ func TestFixFakeRefusedForms(t *testing.T) {
 	}
 }
 
-// FAKE ssh. Already protected: nothing to do, exit 0, nothing written.
+// FAKE ssh. Already capable: nothing to do, exit 0, nothing written.
 func TestFixFakeNothingToDo(t *testing.T) {
 	home, fx, out := oneFake(t)
 	writeCfg(t, home, "KexAlgorithms mlkem768x25519-sha256\n")
 	before := tree(t, home)
 	if code := fx.Apply(context.Background()); code != FixExitOK || tree(t, home) != before || !strings.Contains(out.String(), "no change") {
 		t.Fatalf("exit %d\n%s", code, out)
+	}
+	for _, want := range []string{"before:  [capable]", "already set to offer a hybrid exchange first (capable)", "pqcheck verify ssh <host>"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -702,7 +712,7 @@ func TestFixOrderTableWhenNoBuiltin(t *testing.T) {
 
 // (d) Two clients read one file. The candidates are the hybrids both list;
 // the order is the built-in default of the first unprotected one (here the
-// second: the first is protected by its own default).
+// second: the first is capable by its own default).
 func TestFixOrderSharedFile(t *testing.T) {
 	a := &fakeClient{
 		list:  []string{"curve25519-sha256", mlkem, sntrup, mlkemP},

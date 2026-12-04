@@ -647,7 +647,7 @@ func discard(m manifest, target, recPath string) error {
 }
 
 // confirm asks the clients, after the write: each must report reading the
-// target, report protected, and give every named host with settings of its
+// target, report capable, and give every named host with settings of its
 // own the order it had before.
 func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, error) {
 	var after []finding.Finding
@@ -664,7 +664,7 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, erro
 		}
 		f := auditClient(ctx, c, opts)
 		after = append(after, f)
-		if f.Status != finding.Protected {
+		if f.Status != finding.Capable {
 			return after, fmt.Errorf("%s now reports %s (%s)", c, f.Status, firstNonEmpty(f.Evidence, f.Detail))
 		}
 		for h, before := range p.hosts[c] {
@@ -760,6 +760,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 		} else {
 			fmt.Fprintf(fx.Out, "  written; pqcheck created %s (no backup: there was no file)\n", p.Target)
 		}
+		fmt.Fprintln(fx.Out, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint)
 		fmt.Fprintln(fx.Out, "  undo with: pqcheck fix --undo")
 	}
 	fx.footer()

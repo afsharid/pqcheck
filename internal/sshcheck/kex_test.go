@@ -29,7 +29,7 @@ func TestClassify(t *testing.T) {
 			// Observed with `ssh -F /dev/null -G` on OpenSSH 10.5.
 			name: "openssh 10 default puts hybrid first",
 			sshG: "kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\n",
-			want: finding.Protected,
+			want: finding.Capable,
 		},
 		{
 			name: "old client offers no hybrid",
@@ -48,8 +48,8 @@ func TestClassify(t *testing.T) {
 			if got.Status != c.want {
 				t.Fatalf("status = %q, want %q (finding: %+v)", got.Status, c.want, got)
 			}
-			if got.Status == finding.Protected && got.Evidence == "" {
-				t.Fatal("protected finding carries no evidence")
+			if got.Status == finding.Capable && got.Evidence == "" {
+				t.Fatal("capable finding carries no evidence")
 			}
 		})
 	}
@@ -339,7 +339,7 @@ func TestClassifyEvidenceAndFix(t *testing.T) {
 			[]string{"mlkem768x25519-sha256", "curve25519-sha256"},
 			"first preference: mlkem768x25519-sha256; effective order: mlkem768x25519-sha256,curve25519-sha256",
 			"",
-			finding.Protected,
+			finding.Capable,
 		},
 	}
 	for _, c := range cases {

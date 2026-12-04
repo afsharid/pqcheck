@@ -41,8 +41,8 @@ func TestFixRealSSHRoundTrip(t *testing.T) {
 					roundtrip(t, dir, fx, out)
 					t.Log(out.String())
 					// The named host kept its own order while the default changed.
-					if strings.Contains(body, "pqcheck-named") && !strings.Contains(out.String(), "after:   [protected]") {
-						t.Errorf("no protected result:\n%s", out)
+					if strings.Contains(body, "pqcheck-named") && !strings.Contains(out.String(), "after:   [capable]") {
+						t.Errorf("no capable result:\n%s", out)
 					}
 				})
 			}
