@@ -190,6 +190,8 @@ func TestWGAbsent(t *testing.T) {
 		{"windows", "/Program Files/WireGuard", "/Program Files", false},
 		{"windows", "", "", false},
 		{"windows", "", "Program Files", false},
+		// No install places are known on another system: never absent.
+		{"freebsd", "", "", false},
 	} {
 		f := &fake{}
 		s := sys(t, c.goos, f, true)

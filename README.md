@@ -297,7 +297,8 @@ Each finding below without an automatic fix links its guide in
   Windows). On Linux it also needs `/etc/wireguard`, `/run/wireguard` and
   `/var/run/wireguard` not to exist (looked at, never listed or read) and
   no interface in `/sys/class/net` whose `uevent` has
-  `DEVTYPE=wireguard`; a place that cannot be read stays counted.
+  `DEVTYPE=wireguard`; a place that cannot be read stays counted. On any
+  other system no `wg` is never absent.
   [Guide](docs/guides/wireguard.md).
 - `disk.filevault`, `disk.bitlocker`, `disk.luks`: whether the system
   volume is encrypted, from `/usr/bin/fdesetup status` (macOS),

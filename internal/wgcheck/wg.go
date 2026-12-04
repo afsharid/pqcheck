@@ -173,7 +173,7 @@ const (
 // %ProgramFiles% on Windows, which must then be an absolute path). On
 // Linux linuxDirs are Missing, netDir lists without error and no
 // interface's uevent has devType. Any error other than "does not exist"
-// is no observation.
+// is no observation, and so is any other system.
 func absent(s machine.System) bool {
 	if !machine.AbsentOnPath(s, "wg") {
 		return false
@@ -187,7 +187,9 @@ func absent(s machine.System) bool {
 	case "linux":
 		return noLinuxWG(s)
 	}
-	return true
+	// pqcheck knows no install places on other systems, so no PATH
+	// without wg there is an observation that WireGuard is not installed.
+	return false
 }
 
 func noLinuxWG(s machine.System) bool {

@@ -2518,7 +2518,8 @@ Per check:
   `/var/run/wireguard` Missing (stat only, never listed), and
   `/sys/class/net` listed without error with no `<interface>/uevent`
   holding the line `DEVTYPE=wireguard` (a `uevent` that does not exist is
-  skipped; any other read error keeps it counted).
+  skipped; any other read error keeps it counted). On any other system
+  never: pqcheck knows no install places there.
 - browsers: never. No browser in the known places is the absence of a
   whole class, and a browser outside them (or Safari on macOS) is not
   ruled out, so `browser.none` always counts.
