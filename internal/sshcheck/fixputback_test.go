@@ -195,3 +195,28 @@ func TestFixFakeUndoReplaceKeptNamesNotRestored(t *testing.T) {
 		t.Logf("output:\n%s", out)
 	}
 }
+
+// FAKE ssh, every system, the Windows style. G3 of round S: --undo's
+// ReplaceFileW fails part way. The CHECK line names the backup --apply
+// made, the file to restore from by hand, with the undo record.
+func TestFixFakeUndoPartialNamesBackup(t *testing.T) {
+	windowsStyle(t)
+	_, _, bdir, fx, out, _ := appliedOnce(t)
+	rec, bak := onlyRecord(t, bdir)
+	onReplaceWith(t, moveAway(func(backup string) {
+		os.WriteFile(backup, []byte(raced), 0o600)
+	}))
+	out.Reset()
+	if code := fx.Undo(context.Background()); code != FixExitFileOp {
+		t.Errorf("exit %d, want %d", code, FixExitFileOp)
+	}
+	line := ""
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.Contains(l, "CHECK") && strings.Contains(l, "restoring failed") {
+			line = l
+		}
+	}
+	if line == "" || !strings.Contains(line, "the backup is "+bak) || !strings.Contains(line, rec) {
+		t.Errorf("the CHECK line does not name the backup %s and the record:\n%s", bak, out)
+	}
+}
