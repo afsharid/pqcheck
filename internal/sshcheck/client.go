@@ -48,6 +48,7 @@ type Client struct {
 	Proxy            string // proxyjump or proxycommand, if set
 	// Host key rules OpenSSH applies that pqcheck checks too.
 	RevokedHostKeys       string   // revokedhostkeys, "none" or a path
+	KnownHostsCommand     string   // knownhostscommand, "none" or a command pqcheck never runs
 	RequiredRSASize       int      // requiredrsasize, 0 if absent
 	CASignatureAlgorithms []string // casignaturealgorithms, nil if absent
 	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
@@ -318,6 +319,8 @@ func ParseG(out string) Client {
 			c.GlobalKnownHosts = knownHostsList(rawValue(line))
 		case "revokedhostkeys":
 			c.RevokedHostKeys = value
+		case "knownhostscommand":
+			c.KnownHostsCommand = value
 		case "requiredrsasize":
 			c.RequiredRSASize, _ = strconv.Atoi(value)
 		case "casignaturealgorithms":

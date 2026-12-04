@@ -417,10 +417,28 @@ func applyHostKeyRules(c Client, key ssh.PublicKey, hc hostCheck) hostCheck {
 			}
 		}
 	}
-	if hc.state == khMatch && c.RevokedHostKeys != "" && !strings.EqualFold(c.RevokedHostKeys, "none") {
-		return hostCheck{khUnchecked, hc.note + "; RevokedHostKeys is set; pqcheck does not read it"}
+	if hc.state == khMatch {
+		for _, u := range unreadHostKeySources {
+			if v := u.value(c); v != "" && !strings.EqualFold(v, "none") {
+				return hostCheck{khUnchecked, hc.note + "; " + u.note}
+			}
+		}
 	}
 	return hc
+}
+
+// unreadHostKeySources are the ssh -G settings that give ssh host keys, or
+// revoke them, from a source pqcheck does not read. With one set (not
+// empty, not "none"), a key known_hosts matches is not enough for
+// protected: the source may revoke it or record another (docs/FACTS.md,
+// "Host key sources pqcheck does not read"). pqcheck never runs
+// KnownHostsCommand and prints neither value.
+var unreadHostKeySources = []struct {
+	value func(Client) string
+	note  string
+}{
+	{func(c Client) string { return c.RevokedHostKeys }, "RevokedHostKeys is set; pqcheck does not read it"},
+	{func(c Client) string { return c.KnownHostsCommand }, "KnownHostsCommand is set; pqcheck does not run it"},
 }
 
 // keyTypeOf maps a host key algorithm to the key type known_hosts stores.

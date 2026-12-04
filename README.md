@@ -486,8 +486,10 @@ Limits:
 - Host key rules pqcheck applies: known_hosts (read only), `@cert-authority`,
   `@revoked`, `HostKeyAlias`, `RequiredRSASize` and `CASignatureAlgorithms`.
   With `RevokedHostKeys` set, a hybrid result is `unknown`, because pqcheck
-  does not read that file. Rules it does not apply: `CheckHostIP`,
-  `KnownHostsCommand`, `VerifyHostKeyDNS`.
+  does not read that file; with `KnownHostsCommand` set it is `unknown` too,
+  because pqcheck never runs that command, which may revoke the key or
+  record another. Rules it does not apply: `CheckHostIP`,
+  `VerifyHostKeyDNS`.
 - It connects directly to the host name and port from `ssh -G`, even when your
   config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
   server only.

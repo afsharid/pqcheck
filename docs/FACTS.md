@@ -1434,6 +1434,36 @@ and, through `Resolve` with a fake ssh, in
 `internal/sshcheck/knownhostslist_test.go`; not observed with a real
 client connecting from a home with a space.
 
+### Host key sources pqcheck does not read (read and observed 2026-12-04)
+
+`unreadHostKeySources` (`internal/sshcheck/verify.go`) lists the `ssh -G`
+settings that let ssh refuse, or record another, host key from a source
+pqcheck does not read. With one set (not empty, not `none`) a key that
+known_hosts matches leaves the result `unknown`, never `protected`.
+pqcheck never runs a command from them and prints neither value.
+
+| `ssh -G` key | Source | pqcheck's note |
+|---|---|---|
+| `revokedhostkeys` | "Keys listed in this file will be refused for host authentication" ([ssh_config.5 L1846-L1848 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1846-L1848)) | `RevokedHostKeys is set; pqcheck does not read it` |
+| `knownhostscommand` | "a command to use to obtain a list of host keys, in addition to those listed in UserKnownHostsFile and GlobalKnownHostsFile … in identical format to the usual files" ([ssh_config.5 L1338-L1349](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1338-L1349)) | `KnownHostsCommand is set; pqcheck does not run it` |
+
+Observed 2026-12-04, Docker `--network none`, in
+`buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
+(`OpenSSH_10.0p2`), the server a one-connection x/crypto SSH server run
+as `ProxyCommand`, its key in `UserKnownHostsFile /tmp/kh`: with
+`KnownHostsCommand /bin/cat /tmp/rev` and an `@revoked` line for the key in
+`/tmp/rev`, `ssh -G` prints `knownhostscommand /bin/cat /tmp/rev` and ssh
+prints `WARNING: REVOKED HOST KEY DETECTED!` and
+`Host key verification failed.`; without the setting `ssh -G` prints no
+`knownhostscommand` line and ssh goes on to authentication. Before round X
+(X3) pqcheck ignored `knownhostscommand` and gave `protected`.
+
+Not in the table, unverified: `CheckHostIP yes` makes ssh look up the
+server's address in known_hosts too (and run `KnownHostsCommand` once
+more, L1355-L1360 above), and pqcheck does not; whether a differing or
+revoked address entry makes ssh refuse a key the host name entry matches
+was not observed.
+
 ### OpenSSL (read and observed 2026-12-03)
 
 Sources:
