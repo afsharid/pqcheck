@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -33,7 +34,26 @@ func TestMain(m *testing.M) {
 		childMain()
 		os.Exit(99) // main exits; this is not reached
 	}
+	defaultSignalsForChildren()
 	os.Exit(m.Run())
+}
+
+// defaultSignalsForChildren makes every child start with SIGINT, SIGTERM
+// and SIGHUP at their default action, as in a shell a user types pqcheck
+// into, whatever this test process inherited: nohup ignores SIGHUP, and a
+// shell ignores SIGINT in a background job. An ignored signal stays
+// ignored across exec, a caught one is reset to the default, and Notify
+// turns an ignored signal into a caught one (os/signal). This process
+// keeps its own behaviour: on the first such signal it undoes Notify,
+// which restores what it inherited, and sends the signal to itself again.
+func defaultSignalsForChildren() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		s := <-ch
+		signal.Reset(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		syscall.Kill(os.Getpid(), s.(syscall.Signal))
+	}()
 }
 
 // childMain is the pqcheck child: real main(), with every check that could
