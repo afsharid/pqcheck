@@ -127,6 +127,9 @@ type knownHosts struct {
 	cb   ssh.HostKeyCallback
 	note string // why cb is nil
 	name string // the name looked up, as OpenSSH does
+	// fail, when set, says why pqcheck cannot tell which known_hosts files
+	// the client reads; the result is unknown and nothing is contacted.
+	fail string
 }
 
 func expandHome(p string) string {
@@ -136,6 +139,24 @@ func expandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// knownHostsPath maps a known_hosts path from ssh -G to one this process
+// may open: "~" expanded and, on Windows, the forms of scanner.localPath. A
+// path starting with two slashes on Windows can name a network share and is
+// refused. The result must be absolute; a relative path is never opened.
+func knownHostsPath(c Client, p string) (string, bool) {
+	p = expandHome(p)
+	if scanGOOS == "windows" {
+		if len(p) >= 2 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\') {
+			return "", false
+		}
+		var ok bool
+		if p, ok = (&scanner{sshPath: c.sshPath}).localPath(p); !ok {
+			return "", false
+		}
+	}
+	return p, filepath.IsAbs(p)
 }
 
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
@@ -149,9 +170,31 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		if strings.Contains(p, "%") || strings.EqualFold(p, "none") {
 			continue
 		}
-		p = expandHome(p)
-		if _, err := os.Stat(p); err == nil {
-			files = append(files, p)
+		local, ok := knownHostsPath(c, p)
+		if !ok {
+			kh.fail = fmt.Sprintf("the known_hosts path %q is not an absolute path pqcheck can map, so pqcheck does not open it", p)
+			return kh
+		}
+		fi, err := os.Stat(local)
+		if strings.Contains(p, " ") {
+			// Rejoined from parts ssh -G split at spaces (knownHostsList):
+			// it must be a file pqcheck can open, or the join was a guess.
+			if err == nil && !fi.Mode().IsRegular() {
+				err = errors.New("not a regular file")
+			}
+			if err == nil {
+				var fh *os.File
+				if fh, err = os.Open(local); err == nil {
+					fh.Close()
+				}
+			}
+			if err != nil {
+				kh.fail = fmt.Sprintf("the known_hosts path %q, rejoined from parts ssh -G split at spaces, cannot be read (%v)", p, err)
+				return kh
+			}
+		}
+		if err == nil {
+			files = append(files, local)
 		}
 	}
 	if len(files) == 0 {
@@ -313,6 +356,10 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	}
 
 	kh := loadKnownHosts(c, hostname, port)
+	if kh.fail != "" {
+		f.Detail = kh.fail + "; it connected nowhere"
+		return f
+	}
 	hostKeys := hostKeyOrder(c.HostKeys, kh.knownTypes())
 	if len(c.HostKeys) > 0 && len(hostKeys) == 0 {
 		// An empty list would mean the x/crypto default, which this

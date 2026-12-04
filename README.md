@@ -444,6 +444,11 @@ Limits:
   signed it (golang.org/x/crypto checks the signature, principal and validity
   period). Without such a line the identity is not checked and a hybrid result
   stays `unknown`.
+- ssh prints the known_hosts paths joined by spaces, unquoted. pqcheck
+  joins a part that does not start a path to the one before it, so a path
+  with a space is read as one. A path that is not absolute is never opened,
+  and it, or a rejoined path that is missing or unreadable, makes the result
+  `unknown` before any connection.
 - known_hosts is read with golang.org/x/crypto's `knownhosts`, which skips
   lines it cannot parse. A skipped line (for example an `@revoked` entry in a
   form it does not read) plays no part in the check. A file with no line it

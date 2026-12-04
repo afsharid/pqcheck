@@ -49,6 +49,9 @@ type Client struct {
 	RevokedHostKeys       string   // revokedhostkeys, "none" or a path
 	RequiredRSASize       int      // requiredrsasize, 0 if absent
 	CASignatureAlgorithms []string // casignaturealgorithms, nil if absent
+	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
+	// of Git for Windows' ssh (scanner.localPath).
+	sshPath string
 }
 
 var (
@@ -211,10 +214,45 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 		}
 	}
 	c := ParseG(string(o))
+	c.sshPath = path
 	if len(c.Kex) == 0 {
 		return c, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
 	return c, nil
+}
+
+// knownHostsList splits a UserKnownHostsFile or GlobalKnownHostsFile value
+// as `ssh -G` prints it: the paths joined by one space, unquoted, so a path
+// with a space in it splits on Fields (docs/FACTS.md "A home path with a
+// space"). A part that does not start a path (startsPath) is joined to the
+// one before it with one space. A first part that does not start a path
+// stays on its own; loadKnownHosts refuses it.
+func knownHostsList(value string) []string {
+	var out []string
+	for _, p := range strings.Fields(value) {
+		if len(out) > 0 && !startsPath(p) {
+			out[len(out)-1] += " " + p
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// startsPath reports whether p can begin one known_hosts path: "~", a
+// "%" token, "none", or an absolute path. On Windows that is a drive path,
+// a path from the root, Win32-OpenSSH's "__PROGRAMDATA__" form or the POSIX
+// form of Git for Windows' ssh (scanner.localPath).
+func startsPath(p string) bool {
+	switch {
+	case strings.HasPrefix(p, "~"), strings.HasPrefix(p, "%"), strings.EqualFold(p, "none"):
+		return true
+	case scanGOOS != "windows":
+		return strings.HasPrefix(p, "/")
+	}
+	const pd = "__PROGRAMDATA__"
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || isDrivePath(p) ||
+		len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd)
 }
 
 // ParseG parses `ssh -G` output. It accepts LF and CRLF line endings.
@@ -243,9 +281,9 @@ func ParseG(out string) Client {
 		case "hostkeyalias":
 			c.HostKeyAlias = value
 		case "userknownhostsfile":
-			c.UserKnownHosts = strings.Fields(value)
+			c.UserKnownHosts = knownHostsList(value)
 		case "globalknownhostsfile":
-			c.GlobalKnownHosts = strings.Fields(value)
+			c.GlobalKnownHosts = knownHostsList(value)
 		case "revokedhostkeys":
 			c.RevokedHostKeys = value
 		case "requiredrsasize":

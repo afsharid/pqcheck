@@ -1256,9 +1256,19 @@ user, `TestClientHomeRealSSH` logged
 passed on both images. A Windows home with a space was not seen on a real
 runner; `TestDefaultKnownHosts` checks the string form only.
 
-Not changed: `verify` still splits `userknownhostsfile` on white space
-(`ParseG`), so with such a home it finds no known_hosts file and reports
-the host key as not checked, never as checked.
+`verify` (review 1, item 8): `ParseG` splits `userknownhostsfile` and
+`globalknownhostsfile` on white space, then joins a part that does not
+start a path (`~`, a `%` token, `none`, `/`; on Windows also a drive path,
+`\`, `__PROGRAMDATA__`) to the one before it with one space
+(`knownHostsList`, `internal/sshcheck/client.go`). A run of several spaces
+becomes one. A path that is not absolute after `~` expansion and, on
+Windows, `localPath` mapping is never opened and makes the result
+`unknown` before any connection; so does a rejoined path that is missing or
+cannot be opened. With the default `A A2` form and no `known_hosts2`, a
+home with a space therefore gives `unknown`. Checked by
+`TestParseGKnownHostsRejoinsSpaces` (string forms above) and the
+loopback tests in `internal/sshcheck/knownhostspath_test.go`; not
+observed with a real client on a home with a space.
 
 ### OpenSSL (read and observed 2026-12-03)
 
