@@ -82,6 +82,11 @@ func TestHomeMismatchSeveralHomes(t *testing.T) {
 				t.Errorf("HOME=%s: %q lacks %q", env, msg, want)
 			}
 		}
+		// S8 of round S: HOME can name only one of the homes, so a
+		// different HOME for every client is no way out; only --ssh is.
+		if strings.Contains(msg, "run it again with HOME set to") {
+			t.Errorf("HOME=%s: %q suggests a HOME for all the clients", env, msg)
+		}
 	}
 }
 
