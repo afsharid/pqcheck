@@ -382,7 +382,7 @@ func TestFixFakeConfirmCatchesExcludedHost(t *testing.T) {
 	writeCfg(t, home, "Host * !ad\n    KexAlgorithms ^mlkem768x25519-sha256\n")
 	p := FixPlan{Target: filepath.Join(home, ".ssh", "config"), Clients: fx.Clients,
 		defaults: map[string][]string{fx.Clients[0]: classicalFirst},
-		hosts:   map[string]map[string][]string{fx.Clients[0]: {"ad": classicalFirst}},
+		hosts:    map[string]map[string][]string{fx.Clients[0]: {"ad": classicalFirst}},
 	}
 	if _, err := fx.confirm(context.Background(), p); err == nil || !strings.Contains(err.Error(), "host ad") {
 		t.Fatalf("confirm: %v", err)
