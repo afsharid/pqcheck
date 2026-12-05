@@ -628,13 +628,20 @@ func TestDupKeysRealSSH(t *testing.T) {
 // environment envT does not set. On Windows variable names are
 // case-insensitive, so Path covers PATH.
 func droppedEnv(envT, environ []string, goos string) []string {
+	key := func(kv string) string {
+		k := strings.SplitN(kv, "=", 2)[0]
+		if goos == "windows" {
+			k = strings.ToUpper(k)
+		}
+		return k
+	}
 	set := map[string]bool{}
 	for _, kv := range envT {
-		set[strings.SplitN(kv, "=", 2)[0]] = true
+		set[key(kv)] = true
 	}
 	var dropped []string
 	for _, kv := range environ {
-		if k := strings.SplitN(kv, "=", 2)[0]; !set[k] {
+		if !set[key(kv)] {
 			dropped = append(dropped, kv)
 		}
 	}
