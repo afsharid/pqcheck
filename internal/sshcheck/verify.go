@@ -31,6 +31,10 @@ const (
 	verifyID = "ssh.verify"
 	// clientVersion names pqcheck honestly in the server's log.
 	clientVersion = "SSH-2.0-pqcheck"
+	// hostIdentityNote marks every verify ssh finding: pqcheck measures
+	// the key exchange only; it reads no known_hosts file and verifies
+	// no host key.
+	hostIdentityNote = "not checked; pqcheck reads no known_hosts file and verifies no host key"
 )
 
 // libsshCurve25519 is accepted by golang.org/x/crypto/ssh (kex.go line 456 in
@@ -87,7 +91,7 @@ func verifyTitle(host string) string { return "SSH key exchange with " + host }
 // `ssh -G` and then runs VerifyClient. Without an ssh client the user's
 // order is unknown, so it returns unknown and connects nowhere.
 func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
-	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown}
+	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown, HostIdentity: hostIdentityNote}
 	path := v.SSH
 	var err error
 	if path == "" {
@@ -770,7 +774,7 @@ func badHostName(h string) string {
 // judges the negotiated algorithm X against the skipped names P that come
 // before it in the client's order.
 func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) finding.Finding {
-	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown}
+	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown, HostIdentity: hostIdentityNote}
 	if why := badHostName(c.Hostname); why != "" {
 		f.Evidence = fmt.Sprintf("the host name %q %s", c.Hostname, why)
 		f.Detail = f.Evidence + "; pqcheck dials only a name it would write itself, so it connected nowhere"

@@ -53,6 +53,7 @@ func Render(w io.Writer, findings []finding.Finding, format Format) error {
 		field(&b, "client", f.Client)
 		field(&b, "version", f.Version)
 		field(&b, "detail", f.Detail)
+		field(&b, "identity", f.HostIdentity)
 		field(&b, "fix", f.Fix)
 	}
 	_, err := io.WriteString(w, b.String())

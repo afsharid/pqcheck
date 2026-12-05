@@ -152,6 +152,24 @@ func TestVerifySSHArgs(t *testing.T) {
 	}
 }
 
+// Every verify ssh finding names how the host identity was treated, as an
+// `identity:` line in text output and a `host_identity` field in JSON.
+func TestVerifySSHStatesHostIdentity(t *testing.T) {
+	old := verifySSH
+	t.Cleanup(func() { verifySSH = old })
+	verifySSH = func(_ context.Context, _, _ string, _ io.Writer) finding.Finding {
+		return finding.Finding{ID: "ssh.verify", Status: finding.Unknown, HostIdentity: "not checked; pqcheck reads no known_hosts file and verifies no host key"}
+	}
+	code, out, _ := runArgs("verify", "ssh", "github.com")
+	if code != 4 || !strings.Contains(out, "  identity: ") {
+		t.Errorf("text output: exit %d, %q", code, out)
+	}
+	code, out, _ = runArgs("verify", "ssh", "--json", "github.com")
+	if code != 4 || !strings.Contains(out, `"host_identity"`) {
+		t.Errorf("JSON output: exit %d, %q", code, out)
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

@@ -141,6 +141,9 @@ func verifyWith(t *testing.T, s *testServer, c Client, canRun func(string) bool)
 	if r.f.Status == finding.Protected && r.f.Evidence == "" {
 		t.Error("protected finding carries no evidence")
 	}
+	if r.f.HostIdentity == "" {
+		t.Error("verify finding carries no host_identity")
+	}
 	return r
 }
 
@@ -386,7 +389,7 @@ func TestVerifyWithoutSSHConnectsNowhere(t *testing.T) {
 		t.Fatal("dialled without a client order")
 		return nil, nil
 	}}
-	if f := v.Verify(context.Background(), "github.com"); f.Status != finding.Unknown {
+	if f := v.Verify(context.Background(), "github.com"); f.Status != finding.Unknown || f.HostIdentity == "" {
 		t.Fatalf("got %+v", f)
 	}
 	if log.Len() != 0 {

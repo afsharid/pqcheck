@@ -84,7 +84,7 @@ func TestTextEscapesInvisibleFormat(t *testing.T) {
 func TestTextEscapesEveryField(t *testing.T) {
 	const evil = "x\x1b[2J\u202e\n[protected] forged"
 	f := finding.Finding{ID: "x", Status: finding.Unknown,
-		Title: evil, Evidence: evil, Client: evil, Version: evil, Detail: evil, Fix: evil}
+		Title: evil, Evidence: evil, Client: evil, Version: evil, Detail: evil, HostIdentity: evil, Fix: evil}
 	var b bytes.Buffer
 	if err := Render(&b, []finding.Finding{f}, Text); err != nil {
 		t.Fatal(err)
@@ -94,8 +94,8 @@ func TestTextEscapesEveryField(t *testing.T) {
 		t.Errorf("raw ESC or U+202E in text output:\n%q", out)
 	}
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 6 {
-		t.Errorf("%d lines, want 6 (title and five fields):\n%s", len(lines), out)
+	if len(lines) != 7 {
+		t.Errorf("%d lines, want 7 (title and six fields):\n%s", len(lines), out)
 	}
 	for _, l := range lines {
 		if strings.HasPrefix(l, "[protected]") {
@@ -111,7 +111,7 @@ func TestTextEscapesEveryField(t *testing.T) {
 // the finding held.
 func TestJSONWithControlsStaysValid(t *testing.T) {
 	const v = "a\x1b[31m\x7f\u009b\u202e\n\u2028b"
-	f := finding.Finding{ID: "x", Title: v, Status: finding.Unknown, Evidence: v, Client: v, Version: v, Detail: v, Fix: v}
+	f := finding.Finding{ID: "x", Title: v, Status: finding.Unknown, Evidence: v, Client: v, Version: v, Detail: v, HostIdentity: v, Fix: v}
 	var b bytes.Buffer
 	if err := Render(&b, []finding.Finding{f}, JSON); err != nil {
 		t.Fatal(err)
