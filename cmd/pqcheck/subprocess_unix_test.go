@@ -13,12 +13,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -26,6 +31,8 @@ import (
 	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"golang.org/x/crypto/ssh"
+
 	"github.com/afsharid/pqcheck/internal/sshcheck"
 )
 
@@ -69,7 +76,9 @@ func childMain() {
 	}
 	p := finding.Finding{ID: "stub", Title: "stub", Status: finding.Protected, Evidence: "stub evidence"}
 	auditChecks = func(context.Context) []finding.Finding { return []finding.Finding{p} }
-	verifySSH = func(context.Context, string, string, io.Writer) finding.Finding { return p }
+	if os.Getenv("PQFAKE_REAL_VERIFY") == "" {
+		verifySSH = func(context.Context, string, string, io.Writer) finding.Finding { return p }
+	}
 	verifyTLS = func(context.Context, string, io.Writer) finding.Finding { return p }
 	main()
 }
@@ -99,6 +108,17 @@ wait_at() {
 case "$1" in
 -V)
 	echo "$rel" >&2
+	exit 0 ;;
+-v)
+	# -v -G <host>: the verify answer. Reports the account's real user
+	# config (PQFAKE_REPORT) when given, which is the file the prescan
+	# requires reported; PQFAKE_G_HOST/PQFAKE_G_PORT point at the test
+	# server pqcheck then dials itself.
+	echo "$rel" >&2
+	if [ -n "$PQFAKE_REPORT" ]; then
+		printf 'debug1: Reading configuration data %s\n' "$PQFAKE_REPORT" >&2
+	fi
+	printf 'hostname %s\nport %s\nkexalgorithms %s\n' "${PQFAKE_G_HOST:-127.0.0.1}" "$PQFAKE_G_PORT" "$deflt"
 	exit 0 ;;
 -Q)
 	wait_at plan
@@ -436,5 +456,109 @@ func TestApplySignalBeforeWrite(t *testing.T) {
 				t.Fatalf("backup or record made: %q", b)
 			}
 		})
+	}
+}
+
+// listenSSH starts a real SSH server on 127.0.0.1 offering the given key
+// exchanges, for a pqcheck child process to dial, and returns its port.
+func listenSSH(t *testing.T, kex ...string) string {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		Config:       ssh.Config{KeyExchanges: kex},
+		NoClientAuth: true,
+	}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+				if sc, _, _, err := ssh.NewServerConn(c, cfg); err == nil {
+					sc.Close()
+				}
+			}()
+		}
+	}()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+// B-08: through the real verifySSH — the child runs sshcheck.Verifier
+// against a fake ssh client and an in-memory test server — every verify
+// ssh result still carries host identity: `identity:` as its own line
+// after `detail:` in text, and a non-empty `host_identity` in JSON.
+func TestVerifySSHRealPathStatesIdentity(t *testing.T) {
+	c := newChild(t)
+	u, err := user.Current()
+	if err != nil {
+		t.Skipf("no account home: %v", err)
+	}
+	report := filepath.Join(u.HomeDir, ".ssh", "config")
+	if _, err := os.Stat(report); err != nil {
+		report = ""
+	}
+	verify := func(t *testing.T, env []string, args ...string) (int, string, string) {
+		t.Helper()
+		cmd := c.cmd(append([]string{"PQFAKE_REAL_VERIFY=1", "PQFAKE_REPORT=" + report}, env...), args...)
+		var out, serr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &serr
+		err := cmd.Run()
+		return exitOf(t, err, cmd.ProcessState, serr.String()), out.String(), serr.String()
+	}
+	check := func(t *testing.T, what string, code int, out string) {
+		t.Helper()
+		var fs []finding.Finding
+		if err := json.Unmarshal([]byte(out), &fs); err == nil {
+			if len(fs) != 1 || fs[0].HostIdentity == "" {
+				t.Errorf("%s: host_identity wrong in %q", what, out)
+			}
+			return
+		}
+		di, ii := strings.Index(out, "  detail:"), strings.Index(out, "  identity:")
+		if di < 0 || ii < 0 || ii < di || !strings.Contains(out, "\n  identity: not checked;") {
+			t.Errorf("%s: detail/identity lines wrong in output:\n%s", what, out)
+		}
+	}
+	port := listenSSH(t, ssh.KeyExchangeMLKEM768X25519)
+	if code, out, serr := verify(t, []string{"PQFAKE_G_PORT=" + port}, "verify", "ssh", "--ssh", c.client, "github.com"); code != 0 {
+		t.Fatalf("protected case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
+	} else {
+		check(t, "protected text", code, out)
+	}
+	if code, out, serr := verify(t, []string{"PQFAKE_G_PORT=" + port}, "verify", "ssh", "--json", "--ssh", c.client, "github.com"); code != 0 {
+		t.Fatalf("protected JSON case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
+	} else {
+		check(t, "protected JSON", code, out)
+	}
+	port = listenSSH(t, ssh.KeyExchangeCurve25519, "ecdh-sha2-nistp256")
+	if code, out, serr := verify(t, []string{"PQFAKE_G_PORT=" + port}, "verify", "ssh", "--ssh", c.client, "github.com"); code != 1 {
+		t.Fatalf("unprotected case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
+	} else {
+		check(t, "unprotected text", code, out)
+	}
+	if code, out, serr := verify(t, nil, "verify", "ssh", "--json", "--ssh", "/nonexistent/ssh", "github.com"); code != 4 {
+		t.Fatalf("unknown case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
+	} else {
+		check(t, "unknown JSON", code, out)
 	}
 }
