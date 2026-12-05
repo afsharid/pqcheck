@@ -768,10 +768,24 @@ exist, a rename gives it. A record that appeared between that check and
 the rename would be replaced; an existing name is never replaced. Creating
 a config where there was none still needs a hard link: on such a file
 system that `--apply` is not written and exits 1.
+A record's name is the time its `--apply` ran, and a clock that went back
+names the newest run with an older name. Each record therefore also
+carries a sequence number (one more than the highest number a readable
+record in the directory holds, and than the count of records there) and
+the names of every record that existed when it was written. With more
+than one record, `--undo` takes the newest by that proven order — a
+record another one names came before it, a record that does not name an
+unreadable one came before it, and a smaller sequence number comes before
+a bigger one — never by the names alone. When the records do not prove
+their order (two cut records, records without sequence numbers, records
+that name each other) `--undo` changes nothing, exits 1 and suggests no
+backup to copy, because picking one could restore bytes from before the
+wrong `--apply`.
 An undo record pqcheck does not accept (cut short, empty, another record
 version, a backup name other than the record's own `config.<time>.bak`, a
 mode with more than permission bits or, for a file that existed, without
-the owner's read bit) is named in a warning and left in place. `--undo`
+the owner's read bit, a `prior` that does not list record names once
+each) is named in a warning and left in place. `--undo`
 then looks at the backup with the same time, `config.<time>.bak`. When
 there is none, or it holds the bytes the file has now (that `--apply`
 stopped before it changed the file), `--undo` looks at the record before

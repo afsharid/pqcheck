@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,18 +30,25 @@ const backupDir = "pqcheck-backup"
 // manifestVersion is the only undo record version this pqcheck reads.
 const manifestVersion = 2
 
-// manifest records one --apply so --undo can reverse exactly it.
+// manifest records one --apply so --undo can reverse exactly it. Seq is
+// a sequence number: one more than the highest Seq a readable record in
+// the backup directory holds, and than the count of records there. Prior
+// names every undo record that existed when this one was written. A
+// record's name is a time, and a clock that went back names the newest
+// run with an older name; Seq and Prior prove the order the names cannot.
 type manifest struct {
-	Version          int    `json:"version"`
-	Target           string `json:"target"`
-	Existed          bool   `json:"existed"`
-	Mode             uint32 `json:"mode"`             // permission bits only
-	Backup           string `json:"backup,omitempty"` // config.<time>.bak, a file name in backupDir
-	Original         string `json:"original_sha256,omitempty"`
-	CreatedDir       bool   `json:"created_ssh_dir"`
-	CreatedBackupDir bool   `json:"created_backup_dir"`
-	Written          string `json:"written_sha256"`
-	Time             string `json:"time"`
+	Version          int      `json:"version"`
+	Seq              uint64   `json:"seq,omitempty"`
+	Prior            []string `json:"prior,omitempty"`
+	Target           string   `json:"target"`
+	Existed          bool     `json:"existed"`
+	Mode             uint32   `json:"mode"`             // permission bits only
+	Backup           string   `json:"backup,omitempty"` // config.<time>.bak, a file name in backupDir
+	Original         string   `json:"original_sha256,omitempty"`
+	CreatedDir       bool     `json:"created_ssh_dir"`
+	CreatedBackupDir bool     `json:"created_backup_dir"`
+	Written          string   `json:"written_sha256"`
+	Time             string   `json:"time"`
 }
 
 var (
@@ -708,6 +716,33 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 			return m, "", "", err
 		}
 	}
+	// The record names the records already there, and a sequence number
+	// above every readable one and above their count, so --undo can prove
+	// which run was newest without trusting the names' times.
+	ents, err := os.ReadDir(bdir)
+	if err != nil {
+		return m, "", "", fmt.Errorf("cannot list %s, so the undo record cannot name the records before it: %v", bdir, err)
+	}
+	var maxSeq uint64
+	for _, e := range ents {
+		if _, ok := recordStamp(e.Name()); !ok {
+			continue
+		}
+		m.Prior = append(m.Prior, e.Name())
+		var prev manifest
+		if data, rerr := os.ReadFile(filepath.Join(bdir, e.Name())); rerr == nil && json.Unmarshal(data, &prev) == nil && prev.Seq > maxSeq {
+			maxSeq = prev.Seq
+		}
+	}
+	sort.Strings(m.Prior)
+	base := maxSeq
+	if uint64(len(m.Prior)) > base {
+		base = uint64(len(m.Prior))
+	}
+	if base == math.MaxUint64 {
+		return m, "", "", fmt.Errorf("cannot number the undo record: the sequence has no number left")
+	}
+	m.Seq = base + 1
 	want := ""
 	if p.exists {
 		bak := "config." + ts + ".bak"
@@ -1214,10 +1249,44 @@ func leftNote(path string) string {
 	return fmt.Sprintf("  note: pqcheck could not remove its temporary file %s; delete it by hand", path)
 }
 
+// recEntry is one undo record's file name and what readRecord made of it:
+// why is "" when pqcheck accepts it.
+type recEntry struct {
+	name string
+	m    manifest
+	why  string
+}
+
+// precedes reports whether record a provably was written before record
+// b. b proves a's place by naming it in prior; a readable record with a
+// sequence number precedes an unreadable one it does not name (the other
+// did not exist when a was written), and a smaller sequence number
+// precedes a bigger one. Anything else leaves the order unproven.
+func precedes(a, b recEntry) bool {
+	if b.why == "" && slices.Contains(b.m.Prior, a.name) &&
+		!(a.why == "" && slices.Contains(a.m.Prior, b.name)) &&
+		(a.why != "" || a.m.Seq == 0 || a.m.Seq < b.m.Seq) {
+		return true
+	}
+	if a.why == "" && a.m.Seq > 0 && b.why != "" && !slices.Contains(a.m.Prior, b.name) {
+		return true
+	}
+	if a.why == "" && b.why == "" && a.m.Seq > 0 && b.m.Seq > 0 &&
+		a.m.Seq < b.m.Seq && !slices.Contains(a.m.Prior, b.name) {
+		return true
+	}
+	return false
+}
+
 // latestRecord returns the newest undo record for target that pqcheck
 // accepts. A record must be a regular file pqcheck could have written:
 // version 2, naming target, the backup config.<time>.bak of its own file
 // name (no path), the sha256 of the original, and permission bits only.
+// With more than one record the newest is the one precedes orders last;
+// a record's name is a time a clock that went back cannot be trusted
+// with. When the records' order is not provable the error is errRecord
+// and suggests no backup to copy: picking one could restore bytes from
+// before the wrong --apply.
 // A newer record that is not (cut short, empty, from another version) is
 // left in place and named in warns. The one before it is looked at only
 // when that --apply made no backup or its backup holds the bytes target
@@ -1229,7 +1298,7 @@ func leftNote(path string) string {
 // errRecord. Nothing is changed.
 func latestRecord(target string) (m manifest, rec string, warns []string, err error) {
 	bdir := filepath.Join(filepath.Dir(target), backupDir)
-	entries, err := os.ReadDir(bdir)
+	dirents, err := os.ReadDir(bdir)
 	if errors.Is(err, os.ErrNotExist) {
 		return manifest{}, "", nil, os.ErrNotExist
 	}
@@ -1237,7 +1306,7 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 		return manifest{}, "", nil, fmt.Errorf("cannot list %s, so pqcheck does not know which undo record is the latest: %v", bdir, err)
 	}
 	var names []string
-	for _, e := range entries {
+	for _, e := range dirents {
 		if _, ok := recordStamp(e.Name()); ok {
 			names = append(names, e.Name())
 		}
@@ -1246,20 +1315,46 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 		return manifest{}, "", nil, os.ErrNotExist
 	}
 	sort.Strings(names)
-	for i := len(names) - 1; i >= 0; i-- {
-		rec := filepath.Join(bdir, names[i])
-		m, why := readRecord(rec, target)
-		if why == "" {
-			return m, rec, warns, nil
+	entries := make([]recEntry, len(names))
+	for i, n := range names {
+		m, why := readRecord(filepath.Join(bdir, n), target)
+		entries[i] = recEntry{name: n, m: m, why: why}
+	}
+	if len(entries) > 1 {
+		unproven := false
+		for i := range entries {
+			for j := i + 1; j < len(entries); j++ {
+				if precedes(entries[i], entries[j]) == precedes(entries[j], entries[i]) {
+					unproven = true
+				}
+			}
 		}
-		ts, _ := recordStamp(names[i])
+		if unproven {
+			return manifest{}, "", nil, fmt.Errorf("%w: the undo records in %s do not prove which of them is the newest (a clock that went back, or a record changed, can do this); pqcheck changes nothing and suggests no backup, as picking one could restore bytes from before the wrong --apply; compare them by hand", errRecord, bdir)
+		}
+		sort.SliceStable(entries, func(i, j int) bool { return precedes(entries[i], entries[j]) })
+		for i := range entries {
+			for j := i + 1; j < len(entries); j++ {
+				if !precedes(entries[i], entries[j]) || precedes(entries[j], entries[i]) {
+					return manifest{}, "", nil, fmt.Errorf("%w: the undo records in %s do not order: pqcheck changes nothing; compare them by hand", errRecord, bdir)
+				}
+			}
+		}
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.why == "" {
+			return e.m, filepath.Join(bdir, e.name), warns, nil
+		}
+		rec := filepath.Join(bdir, e.name)
+		ts, _ := recordStamp(e.name)
 		bak := filepath.Join(bdir, "config."+ts+".bak")
 		differs := backupDiffers(bak, target)
 		next := ""
 		if i > 0 && differs == "" {
 			next = " and looks at the one before it"
 		}
-		warns = append(warns, fmt.Sprintf("  warning: undo record %s cannot be used: it %s; pqcheck leaves it in place%s", rec, why, next))
+		warns = append(warns, fmt.Sprintf("  warning: undo record %s cannot be used: it %s; pqcheck leaves it in place%s", rec, e.why, next))
 		if differs != "" {
 			msg := fmt.Sprintf("%s, the backup that --apply made, %s, so that --apply may have changed the file and pqcheck cannot tell what it wrote; pqcheck changes nothing. ", bak, differs)
 			if st := backupState(bak); st == "" {
@@ -1268,18 +1363,18 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 				msg += fmt.Sprintf("%s %s, so it cannot be copied back", bak, st)
 			}
 			if i > 0 {
-				msg += fmt.Sprintf(". The older undo record %s is not used: going back to it would skip the --apply of %s", filepath.Join(bdir, names[i-1]), rec)
+				msg += fmt.Sprintf(". The older undo record %s is not used: going back to it would skip the --apply of %s", filepath.Join(bdir, entries[i-1].name), rec)
 			}
 			return manifest{}, "", warns, fmt.Errorf("%w: %s", errRecord, msg)
 		}
 	}
-	newest := names[len(names)-1]
-	ts, _ := recordStamp(newest)
+	newest := entries[len(entries)-1]
+	ts, _ := recordStamp(newest.name)
 	hint := "pqcheck leaves " + target + " as it is"
 	bak := filepath.Join(bdir, "config."+ts+".bak")
 	switch st := backupState(bak); st {
 	case "":
-		hint += "; " + bak + " is the file as it was before the --apply of " + filepath.Join(bdir, newest) + ": to restore it by hand, copy it over " + target
+		hint += "; " + bak + " is the file as it was before the --apply of " + filepath.Join(bdir, newest.name) + ": to restore it by hand, copy it over " + target
 	case "does not exist":
 	default:
 		hint += "; the backup " + bak + " " + st + ", so it cannot be copied back"
@@ -1377,6 +1472,21 @@ func readRecord(rec, target string) (m manifest, why string) {
 		return m, fmt.Sprintf("has mode %#o, without the owner's read bit; pqcheck never writes one", m.Mode)
 	case !isSHA256(m.Written):
 		return m, "has no sha256 of what pqcheck wrote"
+	case len(m.Prior) > 0 && m.Seq == 0:
+		return m, "names records in prior but has no seq"
+	}
+	seen := map[string]bool{}
+	for _, p := range m.Prior {
+		if _, ok := recordStamp(p); !ok {
+			return m, fmt.Sprintf("names %q in prior, not an undo record's name", p)
+		}
+		switch {
+		case p == filepath.Base(rec):
+			return m, "names itself in prior"
+		case seen[p]:
+			return m, fmt.Sprintf("names %q twice in prior", p)
+		}
+		seen[p] = true
 	}
 	return m, ""
 }
