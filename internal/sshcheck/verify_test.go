@@ -638,7 +638,7 @@ func TestVerifyEvidenceNamesConnectedIPAndPort(t *testing.T) {
 			"0.0.0.0:22", "[::]:22", "[::%lo0]:22", "[::ffff:0.0.0.0]:22",
 			"[127.0.0.1]:22", "[2001:0db8::0001]:22",
 			"127.0.0.1:0", "127.0.0.1:022", "127.0.0.1:ssh", "127.0.0.1:65536",
-			"[fe80::1%lo0\x1b]:22", "[fe80::1%lo0‮]:22",
+			"[fe80::1%lo0\x1b]:22", "[fe80::1%lo0\u202e]:22",
 		} {
 			t.Run(remote, func(t *testing.T) {
 				r := verifyDial(t, s, c, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
