@@ -349,10 +349,7 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 	}
 	p.Diff = unifiedDiff(filepath.ToSlash(t.path), p.old, p.exists, p.new)
 
-	hosts := literalHosts(p.old)
-	if len(hosts) > maxHosts {
-		hosts = hosts[:maxHosts]
-	}
+	hosts := checkedHosts(p.old)
 	for _, c := range t.clients {
 		p.hosts[c] = map[string][]string{}
 		for _, h := range hosts {
@@ -383,6 +380,16 @@ func (fx Fixer) homeNote(t target) string {
 		from = "the account database gives " + acct
 	}
 	return fmt.Sprintf("%s is not this account's home: %s; the path comes from %s (%s)", home, from, strings.Join(t.clients, ", "), t.how)
+}
+
+// checkedHosts returns the host names whose key exchange order plan
+// records and confirm checks, at most maxHosts.
+func checkedHosts(b []byte) []string {
+	names, _ := literalHosts(b)
+	if len(names) > maxHosts {
+		names = names[:maxHosts]
+	}
+	return names
 }
 
 func orNone(list []string) string {

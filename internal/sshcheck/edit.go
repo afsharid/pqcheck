@@ -235,8 +235,8 @@ func contains(list []string, s string) bool {
 // literalHosts returns the host names of Host lines that hold no pattern
 // character, in file order, each once: the hosts whose own settings
 // Fixer.Apply checks stay as they were.
-func literalHosts(b []byte) []string {
-	var out []string
+func literalHosts(b []byte) (names []string, negated map[string]bool) {
+	negated = map[string]bool{}
 	for _, l := range splitLines(bytes.TrimPrefix(b, []byte(utf8BOM))) {
 		kw, at, ok := keyword(l.text)
 		if !ok || kw != "host" {
@@ -246,11 +246,11 @@ func literalHosts(b []byte) []string {
 			if strings.HasPrefix(p, "#") {
 				break
 			}
-			if strings.ContainsAny(p, "*?!\"'\\,") || !validHost(p) || contains(out, p) {
+			if strings.ContainsAny(p, "*?!\"'\\,") || !validHost(p) || contains(names, p) {
 				continue
 			}
-			out = append(out, p)
+			names = append(names, p)
 		}
 	}
-	return out
+	return names, negated
 }

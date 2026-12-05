@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/afsharid/pqcheck/internal/finding"
 )
 
 // These tests run the REAL ssh clients found on this machine against a
@@ -59,6 +61,134 @@ func TestFixRealSSHRoundTrip(t *testing.T) {
 					t.Fatalf("exit %d\n%s", code, out)
 				}
 			})
+		})
+	}
+}
+
+// REAL ssh. A file that ends in a negated "Host *" block: the fix must
+// not put the line inside it (the excluded host would keep the classical
+// order an earlier block sets), so a new "Host *" block opens and the
+// excluded host gets the hybrids too. "Match final all" sets the
+// classical order for the host the negation leaves out (docs/FACTS.md).
+func TestFixRealSSHNegatedStarBlock(t *testing.T) {
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if hy, err := clientHybrids(ctx, c); err != nil || len(hy) == 0 {
+				t.Skipf("%s lists no hybrid", c)
+			}
+			named := "Host pqcheck-excluded.example\n    User alice\n"
+			for name, body := range map[string]string{
+				"named block":   "Match final all\n    KexAlgorithms curve25519-sha256\n" + named + "Host * !pqcheck-excluded.example\n    User bob\n",
+				"negation only": "Match final all\n    KexAlgorithms curve25519-sha256\nHost * !pqcheck-excluded.example\n    User bob\n",
+			} {
+				t.Run(name, func(t *testing.T) {
+					dir := t.TempDir()
+					cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), body)
+					setEnvHome(t, dir)
+					before := tree(t, dir)
+					out := &strings.Builder{}
+					fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+					if s := status(t, fx); s != finding.Unprotected {
+						t.Fatalf("before: %s", s)
+					}
+					if code := fx.Apply(ctx); code != FixExitOK {
+						t.Fatalf("apply exit %d\n%s", code, out)
+					}
+					after, err := Resolve(ctx, c, "pqcheck-excluded.example", Options{ConfigFile: cfg}, noCanonicalize...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if s := Classify(after.Kex).Status; s != finding.Capable {
+						t.Fatalf("pqcheck-excluded.example is %s (%q)\n%s", s, strings.Join(after.Kex, ","), out)
+					}
+					if code := fx.Undo(ctx); code != FixExitOK {
+						t.Fatalf("undo exit %d\n%s", code, out)
+					}
+					if got := tree(t, dir); got != before {
+						t.Fatalf("after undo the directory differs\nbefore:\n%s\nafter:\n%s", before, got)
+					}
+				})
+			}
+		})
+	}
+}
+
+// REAL ssh. A named host whose order equaled the default keeps using an
+// earlier block's classical order after the "Host *" line is rewritten:
+// the write is rolled back and the file left as it was.
+func TestFixRealSSHMatchHostRollback(t *testing.T) {
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if hy, err := clientHybrids(ctx, c); err != nil || len(hy) == 0 {
+				t.Skipf("%s lists no hybrid", c)
+			}
+			for name, body := range map[string]string{
+				"host block":  "Match host *.example\n    KexAlgorithms curve25519-sha256\n\nHost app.example\n    User alice\n\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"match block": "Match host app.example\n    KexAlgorithms curve25519-sha256\n\nHost *\n    KexAlgorithms curve25519-sha256\n",
+			} {
+				t.Run(name, func(t *testing.T) {
+					dir := t.TempDir()
+					cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), body)
+					setEnvHome(t, dir)
+					before := tree(t, dir)
+					out := &strings.Builder{}
+					fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+					if code := fx.Apply(ctx); code != FixExitNotDone {
+						t.Fatalf("apply exit %d\n%s", code, out)
+					}
+					if got := tree(t, dir); got != before {
+						t.Fatalf("the write was not rolled back\n%s", out)
+					}
+					for _, want := range []string{"rolled back", "app.example"} {
+						if !strings.Contains(out.String(), want) {
+							t.Fatalf("output lacks %q:\n%s", want, out)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// REAL ssh. A KexAlgorithms line inside a block that mixes "*" with other
+// patterns is never edited in place and never gets a line added to it:
+// fix and fix --apply both refuse and show the line to add by hand.
+func TestFixRealSSHMixedStarKexRefused(t *testing.T) {
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx := context.Background()
+			if hy, err := clientHybrids(ctx, c); err != nil || len(hy) == 0 {
+				t.Skipf("%s lists no hybrid", c)
+			}
+			for _, head := range []string{
+				"Host * !pqcheck-excluded.example",
+				"Host !pqcheck-excluded.example *",
+				`Host "*" "!pqcheck-excluded.example"`,
+			} {
+				t.Run(head, func(t *testing.T) {
+					dir := t.TempDir()
+					cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), head+"\n    KexAlgorithms curve25519-sha256\n")
+					setEnvHome(t, dir)
+					before := tree(t, dir)
+					out := &strings.Builder{}
+					fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+					for name, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+						if code := run(ctx); code != FixExitNotDone {
+							t.Fatalf("%s exit %d\n%s", name, code, out)
+						}
+					}
+					if got := tree(t, dir); got != before {
+						t.Fatalf("something was written\n%s", out)
+					}
+					if !strings.Contains(out.String(), "KexAlgorithms ^") {
+						t.Fatalf("no manual line:\n%s", out)
+					}
+				})
+			}
 		})
 	}
 }

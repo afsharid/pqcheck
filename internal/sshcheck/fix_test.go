@@ -325,8 +325,8 @@ func TestFixFakeLayouts(t *testing.T) {
 			utf8BOM + "KexAlgorithms curve25519-sha256\n",
 			utf8BOM + "KexAlgorithms " + h + ",curve25519-sha256\n"},
 		"negated Host *": {
-			"Host * !foo\n    KexAlgorithms curve25519-sha256\n",
-			"Host * !foo\n    KexAlgorithms " + h + ",curve25519-sha256\n"},
+			"Host * !foo\n    User me\n",
+			"Host * !foo\n    User me\n\nHost *\n    KexAlgorithms ^" + h + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, fx, out := oneFake(t)
@@ -335,6 +335,57 @@ func TestFixFakeLayouts(t *testing.T) {
 				t.Fatalf("written\n%q\nwant\n%q", got, c.want)
 			}
 		})
+	}
+}
+
+// FAKE ssh. A named host that used the default order must offer a hybrid
+// first after the write, or the write is rolled back: the line pqcheck
+// rewrote applies to the default only, and this host's own block still
+// sets the classical order.
+func TestFixFakeConfirmDefaultHostLeftClassical(t *testing.T) {
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "Host ad\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n")
+	before := tree(t, home)
+	if code := fx.Apply(context.Background()); code != FixExitNotDone {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if tree(t, home) != before {
+		t.Fatalf("the write was not rolled back\n%s", out)
+	}
+	for _, want := range []string{"rolled back", "host ad"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// FAKE ssh. fx.confirm alone (editConfig need not run) fails on a named
+// host that used the default and is not hybrid-first after the write.
+// checkedHosts collects that host even when the file names it only in a
+// negation and more than maxHosts other hosts come first.
+func TestFixFakeConfirmCatchesExcludedHost(t *testing.T) {
+	var blocks strings.Builder
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&blocks, "Host h%d\n    User u\n", i)
+	}
+	blocks.WriteString("Host * !ad\n    User v\nMatch host web.example\n    User w\nMatch !host solo.example\n    User x\n")
+	got := checkedHosts([]byte(blocks.String()))
+	for _, h := range []string{"ad", "solo.example"} {
+		if !slices.Contains(got, h) {
+			t.Fatalf("checkedHosts dropped %s: %q", h, got)
+		}
+	}
+	if len(got) > maxHosts {
+		t.Fatalf("checkedHosts returned %d names, the limit is %d", len(got), maxHosts)
+	}
+	home, fx, _ := oneFake(t)
+	writeCfg(t, home, "Host * !ad\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	p := FixPlan{Target: filepath.Join(home, ".ssh", "config"), Clients: fx.Clients,
+		defaults: map[string][]string{fx.Clients[0]: classicalFirst},
+		hosts:   map[string]map[string][]string{fx.Clients[0]: {"ad": classicalFirst}},
+	}
+	if _, err := fx.confirm(context.Background(), p); err == nil || !strings.Contains(err.Error(), "host ad") {
+		t.Fatalf("confirm: %v", err)
 	}
 }
 
@@ -546,20 +597,25 @@ func TestFixFakeJunctionTarget(t *testing.T) {
 
 // FAKE ssh. Forms pqcheck does not edit: no write, the manual line shown.
 func TestFixFakeRefusedForms(t *testing.T) {
-	for _, body := range []string{
-		"KexAlgorithms +curve25519-sha256\n",
-		"KexAlgorithms -ecdh-sha2-nistp256\n",
-		"\"KexAlgorithms\" curve25519-sha256\n",
+	for _, c := range []struct{ body, want string }{
+		{"KexAlgorithms +curve25519-sha256\n", "above this line"},
+		{"KexAlgorithms -ecdh-sha2-nistp256\n", "above this line"},
+		{"\"KexAlgorithms\" curve25519-sha256\n", "no automatic change"},
+		{"Host * !foo\n    KexAlgorithms curve25519-sha256\n", "negated Host * block"},
+		{"Host !foo *\n    KexAlgorithms curve25519-sha256\n", "negated Host * block"},
+		{"Host * foo !bar\n    KexAlgorithms curve25519-sha256\n", "mixes \"*\" with other patterns"},
+		{"Host \"*\"\n    KexAlgorithms curve25519-sha256\n", "quotes or escapes a Host * pattern"},
+		{"Host \"*\" \"!foo\"\n    KexAlgorithms curve25519-sha256\n", "no automatic change"},
 	} {
 		home, fx, out := oneFake(t)
-		writeCfg(t, home, body)
+		writeCfg(t, home, c.body)
 		before := tree(t, home)
 		code := fx.Apply(context.Background())
 		if tree(t, home) != before {
-			t.Fatalf("%q written", body)
+			t.Fatalf("%q written", c.body)
 		}
-		if code != FixExitNotDone || !strings.Contains(out.String(), "no automatic change") || !strings.Contains(out.String(), "KexAlgorithms ^mlkem768x25519-sha256") {
-			t.Errorf("%q: exit %d\n%s", body, code, out)
+		if code != FixExitNotDone || !strings.Contains(out.String(), "no automatic change") || !strings.Contains(out.String(), "KexAlgorithms ^mlkem768x25519-sha256") || !strings.Contains(out.String(), c.want) {
+			t.Errorf("%q: exit %d\n%s", c.body, code, out)
 		}
 	}
 }
