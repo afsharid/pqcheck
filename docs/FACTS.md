@@ -1793,6 +1793,43 @@ accepted it and pqcheck said `protected` with the file:
 The keys are the test server's, made fresh for each run; `…` shortens
 them here.
 
+### `ssh-keygen -F` is not the lookup (measured 2026-12-05)
+
+`ssh-keygen -F name -f file` answers "which lines match this name", and
+the verifier's contract is the other question: "is every line of this
+file a form both parsers read the same" — one line in any other form is
+`unknown` before connecting. `-F` prints only the lines that match the
+name; it reports nothing about the rest, so the line-by-line check stays
+in Go either way, and `-F` would add a process start and a second
+parser's quirks on top of it. What it would add on the matching side is
+also smaller than it looks, measured in `golang:1.27` (`OpenSSH_10.0p2
+Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1
+Debian-2+deb12u10`), `--network none`, both images the same:
+
+| run | exit | out |
+|---|---|---|
+| `-F "[LOCALHOST]:2222" -f kh`, `kh` = `[localhost]:2222 <key>` | 0 | `# Host [LOCALHOST]:2222 found: line 1` + the line — it lowercases the query |
+| `-F localhost -f kh` (same file) | 1 | nothing — a `[host]:port` entry wants the bracketed query |
+| `-F "localhost:2222" -f kh` | 1 | nothing — `host:port` without brackets is not the form |
+| `-F "[localhost]:2222" -f kh3`, `kh3` = `@revoked localhost <key>` | 1 | nothing — the same entry ssh refuses on any port |
+| `-F localhost -f kh3` | 0 | `… found: line 1 REVOKED` |
+| `-F localhost -f khca`, `khca` = `@cert-authority localhost <key>` | 0 | `… found: line 1 CA` |
+| `-F x.example -f kh4`, `kh4` = `x.example !!!not-a-key!!!` | 1 | nothing — it parses the key field enough to skip an unparseable line |
+| `-F "[localhost]:2222" -f kh2 -f kh` (kh2 has `localhost <key>`) | 0 | found — only the last `-f` is read |
+| `-F "[localhost]:2222" -f kh -f kh2` | 1 | nothing — only the last `-f` is read |
+| `-F x -f fifo` on an empty FIFO | 124 | `timeout 5` killed it — it blocks on a pipe the way `knownhosts.New` did before `regfile` |
+| `-F localhost -f kh` on a `ssh-keygen -H` hashed file | 0 | found — hashed entries are searched too |
+
+So: the query is lowercased (the review brief suspected otherwise; the
+run says it is), a name on a non-22 port needs the bracketed form, and a
+`@revoked` line for the plain name is invisible to the bracketed query,
+so a revoked plain key would be missed for every host on a port other
+than 22 — the exact refusal ssh applies. Two known_hosts files need two
+runs since only the last `-f` counts. The key blob still has to be
+compared and the cert chain still walked in Go, and the exit status and
+`# Host … found` output are not a documented interface. On Windows the
+same claims are unmeasured — `ssh-keygen -F` there is Unverified.
+
 ### An unexpanded `~` on Windows (2026-12-04)
 
 `ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key
