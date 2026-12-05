@@ -50,6 +50,8 @@ type Client struct {
 	// output repeated, and both of proxyjump and proxycommand when both
 	// appear.
 	DuplicateKeys []string
+	// ControlPath is the controlpath value, untrimmed.
+	ControlPath string
 	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
 	// of Git for Windows' ssh (scanner.localPath).
 	sshPath string
