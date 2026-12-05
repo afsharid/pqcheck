@@ -437,15 +437,16 @@ $ pqcheck verify ssh github.com
 reading the ssh configuration for github.com with /usr/bin/ssh -G (no connection)
 connecting to github.com:22
 [unprotected] SSH key exchange with github.com
-  evidence: negotiated ecdh-sha2-nistp256; host key ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU; host key not checked: github.com is not in known_hosts
+  evidence: negotiated ecdh-sha2-nistp256
+  identity: not checked; pqcheck reads no known_hosts file and verifies no host key
   ...
 ```
 
 How it works:
 
 1. It runs `ssh -v -G <host>` with the first `ssh` on PATH, or the one given
-   with `--ssh`, to read the key exchange order, host name, port, host key
-   algorithms and known_hosts files. This opens no connection. Without an
+   with `--ssh`, to read the key exchange order, host name, port and host
+   key algorithms. This opens no connection. Without an
    `ssh` client the result is `unknown` and nothing is contacted. The same
    scan as `audit` runs first (see below), and the same file check after:
    when a file ssh read was not scanned and cannot be, the result is
@@ -453,13 +454,14 @@ How it works:
    for this host.
 2. It prints `connecting to host:port` and makes one connection. It offers
    your order minus the algorithms it cannot run, in the same order, and
-   likewise your `HostKeyAlgorithms`, in the order OpenSSH offers them
-   (see the limits). When either list has nothing left,
+   likewise the names of your `HostKeyAlgorithms` it can run, in the order
+   you list them. When either list has nothing left,
    the result is `unknown` and nothing is contacted. The
    server picks the first offered algorithm it also lists (RFC 4253 §7.1);
    pqcheck reads both lists from the plaintext key exchange messages.
-3. It stops as soon as the exchange has finished and the server's host key
-   signature has verified. That is before user authentication: pqcheck sends
+3. It stops as soon as the exchange has finished, at the host key check,
+   before the key or its signature is verified and before user
+   authentication: pqcheck sends
    no user name, key, password or agent request and reads none from your
    machine. It identifies itself as `SSH-2.0-pqcheck`.
 
@@ -467,14 +469,15 @@ The verdict:
 
 - Call the negotiated algorithm X, and the algorithms that come before X in
   your order but that pqcheck could not offer P.
-- `protected` needs all three: X is a hybrid, P is empty, and the server's
-  host key matches your known_hosts (read only; `HostKeyAlias` honoured).
+- `protected` needs both: X is a hybrid and P is empty.
 - A classical X with an empty P is `unprotected`. So is a classical X when
   every name in P is classical too.
-- Anything else is `unknown`: P holds a hybrid or an unlisted name, the host
-  key is not in known_hosts, known_hosts records a different key of the same
-  type or marks it revoked (a warning is printed), no algorithm is shared, or
-  the connection fails.
+- Anything else is `unknown`: P holds a hybrid or an unlisted name, no
+  algorithm is shared, or the connection fails.
+- Every finding carries an `identity` line (`host_identity` in JSON):
+  pqcheck reads no known_hosts file, runs no `KnownHostsCommand`, honours
+  no `HostKeyAlias` and verifies no host key or certificate, so the result
+  makes no claim about the server's identity.
 
 Limits:
 
@@ -484,103 +487,34 @@ Limits:
   of them comes before the negotiated algorithm, confirm with `ssh -v`.
 - A server may answer differently depending on the client version string;
   pqcheck's is `SSH-2.0-pqcheck`, not OpenSSH's.
-- Host key rules pqcheck applies: known_hosts (read only), `@cert-authority`,
-  `@revoked`, `HostKeyAlias`, `RequiredRSASize` and `CASignatureAlgorithms`.
-  With `RevokedHostKeys` set, a hybrid result is `unknown`, because pqcheck
-  does not read that file; with `KnownHostsCommand` set it is `unknown` too,
-  because pqcheck never runs that command, which may revoke the key or
-  record another. It is `unknown` as well with `GSSAPIKeyExchange yes`
-  (ssh may run a GSSAPI key exchange instead), `CheckHostIP yes` (ssh also
-  checks the server's address in known_hosts) and `BindAddress` or
-  `BindInterface` set (ssh connects from another local address). A
-  classical result stays `unprotected`. A rule it does not apply:
-  `VerifyHostKeyDNS`.
-- OpenSSH offers the host key algorithms of the key types known_hosts
-  holds for the host first only when `HostKeyAlgorithms` is not set or
-  starts with `+` or `-`. pqcheck does the same only when its config scan
-  shows that no config file ssh reads sets `HostKeyAlgorithms`; otherwise
-  it offers your list as it is. It does not move certificate algorithms
-  first for an `@cert-authority` line as OpenSSH does. When the server
-  lists a host key algorithm pqcheck cannot offer (such as
-  `sk-ssh-ed25519@openssh.com`) that your ssh may use instead, a hybrid
-  result is `unknown` and the evidence names it.
-- pqcheck looks the host name and `HostKeyAlias` up lowercased, as
-  OpenSSH does, and uses a known_hosts file only when every line has a
-  form that OpenSSH and the library pqcheck uses read the same way
-  (docs/FACTS.md "known_hosts line format"). One line in any other form
-  makes the result `unknown` before any connection; the evidence names the
-  file, the line and the reason. Lines end at LF or CRLF — Win32-OpenSSH
-  writes its own entries CRLF-terminated and reads them back. Accepted:
-  empty lines, comments with `#` at the start of the line, and
-  `[marker ]hosts keytype key[ comment]`
-  with single spaces, where the marker is `@cert-authority` or `@revoked`,
-  the key type is a plain `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521` or
-  `ssh-rsa` key in canonical base64 that parses to that type and
-  re-encodes to the same bytes, and the host field is either a hashed
-  name exactly as `ssh-keygen -H` writes it or a comma list of
-  lower-case names, IPv4 or IPv6 addresses and `*`/`?` wildcards, each
-  pattern at most 255 bytes with at most two `*` and no `**` next to
-  each other, optionally as `[host]:port` with a port other than 22.
-  `unknown` before any connection too: a looked-up name — the host name
-  or `HostKeyAlias`, lowercased — outside the form both readers accept
-  (a lower-case `[a-z0-9._-]` name without a trailing dot, or a bare
-  canonical IPv6 address; `HostKeyAlias [myalias]`, `myalias.`, `my
-  alias` and `fe80::1%lo0` are out), a port that is not a decimal 1-65535
-  without a leading zero, more than 8 KiB of known_hosts files in all,
-  or a name over 253 bytes.
-  Files ssh reads but pqcheck refuses, and so report
-  `unknown`: tabs or runs of spaces between fields,
-  indented lines, a NUL or other control byte (even in a comment), a
-  UTF-8 BOM, upper case or `!` negation in a host field, `host:port`
-  without brackets, `[host]:22`, `ssh-dss`, `sk-ssh-ed25519@openssh.com`,
-  `sk-ecdsa-sha2-nistp256@openssh.com`, ML-DSA and certificate key types,
-  a key that does not re-encode to itself (such as an mpint with a
-  leading zero byte), a pattern over 255 bytes or with more than two
-  `*`, non-canonical base64, lines longer than 4096 bytes, and lines
-  x/crypto would skip as unparsable.
+- The check covers the key exchange only. Nothing in the result says the
+  server is the one you meant: pqcheck reads no known_hosts file, runs no
+  `KnownHostsCommand`, applies no `HostKeyAlias`, `RevokedHostKeys`,
+  `CheckHostIP`, `RequiredRSASize`, `CASignatureAlgorithms` or
+  `VerifyHostKeyDNS`, and verifies no host key or host certificate. A
+  `protected` result says the key exchange that completed is hybrid —
+  nothing more. Use `ssh -v` for the host key check.
+- It is `unknown` before any connection when the config sets `ProxyJump`
+  or `ProxyCommand` (ssh would route the connection through a command or
+  host pqcheck cannot run), `BindAddress` or `BindInterface` (ssh would
+  connect from another local address), or when the host name or port
+  `ssh -G` prints is not one pqcheck would dial itself: an empty name or
+  port, a name over 253 bytes or holding white space, a control,
+  invisible or non-ASCII character or a bracket, or a port that is not a
+  decimal 1–65535 without a leading zero. `GSSAPIKeyExchange yes` makes a
+  hybrid result `unknown` too, because ssh may then run a classical
+  `gss-*` exchange pqcheck does not see; a classical result stays
+  `unprotected`.
+- It offers the names of `HostKeyAlgorithms` that x/crypto can run, in
+  the order you list them; an empty `HostKeyAlgorithms` leaves the
+  library's default order. OpenSSH may order host key algorithms by what
+  known_hosts holds, which can pick a different host key type than
+  pqcheck sees — that changes nothing about the negotiated key exchange.
 - It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it
   makes one handshake with the first address it reaches; ssh may reach
   another, and pqcheck does not compare their order.
-- It connects directly to the host name and port from `ssh -G`, even when your
-  config sets `ProxyJump` or `ProxyCommand`; the result then covers the target
-  server only.
-- A server that presents a host certificate counts as known only when your
-  known_hosts has an `@cert-authority` line for this host naming the CA that
-  signed it (golang.org/x/crypto checks the signature, principal and validity
-  period). Without such a line the identity is not checked and a hybrid result
-  stays `unknown`.
-- `ssh -G` prints the known_hosts paths joined by spaces, unquoted, so one
-  path with a space cannot be told from two paths. pqcheck reads a list in
-  two cases only. When no line in any config file ssh reads sets
-  `UserKnownHostsFile` (or `GlobalKnownHostsFile`), the value is OpenSSH's
-  default, and `P P2` with `P` ending in `known_hosts` (`ssh_known_hosts`)
-  is read as the files `P` and `P2`, even with a space in the home.
-  Otherwise every part between single spaces must start an absolute path
-  and no join of adjacent parts may exist on disk; then each part is one
-  file. Anything else makes the result `unknown` before any connection:
-  a part that does not start a path, a join that exists or cannot be
-  looked at, more than 64 parts, a tab, a run of spaces or (outside
-  Windows) a CR at the end, a `%` (a
-  literal one in a path ssh reads, or a token pqcheck cannot expand), and
-  a `none` beside another path (OpenSSH accepts `none` only as the whole
-  value). A relative path is never opened. A leading `~` is the
-  account's home directory from the account database, which ssh expands
-  it to, never `$HOME`; when pqcheck cannot look that up the result is
-  `unknown` before any connection, and `~user` is `unknown` too. On
-  Windows a `~` path is `unknown` before any connection, because ssh
-  there may expand it to a home pqcheck does not look up. On
-  Windows, a POSIX path from Git for Windows' ssh is read under its
-  install directory only below `/etc/ssh/`; any other `/...` path that is
-  not a drive (`/c/...`) is `unknown` before any connection, because ssh
-  reads it through a mount table pqcheck does not read, and so is a drive
-  path with a `.`, `..` or empty element or a backslash. The cost: a path
-  with a space set in a config file is `unknown` even when it is one
-  existing file. The limits: pqcheck sees config files, not an
-  `-o UserKnownHostsFile=...` that a wrapper ssh (given with `--ssh` or
-  found on `PATH`) adds itself, and it does not see an edited Git for
-  Windows `/etc/fstab` that mounts `/etc` elsewhere (unverified).
 - OpenSSH 9.0 to 9.9 put sntrup761 first by default
   (`sntrup761x25519-sha512@openssh.com`, from 9.9 also `sntrup761x25519-sha512`). pqcheck
   cannot run it, so `verify ssh` gives `unknown` with those clients. Check
@@ -946,12 +880,10 @@ The release itself is protected differently:
 - Data already recorded before a fix stays readable to whoever recorded it
   if classical key exchange is broken later. A fix protects what comes
   after it.
-- `verify ssh` reads each known_hosts file once and checks the bytes it
-  read; the library pqcheck uses gets private temporary copies of those
-  bytes, so a file that changes during the run is not read twice. ssh
-  reads the file again when you connect, and a later edit is not covered.
-  A known_hosts file in a form outside the accepted one (see `verify
-  ssh`) gives `unknown`, even when ssh would read it correctly.
+- `verify ssh` checks only which key exchange completed. It reads no
+  known_hosts file and verifies no host key, so a `protected` result is
+  not proof that the server is the one you meant — the `identity:` line
+  on the finding says so.
 - The Windows build is tested in CI, not on a Windows machine at hand.
 
 ## License

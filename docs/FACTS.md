@@ -357,7 +357,9 @@ https://github.com/afsharid/pqcheck/actions/runs/47111717374
   `New` fails on a file it cannot open (line 447).
 - Live check, 2026-12-03, `pqcheck verify ssh github.com` with this Mac's
   config: `negotiated ecdh-sha2-nistp256; host key ssh-ed25519
-  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`.
+  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU` (the evidence form
+  before review 1; today it is `negotiated ecdh-sha2-nistp256` plus an
+  `identity` line, see "verify ssh checks the key exchange only").
   `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` to github.com printed
   `kex: algorithm: sntrup761x25519-sha512`, so github.com offers sntrup.
 
@@ -377,7 +379,10 @@ Debian GNU/Linux 13 (trixie), go1.27.4.
 - `pqcheck verify ssh github.com` there: `negotiated mlkem768x25519-sha256;
   host key ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`;
   `unknown` with no known_hosts file, `protected` after writing GitHub's
-  ed25519 key to `~/.ssh/known_hosts` in the container.
+  ed25519 key to `~/.ssh/known_hosts` in the container — the behaviour
+  before review 1; since then the result is `protected` on that evidence
+  whatever known_hosts holds, and the `identity` line says the host key
+  was not checked (see "verify ssh checks the key exchange only").
 
 ### CI runners (run 47117108039, 2026-12-03, commit 3053c4f)
 
@@ -1447,9 +1452,49 @@ file, pqcheck connects and the result is `unknown`. Checked by
 GOOS), the loopback tests in `internal/sshcheck/knownhostspath_test.go`
 and, through `Resolve` with a fake ssh, in
 `internal/sshcheck/knownhostslist_test.go`; not observed with a real
-client connecting from a home with a space.
+client connecting from a home with a space. (Superseded 2026-12-05:
+pqcheck reads no known_hosts list at all now, and a home with a space
+changes nothing in `verify ssh`; see "verify ssh checks the key exchange
+only". `TestDefaultKnownHostsPair` stays — the default pair is still how
+`fix` learns the home ssh expands `~` to.)
+
+### verify ssh checks the key exchange only (2026-12-05, review 1)
+
+`verify ssh` no longer reads any known_hosts file, runs no
+`KnownHostsCommand`, honours no `HostKeyAlias`, `RevokedHostKeys`,
+`CheckHostIP`, `RequiredRSASize`, `CASignatureAlgorithms` or
+`VerifyHostKeyDNS`, and verifies no host key or certificate. The
+handshake stops at the host key check (`HostKeyCallback` returns before
+the key is verified), and every finding's `HostIdentity` field /
+`identity:` line says the host identity was not checked. `protected`
+means only that the negotiated key exchange is hybrid under the client's
+`KexAlgorithms` order. It is `unknown` before any connection when the
+resolved config sets `proxyjump`/`proxycommand`, `bindaddress` or
+`bindinterface` (not `none`), or the `ssh -G` host name or port is not
+one pqcheck would dial itself (the K9 rule below; the known_hosts lookup
+form is gone, only the dial form is kept).
+
+The real-ssh comparison measures the key exchange now, not known_hosts:
+`TestKEXRealSSH` (`internal/sshcheck/realssh_test.go`) runs each client
+through the same `-F` config pqcheck's `ssh -G` ran on and requires the
+`debug1: kex: algorithm:` line of `ssh -v` to be the algorithm pqcheck's
+evidence names, byte for byte. The sections below this one that describe
+pqcheck reading, parsing or applying known_hosts — "A home path with a
+space" (last paragraph), "Host key sources pqcheck does not read",
+"POSIX known_hosts paths on Windows" (`knownHostsPath`, deleted; the
+config scan's `localPath` stays), "Host key order", "Upper case in
+known_hosts", "known_hosts line format", "the name known_hosts is
+searched for", "`ssh-keygen -F` is not the lookup" and "An unexpanded
+`~` on Windows" — record the removed layer; their OpenSSH and x/crypto
+observations still stand.
 
 ### Host key sources pqcheck does not read (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` checks no host key at all now (see
+> "verify ssh checks the key exchange only"). Only the `bindaddress` and
+> `bindinterface` rows still hold — a set value is `unknown` before any
+> connection — and `gssapikeyexchange yes` still makes a hybrid result
+> `unknown`; the rest is not even resolved any more.
 
 `hostKeyMatchLimits` (`internal/sshcheck/verify.go`, `unreadHostKeySources`
 before round Y) lists the `ssh -G` settings that let ssh refuse, or record
@@ -1497,6 +1542,10 @@ row makes the result `unknown` either way.
 
 ### POSIX known_hosts paths on Windows (2026-12-04)
 
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
 Git for Windows' ssh prints paths in POSIX form, and a root path is not
 always `<root>\<path>` under its install directory:
 
@@ -1525,6 +1574,10 @@ leaves the scan without evidence. What Git for Windows' ssh itself makes
 of such a path was not observed.
 
 ### Host key order (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
 
 Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3
 (`sshconnect2.c`):
@@ -1597,6 +1650,10 @@ before connecting. Which address of a name with several ssh tries first,
 compared with Go's dialer, is under "Unverified".
 
 ### Upper case in known_hosts (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
 
 Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3:
 `ssh.c` lowercases the host unless it is an address
@@ -1679,6 +1736,10 @@ accepts, is `unknown` too: the cost of not modelling where ssh stops.
 From round K1 both checks are part of "known_hosts line format" below.
 
 ### known_hosts line format (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
 
 From round K1, `verify ssh` uses a known_hosts file only when every line
 has the form below; one line in any other form makes the result `unknown`
@@ -1803,6 +1864,10 @@ run.
 
 ### the name known_hosts is searched for (written 2026-12-05)
 
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
 `verify ssh` searches known_hosts for the `ssh -G` `hostname`, or for
 `HostKeyAlias` when the config sets one, both lowercased with A to Z as
 OpenSSH lowercases them (`ssh.c` lowercases the host unless it is an
@@ -1871,6 +1936,10 @@ in `sshEnv`'s keep list now).
 
 ### `ssh-keygen -F` is not the lookup (measured 2026-12-05)
 
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
 `ssh-keygen -F name -f file` answers "which lines match this name", and
 the verifier's contract is the other question: "is every line of this
 file a form both parsers read the same" — one line in any other form is
@@ -1907,6 +1976,10 @@ compared and the cert chain still walked in Go, and the exit status and
 same claims are unmeasured — `ssh-keygen -F` there is Unverified.
 
 ### An unexpanded `~` on Windows (2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
 
 `ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key
 sources pqcheck does not read", above), and the user list too when an
@@ -3623,8 +3696,10 @@ Check each before relying on it.
   dialer has its own order and fallback. pqcheck's one handshake may reach
   another address than ssh does; not observed.
 
-- Git for Windows' mount table: pqcheck reads a known_hosts path below
-  `/etc/ssh/` as `<root>\etc\ssh\...`. An edited `/etc/fstab` that mounts
+- Git for Windows' mount table: the config scan (`localPath`) reads a
+  config path below `/etc/ssh/` as `<root>\etc\ssh\...` (before review 1
+  the same held for known_hosts paths, `knownHostsPath` — deleted).
+  An edited `/etc/fstab` that mounts
   `/etc` (or `/etc/ssh`) elsewhere would make ssh read another file than
   pqcheck does; not checked on Windows, and pqcheck does not read the
   mount table. Which directories besides `/`, `/tmp` and the drives the

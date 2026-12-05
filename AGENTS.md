@@ -35,6 +35,11 @@ A version number alone supports `unknown` or `unprotected`, never `protected`
 or `capable`. A setting or a capability supports `capable`, never `protected`.
 A wrong `protected` harms the user more than a missing check does.
 
+For `verify ssh`, `protected` means the key exchange that completed is
+hybrid under the client's own `KexAlgorithms` order; the check makes no
+claim about `known_hosts` or host key authenticity, and every finding's
+`HostIdentity` field says so.
+
 ## Command contracts
 
 - `audit` reads. It writes no file and opens no network connection.

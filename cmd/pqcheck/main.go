@@ -132,15 +132,18 @@ are skipped when the home is empty or relative.
 Each audit finding without an automatic fix links a guide under docs/guides.
 verify findings carry no fix and link no guide.
 
-verify ssh: reads the order, host name, port and known_hosts files of the
-first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
-then "connecting to host:port" before it connects, and makes one connection.
-It offers your order minus the algorithms pqcheck cannot run
-(sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops right
-after the server's host key signature verifies: it sends no user name, key,
-password or agent request. A hybrid result is protected only when nothing
-pqcheck skipped comes before it and the host key matches your known_hosts.
-It connects directly, even when your config sets ProxyJump or ProxyCommand.
+verify ssh: reads the key exchange order, host name, port and host key
+algorithms of the first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints
+the host and then "connecting to host:port" before it connects, and makes
+one connection. It offers your order minus the algorithms pqcheck cannot
+run (sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops
+as soon as the key exchange finishes, before the host key check: it sends
+no user name, key, password or agent request. A hybrid result is protected
+only when nothing pqcheck skipped comes before it. It makes no claim about
+known_hosts or host key authenticity; the finding's identity line says so.
+It connects nowhere when your config sets ProxyJump or ProxyCommand, a
+BindAddress or BindInterface, or the host name or port is not one pqcheck
+would dial itself.
 
 verify tls: prints "connecting to host:port", makes one TCP connection and one
 TLS handshake with Go's crypto/tls, verifies the certificate against your
