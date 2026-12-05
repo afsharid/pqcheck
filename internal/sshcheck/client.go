@@ -304,16 +304,24 @@ func startsPath(p string) bool {
 		len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd)
 }
 
-// ParseG parses `ssh -G` output. It accepts LF and CRLF line endings.
+// ParseG parses `ssh -G` output. A value is the text after the key and
+// one space, exactly as printed: it is not trimmed, so a value that is
+// only white space stays white space and fails the later checks. Only a
+// single CR at the end of a line is dropped, for the CRLF line endings of
+// Windows' own ssh.
 func ParseG(out string) Client {
 	var c Client
 	seen := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		// khLine keeps the raw line for the known_hosts path values, where
+		// a trailing CR stays part of a file name on POSIX (rawValue).
+		khLine := line
+		line = strings.TrimSuffix(line, "\r")
+		key, value, ok := strings.Cut(line, " ")
 		if !ok {
 			continue
 		}
-		key, value = strings.ToLower(key), strings.TrimSpace(value)
+		key = strings.ToLower(key)
 		if seen[key] {
 			continue
 		}
@@ -332,9 +340,9 @@ func ParseG(out string) Client {
 		case "addressfamily":
 			c.AddressFamily = value
 		case "userknownhostsfile":
-			c.UserKnownHosts = knownHostsList(rawValue(line))
+			c.UserKnownHosts = knownHostsList(rawValue(khLine))
 		case "globalknownhostsfile":
-			c.GlobalKnownHosts = knownHostsList(rawValue(line))
+			c.GlobalKnownHosts = knownHostsList(rawValue(khLine))
 		case "revokedhostkeys":
 			c.RevokedHostKeys = value
 		case "knownhostscommand":

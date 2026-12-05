@@ -407,13 +407,13 @@ func TestVerifyUsesSSHGHostPortAndKnownHosts(t *testing.T) {
 			t.Errorf("ssh -G args = %q", args)
 		}
 		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid +
-			"\nuserknownhostsfile " + filepath.ToSlash(kh) + "\nglobalknownhostsfile " + filepath.ToSlash(absent) + "\nproxyjump bastion\n", "", nil
+			"\nuserknownhostsfile " + filepath.ToSlash(kh) + "\nglobalknownhostsfile " + filepath.ToSlash(absent) + "\n", "", nil
 	})
 	self, _ := os.Executable()
 	opts := fakeOpts(t)
 	var log bytes.Buffer
 	f := Verifier{Log: &log, SSH: self, Options: opts, Timeout: 5 * time.Second}.Verify(context.Background(), "alias")
-	if f.Status != finding.Protected || f.Version != "OpenSSH_test" || f.Client != self || !strings.Contains(f.Detail, "proxyjump bastion") {
+	if f.Status != finding.Protected || f.Version != "OpenSSH_test" || f.Client != self {
 		t.Fatalf("got %+v", f)
 	}
 	lines := strings.Split(log.String(), "\n")

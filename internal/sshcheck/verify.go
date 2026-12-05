@@ -766,10 +766,12 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		f.Detail = why + "; it connected nowhere"
 		return f
 	}
-	note := "one connection, no authentication was attempted"
 	if c.Proxy != "" {
-		note += fmt.Sprintf("; your config sets %q for this host, but pqcheck connected directly to %s, so the result covers that server and not any jump host", c.Proxy, addr)
+		f.Evidence = fmt.Sprintf("your config sets %q for this host", c.Proxy)
+		f.Detail = f.Evidence + "; it routes the connection through a command or host pqcheck cannot run, so pqcheck connected nowhere"
+		return f
 	}
+	note := "one connection, no authentication was attempted"
 
 	var offer []string
 	for _, k := range c.Kex {
