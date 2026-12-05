@@ -1695,8 +1695,8 @@ Sources for each rule:
 
 | rule | OpenSSH | x/crypto v0.59.0 |
 |---|---|---|
-| Lines end at LF; a final line without LF is read. | `getline`, then the LF is cut: [hostfile.c L804-L806](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L806) | `bufio.Scanner` with `ScanLines`, which also drops a CR before LF (`Read` L403-L434) |
-| No byte 0x00-0x1F or 0x7F, comments included. | A NUL ends the C string ([hostfile.c L804-L845](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L845)); `sshkey_read` ends fields at space or tab only ([sshkey.c L1303](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1303), [sshkey.c L1320](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1320)) and `b64_pton` skips other white space, so VT/FF/CR inside a key are read differently from Go | `trimSpace` trims `" \t"` (L576-L578), `nextWord` splits on `"\t "` (L184-L191), `base64.StdEncoding` skips CR and LF |
+| Lines end at LF, or at CRLF; a final line without LF is read. | `getline`, then the LF is cut ([hostfile.c L804-L806](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L806)); the CR stays inside the last word, where `b64_pton` or the comment ignores it — Win32-OpenSSH writes its own entries CRLF-terminated and reads them back (measured, CI run 47455607102) | `bufio.Scanner` with `ScanLines`, which drops a CR before LF (`Read` L403-L434) |
+| No byte 0x00-0x1F or 0x7F, comments included, except the CR of a CRLF end. | A NUL ends the C string ([hostfile.c L804-L845](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L845)); `sshkey_read` ends fields at space or tab only ([sshkey.c L1303](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1303), [sshkey.c L1320](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1320)) and `b64_pton` skips other white space, so VT/FF/CR inside a key are read differently from Go | `trimSpace` trims `" \t"` (L576-L578), `nextWord` splits on `"\t "` (L184-L191), `base64.StdEncoding` skips CR and LF |
 | Empty line, or `#` at byte 0: skipped. | [hostfile.c L819-L829](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L829) | `Read` L414-L416 |
 | An indented line is refused. | Leading space/tab skipped ([hostfile.c L819-L821](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L821)) | `trimSpace` (L576-L578); the same, but refused to keep one form |
 | Fields separated by exactly one 0x20. | Host field ends at space or tab ([hostfile.c L838-L848](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L838-L848)); a marker ends at the first space, else tab, in the whole line, so `@cert-authority<TAB>h<SP>k` ends it at the space ([hostfile.c L181-L213](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L181-L213)) | `nextWord` (L184-L191) |
@@ -1768,10 +1768,10 @@ Run on 2026-12-05, `--network none`, the test binary built with
 | `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 36 | 0 | 12 of 12 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 36 | 0 | 12 of 12 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 
-All 42 non-control files are `unknown` with no connection. ssh accepts
-six of them (one upper-case file with an earlier matching line, the two
-NUL files, the CRLF file, the lower-case leading-CR file and the sk CA
-with application `"ssh:"`): the cost of the rule. The comparison covers
+All non-control files are `unknown` with no connection. ssh accepts five
+of them (one upper-case file with an earlier matching line, the two NUL
+files, the lower-case leading-CR file and the sk CA with application
+`"ssh:"`): the cost of the rule. The comparison covers
 ed25519 host keys and an ed25519 CA, IPv4, and ports other than 22; the
 other key types and IPv6 patterns rest on the sources above, not on a
 run.
@@ -1781,17 +1781,25 @@ the entry itself into an empty `UserKnownHostsFile` with
 `StrictHostKeyChecking=accept-new`, against the test's server on
 127.0.0.1, with the comparison's isolation options. Run on 2026-12-04,
 `--network none` for the two images, the test binary built with
-`go test -c`. Each client wrote one line, LF-terminated, the rule
-accepted it and pqcheck said `protected` with the file:
+`go test -c`, and on 2026-12-05 in CI run 47455607102 for the Windows
+clients. Each client wrote one line, the rule accepted it and pqcheck
+said `protected` with the file; Win32-OpenSSH ended its line with CRLF
+(the reason the line format accepts CRLF, table above):
 
 | client | `HashKnownHosts=no` | `HashKnownHosts=yes` |
 |---|---|---|
 | `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | `[127.0.0.1]:44057 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEpu…l1Ob\n` | `\|1\|jtEvsMtg9iZz6YmBu5l1cPKbvu0=\|ZxQr4zowkND+GqMXpxn4iGF3gAM= ssh-ed25519 AAAA…l1Ob\n` |
 | `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | `[127.0.0.1]:43653 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMnC…uXU\n` | `\|1\|k5RcEEqdiEJwr1I5SMSikY+vQtk=\|W8BStH6i5UKnr1/5Ox4VbMC1HTc= ssh-ed25519 AAAA…uXU\n` |
 | `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | `[127.0.0.1]:55213 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOOM…X/f5\n` | `\|1\|D3b9EymvltlnybKCx6vcytD1YL4=\|7rxCw9kNMY9zCzyKrYEuFm9kB7k= ssh-ed25519 AAAA…X/f5\n` |
+| `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2` (System32, CI 47455607102) | `[127.0.0.1]:52934 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILuDE+QFfNgAsWG3bj3utUcQ3OnT5OZGaaWe8Gls5N3z\r\n` | `\|1\|cqE/x6ZL7DCbFxOEx4QozmCLXLY=\|MXlDGDAJkRRbqHRnEdA5xB+1NrI= ssh-ed25519 AAAA…5N3z\r\n` |
+| `OpenSSH_10.6p1, OpenSSL 3.5.9` (Git for Windows, same run) | `[127.0.0.1]:52934 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ55Na8oSdqhUsA5eLJQm+C6T+1mwflWllYqsTAyGPeZ\n` | `\|1\|BsnaCbcx4XHO6gYygwwg4M1C9Pg=\|IJb+paHV9VutztaIdIki5EAS33k= ssh-ed25519 AAAA…GPeZ\n` |
 
 The keys are the test server's, made fresh for each run; `…` shortens
-them here.
+them here. Win32-OpenSSH ran the whole comparison only after `ProgramData`
+was kept in the test's stripped environment: without it every call,
+`-V` and a bare one included, exits 255 with empty output in ~17 ms
+(measured by the ladder's bisect in CI run 47455200226; the variable is
+in `sshEnv`'s keep list now).
 
 ### `ssh-keygen -F` is not the lookup (measured 2026-12-05)
 

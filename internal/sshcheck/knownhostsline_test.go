@@ -135,7 +135,9 @@ func TestKnownHostsLineFormat(t *testing.T) {
 		{"host " + ed + "\n\n# c\n", 0},
 		{"# c\nhost\t" + ed + "\n", 2},
 		{"# c\n\n\nHost " + ed, 4},
-		{"host " + ed + "\r\n", 1},
+		{"host " + ed + "\r\n", 0},
+		{"host\r " + ed + "\n", 1},
+		{"host " + ed + "\r\r\n", 1},
 	} {
 		if n, _ := khBadLine([]byte(tc.data)); n != tc.line {
 			t.Errorf("%q: bad line %d, want %d", tc.data, n, tc.line)

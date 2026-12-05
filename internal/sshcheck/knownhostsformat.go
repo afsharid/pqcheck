@@ -67,6 +67,13 @@ func khBadLine(data []byte) (int, string) {
 		lines = lines[:len(lines)-1]
 	}
 	for i, l := range lines {
+		// A CR that ends the line is part of a CRLF end, which
+		// Win32-OpenSSH writes into known_hosts itself. OpenSSH keeps it
+		// inside the last word, where sshkey_read's b64_pton and the
+		// comment both ignore it; x/crypto's ScanLines drops it. The two
+		// read the same line, so it is accepted; a CR anywhere else is
+		// still a control byte below.
+		l = bytes.TrimSuffix(l, []byte("\r"))
 		if why := khLine(string(l)); why != "" {
 			return i + 1, why
 		}

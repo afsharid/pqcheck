@@ -509,8 +509,10 @@ Limits:
   form that OpenSSH and the library pqcheck uses read the same way
   (docs/FACTS.md "known_hosts line format"). One line in any other form
   makes the result `unknown` before any connection; the evidence names the
-  file, the line and the reason. Accepted: empty lines, comments with `#`
-  at the start of the line, and `[marker ]hosts keytype key[ comment]`
+  file, the line and the reason. Lines end at LF or CRLF — Win32-OpenSSH
+  writes its own entries CRLF-terminated and reads them back. Accepted:
+  empty lines, comments with `#` at the start of the line, and
+  `[marker ]hosts keytype key[ comment]`
   with single spaces, where the marker is `@cert-authority` or `@revoked`,
   the key type is a plain `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521` or
   `ssh-rsa` key in canonical base64 that parses to that type and
@@ -521,7 +523,7 @@ Limits:
   each other, optionally as `[host]:port` with a port other than 22. A
   file over 128 KiB or a host name over 253 bytes is `unknown` before
   any connection too. Files ssh reads but pqcheck refuses, and so report
-  `unknown`: CRLF line ends, tabs or runs of spaces between fields,
+  `unknown`: tabs or runs of spaces between fields,
   indented lines, a NUL or other control byte (even in a comment), a
   UTF-8 BOM, upper case or `!` negation in a host field, `host:port`
   without brackets, `[host]:22`, `ssh-dss`, `sk-ssh-ed25519@openssh.com`,

@@ -37,9 +37,10 @@ func TestVerifyKnownHostsUpperCaseAfterOtherSpace(t *testing.T) {
 	}
 }
 
-// A CRLF file is refused before connecting, at its first line, whether
-// its host fields are lower case or not: pqcheck reads no line with a
-// control byte (docs/FACTS.md "known_hosts line format").
+// A CRLF file is read, because Win32-OpenSSH writes its known_hosts
+// entries CRLF-terminated and reads them back (the real-ssh comparison,
+// CI run 47455607102). A line in any other bad form inside such a file
+// is still named and refused before connecting.
 func TestVerifyKnownHostsCRLFCase(t *testing.T) {
 	s := startServer(t, hybrid)
 	_, port, _ := net.SplitHostPort(s.addr)
@@ -51,16 +52,20 @@ func TestVerifyKnownHostsCRLFCase(t *testing.T) {
 		}
 		return p
 	}
-	for name, kh := range map[string]string{
-		"lowercase CRLF file":       crlf("# A Comment", "", "  # Indented Comment", "[localhost]:"+port+" "+key),
-		"upper case in a CRLF file": crlf("# comment", "", "[*]:"+port+",![LocalHost]:"+port+" "+key),
+	for name, tc := range map[string]struct {
+		kh   string
+		want string
+	}{
+		"indented comment in a CRLF file": {crlf("# comment", "", "  # Indented Comment", "[localhost]:"+port+" "+key), "line 3"},
+		"upper case in a CRLF file":       {crlf("# comment", "", "[*]:"+port+",![LocalHost]:"+port+" "+key), "line 3"},
+		"a CR inside the line":            {crlf("# comment", "", "[*]:"+port+",!a\rb,![LocalHost]:"+port+" "+key), "line 3"},
 	} {
-		c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
+		c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{tc.kh}}
 		before := s.accepted.Load()
 		r := caseRun(t, s, c)
 		wantNoConnection(t, name, s, before, r)
-		if want := fmt.Sprintf("%q line 1 holds the control byte 0x0d", kh); !strings.Contains(r.f.Evidence, want) {
-			t.Errorf("%s: evidence %q does not say %s", name, r.f.Evidence, want)
+		if want := fmt.Sprintf("%q %s", tc.kh, tc.want); !strings.Contains(r.f.Evidence, want) {
+			t.Errorf("%s: evidence %q does not name %s", name, r.f.Evidence, want)
 		}
 	}
 }
