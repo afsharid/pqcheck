@@ -170,7 +170,7 @@ func TestVerifyKnownHostsTotalBoundIsUnknown(t *testing.T) {
 	wantBound("the default pair of the user list",
 		Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid},
 			UserKnownHosts: []string{filepath.ToSlash(kh), filepath.ToSlash(kh) + "2"},
-			khProven:        [2]bool{true}})
+			khProven:       [2]bool{true}})
 
 	// Two explicit paths in one list.
 	c := Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid}, UserKnownHosts: files}
