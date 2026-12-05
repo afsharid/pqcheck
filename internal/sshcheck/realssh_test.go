@@ -68,14 +68,6 @@ func kexCfgFile(t *testing.T, text string) string {
 func testKEXRealSSH(t *testing.T, cl sshClient) {
 	t.Helper()
 	home := t.TempDir()
-	dir := t.TempDir()
-	kh := filepath.Join(dir, "known_hosts")
-	global := filepath.Join(dir, "global_known_hosts")
-	for _, p := range []string{kh, global} {
-		if err := os.WriteFile(p, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	host := func(port string) string {
 		return "Host target\n  HostName 127.0.0.1\n  Port " + port + "\n"
 	}
@@ -90,7 +82,7 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 		// and curve25519: 10.x negotiates the hybrid (protected),
 		// clients without it negotiate curve25519-sha256 — unprotected
 		// when nothing hybrid was skipped before it, unknown when it
-		// was (9.2p1 lists sntrup761x25519-sha512@openssh.org first).
+		// was (9.2p1 lists sntrup761x25519-sha512@openssh.com first).
 		{name: "default order", kex: []string{hybrid, ssh.KeyExchangeCurve25519}, connect: true},
 		// A classical-only order pins what every client negotiates.
 		{name: "classical only", kex: []string{ssh.KeyExchangeCurve25519, classical},
@@ -107,6 +99,12 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 			cfg: "  ProxyCommand ssh -W %h:%p bastion\n"},
 		{name: "hostname with trailing space", kex: []string{hybrid},
 			cfg: "Host target\n  HostName \"127.0.0.1 \"\n  Port %PORT%\n", connect: false},
+		// A name in a form pqcheck refuses reaches it only when `ssh -G`
+		// prints it verbatim; inet_aton readings like 0177.0.0.1 are
+		// normalized by -G itself (to 177.0.0.1), so the verbatim form
+		// here is a colon name, which is not a bare IPv6 address.
+		{name: "non-dialable hostname", kex: []string{hybrid},
+			cfg: "Host target\n  HostName foo:2222\n  Port %PORT%\n", connect: false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -114,6 +112,17 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 				t.Skipf("%s -Q kex lacks %s", cl.bin, c.require)
 			}
 			s := mkServer(c.kex...)
+			// Each subtest gets its own known_hosts pair so a port
+			// Windows reuses never collides with a key accept-new
+			// recorded for an earlier case.
+			dir := t.TempDir()
+			kh := filepath.Join(dir, "known_hosts")
+			global := filepath.Join(dir, "global_known_hosts")
+			for _, p := range []string{kh, global} {
+				if err := os.WriteFile(p, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// A cfg starting with "Host " is the whole file (a case needs
 			// a HostName of its own; the first HostName line wins under
 			// ssh config rules). Else the cfg is appended to Host target.
