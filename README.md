@@ -521,10 +521,13 @@ Limits:
   lower-case names, IPv4 or IPv6 addresses and `*`/`?` wildcards, each
   pattern at most 255 bytes with at most two `*` and no `**` next to
   each other, optionally as `[host]:port` with a port other than 22.
-  `unknown` before any connection too: a looked-up name that does not
-  come back unchanged from the host:port form the matcher parses, such
-  as `HostKeyAlias [myalias]` (OpenSSH looks it up literally), more
-  than 8 KiB of known_hosts files in all, or a name over 253 bytes.
+  `unknown` before any connection too: a looked-up name — the host name
+  or `HostKeyAlias`, lowercased — outside the form both readers accept
+  (a lower-case `[a-z0-9._-]` name without a trailing dot, or a bare
+  canonical IPv6 address; `HostKeyAlias [myalias]`, `myalias.`, `my
+  alias` and `fe80::1%lo0` are out), a port that is not a decimal 1-65535
+  without a leading zero, more than 8 KiB of known_hosts files in all,
+  or a name over 253 bytes.
   Files ssh reads but pqcheck refuses, and so report
   `unknown`: tabs or runs of spaces between fields,
   indented lines, a NUL or other control byte (even in a comment), a

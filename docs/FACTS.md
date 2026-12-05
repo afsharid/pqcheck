@@ -1732,15 +1732,12 @@ signature key is refused through `IsRevoked` (L171-L179, used by
 Bounds on the match cost: the name known_hosts is searched for is at most
 253 bytes (a DNS name's bound, RFC 1035), and the known_hosts files
 together are at most 8 KiB (`khMaxName`, `khMaxFile`; each file is
-bounded by the same number). The name must also come back from the
-`host:port` string the matcher parses unchanged: `net.SplitHostPort`
-strips one bracket pair, so `HostKeyAlias [myalias]` reads as `myalias`
-to x/crypto (`knownhosts.go` `check` L365, `IsHostAuthority` L156) while
-OpenSSH looks `[myalias]` up literally. A longer name, more bytes in
-all, or a name that does not come back unchanged, is `unknown` before
-connecting, and
-the match itself answers `unknown` when it outlives the verifier's time
-limit (`khCall`). Measured on the macOS host
+bounded by the same number). A name outside the accepted form, more
+bytes in all, or a name that does not come back unchanged from the
+`host:port` form the matcher parses, is `unknown` before connecting —
+the form rule is under "the name known_hosts is searched for" below —
+and the match itself answers `unknown` when it outlives the verifier's
+time limit (`khCall`). Measured on the macOS host
 (`TestKnownHostsMatchWorstCase`, 2026-12-05): a 7,842-byte file of
 255-byte `*a*a…b` patterns (the split that backtracks most), 15 a line,
 against a 253-byte name — 81 ms and 60 ms for the two calls the
@@ -1764,37 +1761,88 @@ ssh-keygen -F "[localhost]:2222" -f kh   # exit 0
 ```
 
 Measured: `TestKnownHostsAgainstRealSSH` (`internal/sshcheck/knownhostsrealssh_test.go`)
-gives 58 files to the real client and to pqcheck: the 36 files of
+gives 69 files to the real client and to pqcheck: the 36 files of
 `TestVerifyKnownHostsFormatRefused` (reviewer's K1, the 28 files the probe
 on 4de1f97 flagged, upper case and leading CR), two NUL files and one
 leading-CR file, the two sk CA files (applications `"ssh:\x00x"` and
-`"ssh:"`), three files looked up under a `HostKeyAlias` in brackets
-(`[myalias]`, `[localhost]`), and 14 guard files. "Refused" counts a run
-the server saw a connection from but no authentication request; a run
-with no connection at all fails the test. The `@revoked` guard counts
-among the refused files, so 14 guard files leave 13 controls both sides
-accept. Run on 2026-12-05, `--network none`, the test binary built with
+`"ssh:"`), eleven files looked up under a `HostKeyAlias` whose form only
+one reader accepts (`[myalias]` plain and hashed, `[localhost]`, `[::1]`,
+`myalias.`, `my alias`, `*`, `0:0:0:0:0:0:0:1`, `my%alias`,
+`fe80::1%lo0`, `*.example.com` — the name reaches ssh in a quoted line of
+a temporary config file, because `-o HostKeyAlias=my alias` does not
+parse and a `*` in the argument can be globbed by a Windows shell), and
+17 guard files, three of them names (`MYALIAS`, `LOCALHOST`, `::1`).
+"Refused" counts a run the server saw a connection from but no
+authentication request; a run with no connection at all fails the test.
+The `@revoked` guard counts among the refused files, so 17 guard files
+leave 16 controls both sides accept. Run on 2026-12-05, `--network none`, the test binary built with
 `go test -c`:
 
 | client | ssh refused | pqcheck `protected` among them | controls accepted by both | `@revoked` control | sk CA `"ssh:\x00x"` | sk CA `"ssh:"` |
 |---|---|---|---|---|---|---|
-| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 40 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
-| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 40 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
-| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 40 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 47 | 0 | 16 of 16 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 47 | 0 | 16 of 16 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 47 | 0 | 16 of 16 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8` (`ubuntu-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2` (`C:\Windows\System32\OpenSSH\ssh.exe`, `windows-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_10.6p1` (`C:\Program Files\Git\usr\bin\ssh.exe`, `windows-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 
-(The three CI rows ran before the three HKA files were added, so they
-count 37 refused files out of 55.)
+(The three CI rows ran before the eleven name files and three guard
+names were added, so they count 37 refused files out of 55; the Windows
+clients' verdicts on the new name files are unverified until the next CI
+run.)
 
-All non-control files are `unknown` with no connection. ssh accepts five
+All non-control files are `unknown` with no connection. ssh accepts six
 of them (one upper-case file with an earlier matching line, the two NUL
-files, the lower-case leading-CR file and the sk CA with application
-`"ssh:"`): the cost of the rule. The comparison covers
+files, the lower-case leading-CR file, the sk CA with application
+`"ssh:"` and the `HostKeyAlias` `*.example.com` — a literal `*` matches a
+`*` pattern): the cost of the rule. The comparison covers
 ed25519 host keys and an ed25519 CA, IPv4, and ports other than 22; the
 other key types and IPv6 patterns rest on the sources above, not on a
 run.
+
+### the name known_hosts is searched for (written 2026-12-05)
+
+`verify ssh` searches known_hosts for the `ssh -G` `hostname`, or for
+`HostKeyAlias` when the config sets one, both lowercased with A to Z as
+OpenSSH lowercases them (`ssh.c` lowercases the host unless it is an
+address,
+[L1255-L1257](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1255-L1257),
+and always lowercases `HostKeyAlias`,
+[L1387-L1388](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1387-L1388);
+`ssh_login` lowercases the host it then uses,
+[sshconnect.c L1603-L1605](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect.c#L1603-L1605)).
+OpenSSH looks the name up literally in `hostkeys_foreach`/`match_hostname`
+(hostfile.c, match.c); x/crypto reads it back from a `host:port` string
+(`knownhosts.go` `Normalize` on the `host:port` text, `check`,
+`IsHostAuthority`), and `certs.go` `CheckHostKey` matches certificate
+principals the same way.
+
+pqcheck looks a name up only in the form both readers accept, so a name
+that could match for one and not the other never connects:
+
+- The port is a decimal number 1-65535 written without a leading zero:
+  `"0"`, `"022"`, `"65536"` and `"ssh"` are `unknown` before any
+  connection.
+- The name is 1 to 253 bytes of `[a-z0-9._-]` that does not end in
+  `"."`, or a bare lower-case IPv6 address in the canonical form
+  `netip.ParseAddr` writes back: `::1` is accepted; `[::1]`,
+  `fe80::1%lo0` and `0:0:0:0:0:0:0:1` are not. The trailing dot is
+  refused because OpenSSH looks `myalias.` up literally — `myalias
+  <key>` never matches while DNS resolves the name to the same machine.
+  The host name is checked even when `HostKeyAlias` is the name looked
+  up, because it is still the name that gets dialed.
+- The name must come back from the `host:port` string the matcher parses
+  unchanged: `net.SplitHostPort` strips one bracket pair, so
+  `HostKeyAlias [myalias]` reads as `myalias` to x/crypto while OpenSSH
+  looks `[myalias]` up literally. The accepted form admits no brackets;
+  the round-trip check stays as defence in depth.
+
+Measured with `TestKnownHostsAgainstRealSSH` on 2026-12-05: ssh refuses
+ten of the eleven name files (all but `*.example.com`) and pqcheck is
+`unknown` on all eleven without connecting; the three guard names are
+accepted and `protected` by both, identically under `OpenSSH_9.2p1`,
+`OpenSSH_10.0p2` and `OpenSSH_10.5p1`.
 
 Measured: `TestKnownHostsRealSSHWrites` (same file) lets the client write
 the entry itself into an empty `UserKnownHostsFile` with
