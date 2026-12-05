@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -318,36 +319,47 @@ func knownHostsFiles(c Client, i int, v string) ([]string, string) {
 // bounded.
 const khMaxName = 253
 
+// khNameFail is the known_hosts verdict for a looked-up name outside
+// the accepted form: unknown before connecting.
+func khNameFail(host, why string) knownHosts {
+	why = fmt.Sprintf("the name known_hosts is searched for, %q, %s", host, why)
+	return knownHosts{
+		seen: why + ", so the host key was not checked",
+		fail: why + "; OpenSSH and the library pqcheck uses could read it differently, so the file is not used",
+	}
+}
+
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	// OpenSSH lowercases the host name (sshconnect.c ssh_login) and
-	// HostKeyAlias (ssh.c) before it looks them up.
+	// HostKeyAlias (ssh.c) before it looks them up. Both names must be in
+	// the one form the two readers accept, so a file that matches for
+	// OpenSSH matches for the library too (docs/FACTS.md "the name
+	// known_hosts is searched for"). The host name is checked even when
+	// an alias is looked up: it is still what gets dialed.
 	host := asciiLower(hostname)
-	kh := knownHosts{name: net.JoinHostPort(host, port)}
-	if c.HostKeyAlias != "" {
-		// OpenSSH looks the alias up without the port.
-		host = asciiLower(c.HostKeyAlias)
-		kh.name = net.JoinHostPort(host, "22")
+	if why := khLookupName(host); why != "" {
+		return khNameFail(host, why)
 	}
+	wantPort := port
+	if c.HostKeyAlias != "" {
+		host = asciiLower(c.HostKeyAlias)
+		if why := khLookupName(host); why != "" {
+			return khNameFail(host, why)
+		}
+		// OpenSSH looks the alias up without the port.
+		wantPort = "22"
+	}
+	kh := knownHosts{name: net.JoinHostPort(host, wantPort)}
 	// The matcher reads the name back from this host:port form with
 	// net.SplitHostPort, which strips one bracket pair: "[myalias]"
 	// comes back "myalias" (x/crypto knownhosts.go check L365,
-	// IsHostAuthority L156). OpenSSH looks the name up literally, so a
-	// name that does not come back unchanged is searched for under a
-	// different name and the file is not used.
-	wantPort := port
-	if c.HostKeyAlias != "" {
-		wantPort = "22"
-	}
+	// IsHostAuthority L156). The accepted form admits no brackets; the
+	// check stays as defence in depth against a name that still does not
+	// come back unchanged.
 	if h, p, err := net.SplitHostPort(kh.name); err != nil || h != host || p != wantPort {
 		why := fmt.Sprintf("the name known_hosts is searched for, %q, does not come back from the host:port form the matcher parses unchanged", host)
 		kh.seen = why + ", so the host key was not checked"
 		kh.fail = why + "; OpenSSH looks the name up literally, so the two would search for different names"
-		return kh
-	}
-	if len(host) > khMaxName {
-		why := fmt.Sprintf("the name known_hosts is searched for is %d bytes; a DNS name is at most %d (RFC 1035)", len(host), khMaxName)
-		kh.seen = why + ", so the host key was not checked"
-		kh.fail = why + "; the wildcard match cost is not bounded above that bound"
 		return kh
 	}
 	var files []string
@@ -748,6 +760,12 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	addr := net.JoinHostPort(hostname, port)
 
 	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		why := fmt.Sprintf("the port %q is not a number from 1 to 65535 without a leading zero", port)
+		f.Evidence = why + ", so the host key was not checked"
+		f.Detail = why + "; it connected nowhere"
+		return f
+	}
 	note := "one connection, no authentication was attempted"
 	if c.Proxy != "" {
 		note += fmt.Sprintf("; your config sets %q for this host, but pqcheck connected directly to %s, so the result covers that server and not any jump host", c.Proxy, addr)

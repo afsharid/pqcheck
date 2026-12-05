@@ -247,6 +247,40 @@ func khBare(p string) bool {
 	return p != ""
 }
 
+// khLookupName says why a name known_hosts is searched for — the host
+// name or HostKeyAlias, lowercased as OpenSSH lowercases them — is not
+// in the form both readers accept, or returns "". Accepted: 1 to
+// khMaxName bytes; every byte in [a-z0-9._-] and no "." at the end; or a
+// bare lower-case IPv6 address in canonical form, which is what
+// netip.ParseAddr writes back ("::1" yes; "[::1]", "fe80::1%lo0" and
+// "0:0:0:0:0:0:0:1" no). OpenSSH looks the name up literally, so a name
+// outside the form never matches what a file the library reads could
+// mean (docs/FACTS.md "the name known_hosts is searched for").
+func khLookupName(h string) string {
+	if h == "" {
+		return "is empty"
+	}
+	if len(h) > khMaxName {
+		return fmt.Sprintf("is %d bytes; a DNS name is at most %d (RFC 1035)", len(h), khMaxName)
+	}
+	if strings.IndexByte(h, ':') >= 0 {
+		if a, err := netip.ParseAddr(h); err == nil && a.Is6() && a.Zone() == "" && a.String() == h {
+			return ""
+		}
+		return "is not a bare IPv6 address in canonical form"
+	}
+	for i := 0; i < len(h); i++ {
+		b := h[i]
+		if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '.' || b == '-' || b == '_') {
+			return fmt.Sprintf("holds the byte %#02x; a name holds letters, digits, '.', '-' and '_'", b)
+		}
+	}
+	if strings.HasSuffix(h, ".") {
+		return `ends in "."`
+	}
+	return ""
+}
+
 // khIPv6 reports whether p is a lower-case IPv6 address without a zone or
 // wildcard.
 func khIPv6(p string) bool {
