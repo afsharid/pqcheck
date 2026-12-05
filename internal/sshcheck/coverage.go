@@ -207,7 +207,8 @@ func (sc *scanner) localPath(p string) (string, bool) {
 	}
 	const pd = "__PROGRAMDATA__"
 	switch {
-	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd):
+	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd) &&
+		(len(p) == len(pd) || p[len(pd)] == '/' || p[len(pd)] == '\\'):
 		root := os.Getenv("ProgramData")
 		if !localDir(scanGOOS, root) {
 			return "", false
@@ -226,6 +227,9 @@ func (sc *scanner) localPath(p string) (string, bool) {
 		// pqcheck does not read the mount table, so it maps no such path.
 		return "", false
 	case strings.HasPrefix(p, "/"):
+		if !cleanMSYSDrive(p) {
+			return "", false
+		}
 		root := msysRoot(sc.sshPath)
 		if root == "" {
 			return "", false
@@ -254,7 +258,12 @@ func isASCIILetter(c byte) bool {
 }
 
 // msysRoot returns <root> for a client at <root>\usr\bin\ssh.exe, else "".
+// Under scanGOOS "windows" the client path's separators are normalized so
+// the rule runs the same on a POSIX host.
 func msysRoot(sshPath string) string {
+	if scanGOOS == "windows" {
+		sshPath = strings.ReplaceAll(sshPath, `\`, "/")
+	}
 	bin := filepath.Dir(sshPath)
 	usr := filepath.Dir(bin)
 	if !strings.EqualFold(filepath.Base(bin), "bin") || !strings.EqualFold(filepath.Base(usr), "usr") {
