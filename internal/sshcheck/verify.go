@@ -352,6 +352,7 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	}
 	var files []string
 	var data [][]byte
+	total := 0
 	for i, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
 		list, fail := knownHostsFiles(c, i, strings.Join(l, " "))
 		if fail != "" {
@@ -365,6 +366,16 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 				return kh
 			}
 			if read {
+				// The bound holds for the files together, not each:
+				// two full lists would otherwise hold it 128 times
+				// over, and the match cost would not be bounded.
+				total += len(b)
+				if total > khMaxFile {
+					why := fmt.Sprintf("with %q the known_hosts files total %d bytes; pqcheck reads at most %d across them all", p, total, khMaxFile)
+					kh.seen = why + ", so the host key was not checked"
+					kh.fail = why + "; the wildcard match cost is not bounded above that bound"
+					return kh
+				}
 				files = append(files, local)
 				data = append(data, b)
 			}
@@ -487,6 +498,9 @@ func knownHostsEntry(c Client, p string) (string, []byte, bool, string) {
 // and pattern bounds keep that short (docs/FACTS.md "known_hosts line
 // format").
 func khCall(ctx context.Context, cb func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	done := make(chan error, 1)
 	go func() { done <- cb() }()
 	select {
@@ -513,7 +527,7 @@ func (kh knownHosts) knownTypes(ctx context.Context) (types []string, slow bool)
 		return nil, false
 	}
 	err = khCall(ctx, func() error { return kh.cb(kh.name, &net.TCPAddr{IP: net.IPv4zero}, probe) })
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 		return nil, true
 	}
 	var ke *knownhosts.KeyError
@@ -534,7 +548,7 @@ func (kh knownHosts) check(ctx context.Context, remote net.Addr, key ssh.PublicK
 		return hostCheck{khUnchecked, "host key not checked: " + kh.note}
 	}
 	err := khCall(ctx, func() error { return kh.cb(kh.name, remote, key) })
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 		return hostCheck{khUnchecked, "the known_hosts match did not finish within the verifier's time limit"}
 	}
 	var ke *knownhosts.KeyError

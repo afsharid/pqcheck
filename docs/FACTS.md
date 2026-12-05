@@ -1730,13 +1730,15 @@ signature key is refused through `IsRevoked` (L171-L179, used by
 `CertChecker.CheckHostKey`).
 
 Bounds on the match cost: the name known_hosts is searched for is at most
-253 bytes (a DNS name's bound, RFC 1035), a file at most 8 KiB
-(`khMaxName`, `khMaxFile`). The name must also come back from the
+253 bytes (a DNS name's bound, RFC 1035), and the known_hosts files
+together are at most 8 KiB (`khMaxName`, `khMaxFile`; each file is
+bounded by the same number). The name must also come back from the
 `host:port` string the matcher parses unchanged: `net.SplitHostPort`
 strips one bracket pair, so `HostKeyAlias [myalias]` reads as `myalias`
 to x/crypto (`knownhosts.go` `check` L365, `IsHostAuthority` L156) while
-OpenSSH looks `[myalias]` up literally. A longer name or file, or a name
-that does not come back unchanged, is `unknown` before connecting, and
+OpenSSH looks `[myalias]` up literally. A longer name, more bytes in
+all, or a name that does not come back unchanged, is `unknown` before
+connecting, and
 the match itself answers `unknown` when it outlives the verifier's time
 limit (`khCall`). Measured on the macOS host
 (`TestKnownHostsMatchWorstCase`, 2026-12-05): a 7,842-byte file of
