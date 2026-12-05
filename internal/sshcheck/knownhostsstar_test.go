@@ -1,8 +1,13 @@
 package sshcheck
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -117,6 +122,105 @@ func TestVerifyKnownHostsMatchOutOfTime(t *testing.T) {
 		t.Errorf("status %s, accepted %d, evidence %q, detail %q; want unknown, no connection, the time limit named",
 			f.Status, fx.s.accepted.Load(), f.Evidence, f.Detail)
 	}
+}
+
+// The bound counts across the files of a list together: files under
+// khMaxFile bytes each but over it in all are unknown before connecting.
+func TestVerifyKnownHostsTotalBoundIsUnknown(t *testing.T) {
+	fx := newKHFixture(t, hybrid)
+	pad := strings.Repeat("# "+strings.Repeat("x", 90)+"\n", 60) // ~5.5 KiB
+	line := "[localhost]:" + fx.port + " " + fx.key + "\n"
+	var files []string
+	for i := 0; i < 2; i++ {
+		kh := filepath.Join(t.TempDir(), "known_hosts")
+		if err := os.WriteFile(kh, []byte(pad+line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, kh)
+	}
+	c := Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid}, UserKnownHosts: files}
+	before := fx.s.accepted.Load()
+	r := caseRun(t, fx.s, c)
+	wantNoConnection(t, "files over the total bound", fx.s, before, r)
+	if !strings.Contains(r.f.Evidence, strconv.Itoa(khMaxFile)) {
+		t.Errorf("evidence %q does not give the bound", r.f.Evidence)
+	}
+}
+
+// A context already canceled leaves the check unknown with no
+// connection; the match's cut must not be swallowed into a dial.
+func TestVerifyKnownHostsCanceledContextIsUnknown(t *testing.T) {
+	fx := newKHFixture(t, hybrid)
+	kh := writeCase(t, khCase{content: "[*]:" + fx.port + " " + fx.key + "\n"})
+	c := Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid}, UserKnownHosts: []string{kh}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	before := fx.s.accepted.Load()
+	var log bytes.Buffer
+	dials := 0
+	v := Verifier{Log: &log, Timeout: 5 * time.Second,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			dials++
+			return (&net.Dialer{}).DialContext(ctx, network, fx.s.addr)
+		}}
+	f := v.VerifyClient(ctx, "test-host", c)
+	if f.Status != finding.Unknown || dials != 0 || fx.s.accepted.Load() != before {
+		t.Errorf("a canceled context: status %s, dials %d, detail %q; want unknown and no connection",
+			f.Status, dials, f.Detail)
+	}
+}
+
+// A canceled context starts no match goroutine at all, and a match cut
+// by the deadline keeps running detached only inside the bound the
+// worst-case measurement holds.
+func TestKnownHostsCutCallLeavesNoGoroutine(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	if err := khCall(ctx, func() error { close(started); <-release; return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("khCall on a canceled context: %v, want context.Canceled", err)
+	}
+	select {
+	case <-started:
+		close(release)
+		t.Error("the callback ran on a canceled context")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// The worst-case file and name at the bounds, cut early; the detached
+	// match ends inside the bound (measured 1.4 s under -race).
+	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, newEd25519(t).PublicKey()), "x ")
+	pat := "*a*" + strings.Repeat("a", khMaxPattern-4) + "b"
+	var pats []string
+	for len(strings.Join(append(pats, pat), ",")) < khMaxLine-len(key)-2 {
+		pats = append(pats, pat)
+	}
+	line := strings.Join(pats, ",") + " " + key + "\n"
+	var b strings.Builder
+	for b.Len()+len(line) <= khMaxFile {
+		b.WriteString(line)
+	}
+	khfile := writeCase(t, khCase{content: b.String()})
+	name := strings.Repeat("a", khMaxName)
+	kh := loadKnownHosts(Client{UserKnownHosts: []string{khfile}}, name, "22")
+	if kh.fail != "" {
+		t.Fatalf("the bounded file must load: %s", kh.fail)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel2()
+	if _, slow := kh.knownTypes(ctx2); !slow {
+		t.Error("the worst-case match was not cut by the deadline")
+	}
+	for until := time.Now().Add(8 * time.Second); time.Now().Before(until); {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		if !bytes.Contains(buf[:n], []byte("khCall")) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Error("the match cut by the deadline still runs past the worst-case bound")
 }
 
 // A file over khMaxFile bytes is unknown before connecting: the read and
