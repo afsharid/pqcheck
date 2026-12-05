@@ -534,3 +534,27 @@ func TestLocalPathMSYSBoundaryAndClean(t *testing.T) {
 		}
 	}
 }
+
+// Round B-06: a scanned file grown past maxConfigSize while ssh read it
+// is a changed file: unchanged() reports the bound the first read used.
+func TestUnchangedPastMaxConfigSize(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "cfg")
+	if err := os.WriteFile(p, []byte("Host *\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc := &scanner{}
+	if err := sc.file(p, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(make([]byte, maxConfigSize+1)); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := sc.unchanged(); err == nil {
+		t.Fatal("unchanged() returned nil for a file grown past maxConfigSize")
+	}
+}
