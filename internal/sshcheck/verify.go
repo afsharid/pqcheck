@@ -368,7 +368,7 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	for i, l := range [][]string{c.UserKnownHosts, c.GlobalKnownHosts} {
 		list, fail := knownHostsFiles(c, i, strings.Join(l, " "))
 		if fail != "" {
-			kh.fail = fail
+			kh.seen, kh.fail = fail, fail
 			return kh
 		}
 		for _, p := range list {
