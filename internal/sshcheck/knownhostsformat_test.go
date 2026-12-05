@@ -221,6 +221,18 @@ func (fx khFixture) probeCases(cs *khCases) {
 
 }
 
+// hkaCases: a looked-up name in brackets, which OpenSSH reads literally
+// while the library's host:port parse strips one bracket pair — a file
+// holding the stripped name must not be used.
+func (fx khFixture) hkaCases() []khCase {
+	var cs khCases
+	cs.add("HKA", "alias [myalias], plain file", "myalias "+fx.key+"\n", 0).alias = "[myalias]"
+	field, _, _ := hashedName("myalias")
+	cs.add("HKA", "alias [myalias], hashed file", field+" "+fx.key+"\n", 0).alias = "[myalias]"
+	cs.add("HKA", "alias [localhost]", "localhost "+fx.key+"\n", 0).alias = "[localhost]"
+	return cs
+}
+
 // upperCRCases: an upper-case letter in a host field and a CR at the start
 // of a line (rounds Y and Z), which pqcheck refused without evidence.
 func (fx khFixture) upperCRCases(cs *khCases) {

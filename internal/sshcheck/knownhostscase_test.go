@@ -91,6 +91,27 @@ func TestVerifyKnownHostsLowercasedLookup(t *testing.T) {
 	}
 }
 
+// (c) OpenSSH looks the name up literally, but the library gets it back
+// from the host:port form with net.SplitHostPort, which strips one
+// bracket pair: "[myalias]" reads as "myalias". A name that does not
+// come back unchanged is unknown before connecting.
+func TestVerifyKnownHostsBracketNameIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, s.hostKey), "x ")
+	for _, tc := range []struct{ name, hostname, alias, line string }{
+		{"alias [myalias]", "localhost", "[myalias]", "myalias " + key},
+		{"alias [localhost]", "localhost", "[localhost]", "localhost " + key},
+		{"host name [myalias]", "[myalias]", "", "myalias " + key},
+	} {
+		c := Client{Hostname: tc.hostname, HostKeyAlias: tc.alias, Port: port, Kex: []string{hybrid},
+			UserKnownHosts: []string{knownHostsFile(t, tc.line)}}
+		before := s.accepted.Load()
+		r := caseRun(t, s, c)
+		wantNoConnection(t, tc.name, s, before, r)
+	}
+}
+
 // Guards: an all-lowercase file, a hashed line (its base64 holds upper
 // case) and an upper-case host name against lowercase lines stay
 // protected.

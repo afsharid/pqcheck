@@ -20,7 +20,7 @@ import (
 )
 
 // requireSSHEnv set to 1 turns a missing ssh into a failure; CI sets it on
-// Linux and macOS.
+// Linux, macOS and Windows.
 const requireSSHEnv = "PQCHECK_REQUIRE_SSH"
 
 // TestKnownHostsAgainstRealSSH gives the same known_hosts files to each
@@ -39,6 +39,7 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 	cases := append(fx.refusedCases(), fx.extraCases()...)
 	cases = append(cases, fx.skRealCases(t)...)
 	cases = append(cases, fx.guardCases()...)
+	cases = append(cases, fx.hkaCases()...)
 	for _, cl := range clients {
 		t.Run(cl.version, func(t *testing.T) {
 			home := t.TempDir()
@@ -70,6 +71,8 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 					}
 				case c.class == "SKCTL" && (sshVerdict != "accepted" || f.Status != finding.Unknown):
 					t.Errorf("%s: ssh %s, pqcheck %s; want ssh to accept and pqcheck to pay with unknown", name, sshVerdict, f.Status)
+				case c.class == "HKA" && (sshVerdict != "refused" || f.Status != finding.Unknown):
+					t.Errorf("%s: ssh %s, pqcheck %s; want ssh to refuse the bracketed name and pqcheck to pay with unknown", name, sshVerdict, f.Status)
 				}
 				if sshVerdict == "refused" {
 					refused++
