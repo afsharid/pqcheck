@@ -1258,10 +1258,12 @@ type recEntry struct {
 }
 
 // precedes reports whether record a provably was written before record
-// b. b proves a's place by naming it in prior; a readable record with a
-// sequence number precedes an unreadable one it does not name (the other
-// did not exist when a was written), and a smaller sequence number
-// precedes a bigger one. Anything else leaves the order unproven.
+// b. b proves a's place by naming it in prior: a record that existed
+// when b was written is named there. A readable record with a sequence
+// number also precedes an unreadable one it does not name (the other did
+// not exist when it was written). A number alone proves nothing: a
+// record naming nobody cannot be ordered by its seq, so anything else
+// leaves the order unproven.
 func precedes(a, b recEntry) bool {
 	if b.why == "" && slices.Contains(b.m.Prior, a.name) &&
 		!(a.why == "" && slices.Contains(a.m.Prior, b.name)) &&
@@ -1269,10 +1271,6 @@ func precedes(a, b recEntry) bool {
 		return true
 	}
 	if a.why == "" && a.m.Seq > 0 && b.why != "" && !slices.Contains(a.m.Prior, b.name) {
-		return true
-	}
-	if a.why == "" && b.why == "" && a.m.Seq > 0 && b.m.Seq > 0 &&
-		a.m.Seq < b.m.Seq && !slices.Contains(a.m.Prior, b.name) {
 		return true
 	}
 	return false

@@ -774,11 +774,13 @@ carries a sequence number (one more than the highest number a readable
 record in the directory holds, and than the count of records there) and
 the names of every record that existed when it was written. With more
 than one record, `--undo` takes the newest by that proven order — a
-record another one names came before it, a record that does not name an
-unreadable one came before it, and a smaller sequence number comes before
-a bigger one — never by the names alone. When the records do not prove
-their order (two cut records, records without sequence numbers, records
-that name each other) `--undo` changes nothing, exits 1 and suggests no
+record another one names came before it, and a record that does not name
+an unreadable one came before it — never by the names alone, and never
+by a sequence number alone, which a tampered record can claim. When the
+records do not prove their order (two cut records, records without
+sequence numbers, records that name each other, a record with a
+sequence number but no `prior`) `--undo` changes nothing, exits 1 and
+suggests no
 backup to copy, because picking one could restore bytes from before the
 wrong `--apply`.
 An undo record pqcheck does not accept (cut short, empty, another record

@@ -277,6 +277,14 @@ func contains(list []string, s string) bool {
 func literalHosts(b []byte) (names []string, negated map[string]bool) {
 	negated = map[string]bool{}
 	add := func(p string, neg bool) {
+		// A pattern may carry one plain pair of outer quotes; strip it
+		// only when what is inside has no space, quote or escape of its
+		// own, the way ssh reads "host" and '!'.
+		if len(p) >= 2 && (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] &&
+			!strings.ContainsAny(p[1:len(p)-1], " \t\"'\\") {
+			p = p[1 : len(p)-1]
+		}
+		neg = neg || strings.HasPrefix(p, "!")
 		p = strings.TrimPrefix(p, "!")
 		if p == "" || strings.ContainsAny(p, "*?!\"'\\,") || !validHost(p) {
 			return
@@ -300,7 +308,12 @@ func literalHosts(b []byte) (names []string, negated map[string]bool) {
 				add(p, strings.HasPrefix(p, "!"))
 			}
 		case "match":
-			crit := strings.Fields(raw)
+			// Criteria and their arguments cut at space, tab, CR and
+			// '=' (criteriaCheck): Match host=app.example names
+			// app.example too.
+			crit := strings.FieldsFunc(raw, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '\r' || r == '='
+			})
 			for i := 0; i < len(crit); i++ {
 				neg := strings.HasPrefix(crit[i], "!")
 				switch strings.ToLower(strings.TrimPrefix(crit[i], "!")) {
