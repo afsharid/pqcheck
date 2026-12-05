@@ -348,6 +348,30 @@ https://github.com/afsharid/pqcheck/actions/runs/47111717374
   authentication (`ssh/handshake.go` `client()`, lines 829-850;
   `ssh/client.go` `clientHandshake`, lines 122-143). The callback receives no
   algorithm names.
+- `Config.SetDefaults` drops a configured `KeyExchanges` name with no
+  `kexAlgoMap` entry before it reaches KEXINIT (`ssh/common.go` lines
+  575-584). Under `GODEBUG=fips140=on` the map registers only
+  `mlkem768x25519-sha256` and the ECDH groups (`ssh/kex.go` `init`, lines
+  407-417), so `curve25519-sha256` never reaches the wire even when the
+  client lists it first — while `SupportedAlgorithms()` still names it,
+  being a static list. Measured 2026-12-05 in
+  `TestVerifyFIPSDropsPreferredClassical` (go1.27.4): a pqcheck client
+  preferring `curve25519-sha256` negotiated `mlkem768x25519-sha256`.
+- v0.59.0 implements pure ML-DSA host keys `ssh-mldsa-44`,
+  `ssh-mldsa-65`, `ssh-mldsa-87` (`ssh/mldsa.go`, build-tagged
+  `go1.27 && !fips140v1.0` — absent under Go 1.26 or a `fips140v1.0`
+  toolchain, `ssh/mldsa_unsupported.go`; `ssh/keys.go` lines 52-56) and
+  certificates `ssh-mldsa-{44,65,87}-cert-v01@golang.org`
+  (`ssh/certs.go` lines 41-43). OpenSSH 10.6p1 (`V_10_6_P1`) and 10.6p2
+  (`V_10_6_P2`) implement only the hybrid `ssh-mldsa44-ed25519` and
+  `ssh-mldsa44-ed25519-cert` — `myproposal.h` lines 53, 63 and 97 and
+  `sshkey.c` lines 96-97 at
+  [V_10_6_P2](https://raw.githubusercontent.com/openssh/openssh-portable/V_10_6_P2/myproposal.h).
+  The claim "OpenSSH 10.6's new host key is unsupported by
+  x/crypto@v0.59.0" still holds, but `ssh-mldsa44-ed25519` is last in
+  `KEX_DEFAULT_PK_ALG`, so a 10.6 server also offers classical keys and
+  the key-exchange observation under review 1 is unaffected; only an
+  endpoint whose sole host key is `ssh-mldsa44-ed25519` ends `unknown`.
 - A key exchange mismatch returns `*AlgorithmNegotiationError` with `What`
   `"key exchange"` and `RequestedAlgorithms` set to the server's list
   (`ssh/common.go` `findCommon`, lines 397-419).
@@ -1493,13 +1517,41 @@ normalizes those names itself before pqcheck sees them: measured
 `0x7f000001` print `hostname 127.0.0.1`, while `foo:2222`,
 `*.example.com`, `user@host`, `a..b`, `/tmp/sock`, `-bad.example.com`
 and `bad-.example.com` print verbatim — the rule covers `VerifyClient`
-as an API and the odd forms -G does pass through.
+as an API and the odd forms -G does pass through. One more divergence in
+what a name resolves to: ssh's `getaddrinfo` follows the system
+resolver, while a pqcheck built `CGO_ENABLED=0` or with `netgo` uses
+Go's pure-Go resolver — `/etc/resolv.conf`, `/etc/hosts` and a fixed
+nsswitch subset (files, then DNS), never the system's nsswitch plugins
+or mDNS — and a cgo build keeps the platform resolver but still prefers
+its own for `.local` and `search`-less names (Go `net` package docs).
+Which binary the user runs decides what the host name resolves to, and
+the check cannot tell them apart.
 
-The real-ssh comparison measures the key exchange now, not known_hosts:
-`TestKEXRealSSH` (`internal/sshcheck/realssh_test.go`) runs each client
-through the same `-F` config pqcheck's `ssh -G` ran on and requires the
-`debug1: kex: algorithm:` line of `ssh -v` to be the algorithm pqcheck's
-evidence names, byte for byte. The sections below this one that describe
+Second round (same day): three more rules hold the section's claims.
+"Skipped" means a name the client prefers that did not reach the sent
+KEXINIT before the negotiated name — read off `conn.sent`, not off what
+pqcheck believes it can run: `SetDefaults` drops names without a
+`kexAlgoMap` entry, and under `GODEBUG=fips140=on` drops
+`curve25519-sha256` outright (the module notes above). The eleven
+`ssh -G` keys pqcheck reads once — `hostname`, `port`, `kexalgorithms`,
+`hostkeyalgorithms`, `addressfamily`, `gssapikeyexchange`,
+`bindaddress`, `bindinterface`, `proxyjump`, `proxycommand`,
+`controlpath` — must each appear once, and `proxyjump` with
+`proxycommand` never together: `dump_client_config` in `readconf.c`
+prints `proxyjump` when `jump_host` is set and `proxycommand` else.
+A repeat, or both proxy keys, is refused in `Resolve` (so `audit`
+reports `unknown`) and ends `VerifyClient` before any dial; the
+`userknownhostsfile` line is refused likewise when it appears twice.
+Measured on `OpenSSH_10.5p1` (this Mac, 2026-12-05): `ssh -G` expands
+`${VAR}` inside an `IdentityAgent` value, so one environment variable
+can inject whole `key value` lines — that is the injection the repeat
+rule closes (`TestDupKeysRealSSH`). And a set `controlpath` — any value
+but `none`, taken untrimmed, the path itself never opened or stat'ed —
+turns a hybrid result `unknown`, because with a ControlMaster session
+open ssh reuses that connection and runs no new key exchange (close it
+with `ssh -O exit <host>`); a classical result stays `unprotected`.
+
+The real-ssh comparison measures the key exchange now, not known_hosts: The sections below this one that describe
 pqcheck reading, parsing or applying known_hosts — "A home path with a
 space" (last paragraph), "Host key sources pqcheck does not read",
 "POSIX known_hosts paths on Windows" (`knownHostsPath`, deleted; the
@@ -3787,10 +3839,14 @@ Check each before relying on it.
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
 - `audit` looks at each ssh config path with `os.Stat` and opens only a
-  regular file or the null device (`regfile.Open`, `openConfig`), so a FIFO, device or directory
-  gives `unknown` without being opened; a FIFO put at the path between
-  that `os.Stat` and the open is still opened, and that open blocks. The
-  window is not closed and not tested.
+  regular file or the null device (`regfile.Open`, `openConfig`), so a
+  FIFO, device or directory gives `unknown` without being opened. On
+  unix `regfile_unix.go` opens with `O_NONBLOCK`
+  (`internal/regfile/regfile_unix_test.go` `TestSwappedToFIFO`), and the
+  unchanged check re-reads through `openConfig` too
+  (`TestUnchangedRefusesFIFO`), so a FIFO swapped in after the stat is
+  refused, not blocked on. On non-unix builds there is no `O_NONBLOCK`
+  (`regfile_other.go`) and that window stays open, untested.
 - Windows, outside the test hooks: whether `pinFile` refuses a file
   replaced by a real concurrent process (the swaps of job 144532355144,
   above, are made by the test hooks `beforeReplace` and `pinOpen` at fixed
