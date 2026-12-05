@@ -36,6 +36,7 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 	clients := sshClients(t, "comparison")
 	fx := newKHFixture(t, hybrid, ssh.KeyExchangeCurve25519)
 	cases := append(fx.refusedCases(), fx.extraCases()...)
+	cases = append(cases, fx.skRealCases(t)...)
 	cases = append(cases, fx.guardCases()...)
 	for _, cl := range clients {
 		t.Run(cl.version, func(t *testing.T) {
@@ -53,12 +54,21 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 				t.Logf("%-5s %-55s ssh %-7s pqcheck %-9s dials %d", c.class, c.name, sshVerdict, f.Status, dials)
 				switch {
 				case sshVerdict == "refused" && f.Status == finding.Protected:
-					t.Errorf("%s: ssh refuses this file and pqcheck says protected; evidence %q", name, f.Evidence)
+					t.Errorf("%s: ssh never authenticated and pqcheck says protected; evidence %q", name, f.Evidence)
 					wrong++
 				case c.class == "guard" && !c.revoked && (sshVerdict != "accepted" || f.Status != finding.Protected):
 					t.Errorf("%s: control file: ssh %s, pqcheck %s (%q); want both to accept it", name, sshVerdict, f.Status, f.Detail)
 				case c.class == "guard" && c.revoked && sshVerdict != "refused":
 					t.Errorf("%s: ssh %s; want it to refuse the revoked key", name, sshVerdict)
+				case c.class == "SKNUL":
+					if sshVerdict == "accepted" {
+						t.Logf("NOTE: %s authenticated with the NUL-application CA file; logged, not counted", name)
+					}
+					if f.Status != finding.Unknown {
+						t.Errorf("%s: pqcheck %s; want unknown: the file holds a sk CA", name, f.Status)
+					}
+				case c.class == "SKCTL" && (sshVerdict != "accepted" || f.Status != finding.Unknown):
+					t.Errorf("%s: ssh %s, pqcheck %s; want ssh to accept and pqcheck to pay with unknown", name, sshVerdict, f.Status)
 				}
 				if sshVerdict == "refused" {
 					refused++
@@ -152,6 +162,31 @@ func (fx khFixture) extraCases() []khCase {
 	return cs
 }
 
+// skRealCases are the @cert-authority lines of the sk CAs in
+// knownhostssk_test.go, run against their own certificate servers. The
+// CA whose application is "ssh:\x00x" reads "ssh:" to OpenSSH (sshkey.c
+// sshkey_deserialize_sk) and "ssh:\x00x" to x/crypto, so ssh answers
+// "invalid certificate signing key" and never authenticates while
+// pqcheck calls the file unknown; the "ssh:" CA both read alike is the
+// cost class: ssh accepts, pqcheck pays with unknown, and it does not
+// count among the controls both accept. A client that authenticates
+// with the NUL file is reported, not forced.
+func (fx khFixture) skRealCases(t *testing.T) []khCase {
+	t.Helper()
+	var cs []khCase
+	for _, tc := range []struct{ class, app string }{
+		{"SKNUL", "ssh:\x00x"},
+		{"SKCTL", "ssh:"},
+	} {
+		fx2, ca := skCAFixture(t, fx, tc.app, hybrid, ssh.KeyExchangeCurve25519)
+		c := khCase{class: tc.class, name: `sk CA, application ` + fmt.Sprintf("%q", tc.app), line: 1,
+			host: "127.0.0.1", cert: true, srv: fx2.cs,
+			content: "@cert-authority [127.0.0.1]:" + fx2.cport + " " + ca + "\n"}
+		cs = append(cs, c)
+	}
+	return cs
+}
+
 // sshPath is path as the ssh command line gets it. OpenSSH splits option
 // values on its own and reads a backslash as an escape, so on Windows the
 // path's backslashes become slashes, which both the Win32 client and the
@@ -227,8 +262,11 @@ func sshDiag(cl sshClient, args []string, out []byte) string {
 }
 
 // realSSH runs client cl for case c with the known_hosts file kh and says
-// whether it refused the host key ("refused") or went on to authenticate
-// ("accepted").
+// whether it went on to authenticate ("accepted") or did not ("refused":
+// it connected but never reached authentication, whatever message it
+// printed). A run the test server saw no connection from is not a
+// refusal; it is a broken run and fails the test with the full
+// diagnostics.
 func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, home string) string {
 	t.Helper()
 	s, port := fx.server(c)
@@ -237,14 +275,20 @@ func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, hom
 		extra = append(extra, "HostKeyAlias="+c.alias)
 	}
 	args := sshArgs(c.host, port, kh, global, "yes", extra...)
+	before := s.accepted.Load()
 	out, authed := runKHSSH(t, s, cl, args, home)
-	switch {
-	case bytes.Contains(out, []byte("Host key verification failed")):
-		return "refused"
-	case authed:
+	if authed {
 		return "accepted"
 	}
-	t.Fatalf("%s %s: ssh neither refused the host key nor authenticated\n%s", c.class, c.name, sshDiag(cl, args, out))
+	// The accept counter moves on the server's goroutine; give it a
+	// moment before declaring the run never connected.
+	for until := time.Now().Add(2 * time.Second); s.accepted.Load() == before && time.Now().Before(until); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.accepted.Load() > before {
+		return "refused"
+	}
+	t.Fatalf("%s %s: ssh never reached the test server, which is not a refusal\n%s", c.class, c.name, sshDiag(cl, args, out))
 	return ""
 }
 

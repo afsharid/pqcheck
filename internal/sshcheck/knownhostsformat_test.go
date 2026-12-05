@@ -27,11 +27,12 @@ import (
 // khCase is one known_hosts file.
 type khCase struct {
 	class, name string
-	content     string // the whole file
-	line        int    // the line pqcheck must name; 0 for a file it uses
-	host, alias string // the host name and HostKeyAlias looked up
-	cert        bool   // the certificate server
-	revoked     bool   // ssh refuses the key as revoked; pqcheck must not say protected
+	content     string      // the whole file
+	line        int         // the line pqcheck must name; 0 for a file it uses
+	host, alias string      // the host name and HostKeyAlias looked up
+	cert        bool        // the certificate server
+	srv         *testServer // when set, the server this case runs against
+	revoked     bool        // ssh refuses the key as revoked; pqcheck must not say protected
 }
 
 // khFixture holds the two servers the cases refer to.
@@ -103,6 +104,10 @@ func startCertServerFor(t *testing.T, ca ssh.Signer, kex []string, principals ..
 
 // server returns the server and port of case c.
 func (fx khFixture) server(c khCase) (*testServer, string) {
+	if c.srv != nil {
+		_, port, _ := net.SplitHostPort(c.srv.addr)
+		return c.srv, port
+	}
 	if c.cert {
 		return fx.cs, fx.cport
 	}
