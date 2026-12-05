@@ -372,7 +372,15 @@ func sshLadder(t *testing.T, s *testServer, cl sshClient, args []string, home st
 		}
 	}
 	if len(dropped) == 1 {
-		fmt.Fprintf(&b, "\nladder: %s is the variable the client needs", dropped[0])
+		// The last kept variable is a guess, not a proof: when the client
+		// needs two, every probe failed and the survivor is arbitrary.
+		// Name it only when it alone runs the client, and then only the
+		// name — the value may be a secret.
+		if _, err := run(append(append([]string{}, envT...), dropped[0]), "", "-V"); err == nil {
+			fmt.Fprintf(&b, "\nladder: %s is the variable the client needs", strings.SplitN(dropped[0], "=", 2)[0])
+		} else {
+			fmt.Fprintf(&b, "\nladder: no single variable the test env drops makes the client run")
+		}
 	}
 	out, errB := run(envT, home)
 	log(`ssh (bare, test env, home dir)`, out, errB)
