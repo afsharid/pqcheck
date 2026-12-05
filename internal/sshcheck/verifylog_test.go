@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/report"
 )
 
 // rawControl reports whether s holds ESC or U+202E as they are.
@@ -52,14 +53,20 @@ func TestVerifyLogEscapesHostPathAndHostName(t *testing.T) {
 		dials++
 		return nil, errors.New("no network in this test")
 	}}
+	// A HostName outside the accepted form is unknown before connecting:
+	// nothing is dialed, nothing is logged, and the reason in evidence
+	// and detail holds no raw control or bidirectional byte.
 	c := Client{Hostname: "h\x1bc\u202eh", Port: "22", Kex: []string{hybrid},
 		UserKnownHosts: []string{filepath.Join(t.TempDir(), "missing")}}
 	f := v.VerifyClient(context.Background(), "alias", c)
 	got := log.String()
-	if dials != 1 || f.Status != finding.Unknown {
+	if dials != 0 || f.Status != finding.Unknown {
 		t.Fatalf("dials %d, finding %+v", dials, f)
 	}
-	if rawControl(got) || !strings.HasPrefix(got, `connecting to h\x1bc\u202eh:22`) {
-		t.Errorf("HostName: log %q", got)
+	if got != "" {
+		t.Errorf("HostName: log %q; want nothing printed before connecting", got)
+	}
+	if rawControl(report.Escape(f.Evidence)) || rawControl(report.Escape(f.Detail)) {
+		t.Errorf("HostName: evidence %q or detail %q holds a raw control byte", f.Evidence, f.Detail)
 	}
 }

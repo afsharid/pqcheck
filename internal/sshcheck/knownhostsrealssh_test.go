@@ -71,8 +71,10 @@ func TestKnownHostsAgainstRealSSH(t *testing.T) {
 					}
 				case c.class == "SKCTL" && (sshVerdict != "accepted" || f.Status != finding.Unknown):
 					t.Errorf("%s: ssh %s, pqcheck %s; want ssh to accept and pqcheck to pay with unknown", name, sshVerdict, f.Status)
-				case c.class == "HKA" && (sshVerdict != "refused" || f.Status != finding.Unknown):
-					t.Errorf("%s: ssh %s, pqcheck %s; want ssh to refuse the bracketed name and pqcheck to pay with unknown", name, sshVerdict, f.Status)
+				case c.class == "HKA" && (sshVerdict != "refused" || f.Status != finding.Unknown || dials != 0):
+					t.Errorf("%s: ssh %s, pqcheck %s, dials %d; want ssh to refuse the name and pqcheck to be unknown without a connection", name, sshVerdict, f.Status, dials)
+				case c.class == "HKC" && (sshVerdict != "accepted" || f.Status != finding.Unknown || dials != 0):
+					t.Errorf("%s: ssh %s, pqcheck %s, dials %d; want ssh to accept the literal-star match and pqcheck to pay with unknown without a connection", name, sshVerdict, f.Status, dials)
 				}
 				if sshVerdict == "refused" {
 					refused++
@@ -200,11 +202,14 @@ func sshPath(path string) string {
 
 // sshArgs is the command line for ssh as user probe to host on port, with
 // the known_hosts files kh and global and the StrictHostKeyChecking value
-// strict, then the extra options, then the remote command true. It sets
-// the options that keep ssh isolated: no config, no agent, no identity,
-// no authentication method, no connection sharing.
-func sshArgs(host, port, kh, global, strict string, extra ...string) []string {
-	args := []string{"-F", "none", "-T", "-p", port,
+// strict, then the extra options, then the config file cfg ("none" for
+// the comparison's isolation, or a file holding the case's HostKeyAlias:
+// "-o HostKeyAlias=my alias" does not parse and a "*" in the argument can
+// be globbed by a Windows shell, so the name goes in a quoted line of a
+// file), then the remote command true. The isolation -o options come
+// before -F; the file holds only HostKeyAlias.
+func sshArgs(host, port, kh, global, strict, cfg string, extra ...string) []string {
+	args := []string{"-T", "-p", port,
 		"-o", "UserKnownHostsFile=" + sshPath(kh),
 		"-o", "GlobalKnownHostsFile=" + sshPath(global),
 		"-o", "StrictHostKeyChecking=" + strict,
@@ -225,7 +230,7 @@ func sshArgs(host, port, kh, global, strict string, extra ...string) []string {
 	for _, o := range extra {
 		args = append(args, "-o", o)
 	}
-	return append(args, "-l", "probe", host, "true")
+	return append(args, "-F", sshPath(cfg), "-l", "probe", host, "true")
 }
 
 // sshEnv is the environment ssh runs with: HOME set to home and PATH. On
@@ -491,11 +496,14 @@ func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, hom
 	t.Helper()
 	s, port := fx.server(c)
 	loopbackOnly(t, c.host)
-	var extra []string
+	cfg := "none"
 	if c.alias != "" {
-		extra = append(extra, "HostKeyAlias="+c.alias)
+		cfg = filepath.Join(t.TempDir(), "ssh_config")
+		if err := os.WriteFile(cfg, []byte("HostKeyAlias \""+c.alias+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	args := sshArgs(c.host, port, kh, global, "yes", extra...)
+	args := sshArgs(c.host, port, kh, global, "yes", cfg)
 	before := s.accepted.Load()
 	r := runKHSSH(t, s, cl, args, home)
 	if r.authed {
@@ -558,7 +566,7 @@ func TestKnownHostsRealSSHWrites(t *testing.T) {
 					}
 				}
 				loopbackOnly(t, c.host)
-				args := sshArgs(c.host, fx.port, kh, global, "accept-new", "HashKnownHosts="+hashed)
+				args := sshArgs(c.host, fx.port, kh, global, "accept-new", "none", "HashKnownHosts="+hashed)
 				r := runKHSSH(t, fx.s, cl, args, home)
 				data, err := os.ReadFile(kh)
 				if err != nil {

@@ -112,6 +112,78 @@ func TestVerifyKnownHostsBracketNameIsUnknown(t *testing.T) {
 	}
 }
 
+// (d) The looked-up name must also be in the one form OpenSSH and the
+// library read alike, lowercased: a plain name or IPv4 address of
+// [a-z0-9._-] not ending in ".", or a bare IPv6 address in canonical
+// form; and the port a decimal 1-65535 without a leading zero. Anything
+// else is unknown before connecting — ssh would look such a name up
+// literally and find nothing a file the library reads could match.
+func TestVerifyKnownHostsNameFormIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	key := strings.TrimPrefix(knownhosts.Line([]string{"x"}, s.hostKey), "x ")
+	for _, tc := range []struct{ name, line string }{
+		{"[myalias]", "myalias " + key},
+		{"[::1]", "::1 " + key},
+		{"0:0:0:0:0:0:0:1", "::1 " + key},
+		{"myalias.", "myalias " + key},
+		{"my alias", "myalias " + key},
+		{"*", "myalias " + key},
+		{"*.example.com", "*.example.com " + key},
+		{"my%alias", "myalias " + key},
+		{"fe80::1%lo0", "::1 " + key},
+		{"h\x1bc\u202eh", "myalias " + key},
+		{"\u0130", "myalias " + key},
+	} {
+		for _, use := range []string{"host name", "alias"} {
+			c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid},
+				UserKnownHosts: []string{knownHostsFile(t, tc.line)}}
+			if use == "host name" {
+				c.Hostname = tc.name
+			} else {
+				c.HostKeyAlias = tc.name
+			}
+			before := s.accepted.Load()
+			r := caseRun(t, s, c)
+			wantNoConnection(t, use+" "+tc.name, s, before, r)
+		}
+	}
+	for _, p := range []string{"0", "022", "65536", "ssh"} {
+		c := Client{Hostname: "localhost", Port: p, Kex: []string{hybrid},
+			UserKnownHosts: []string{knownHostsFile(t, "localhost "+key)}}
+		before := s.accepted.Load()
+		r := caseRun(t, s, c)
+		wantNoConnection(t, "port "+p, s, before, r)
+	}
+	for _, tc := range []struct{ name, hostname, alias, line string }{
+		{"alias MYALIAS", "localhost", "MYALIAS", "myalias " + key},
+		{"host name LOCALHOST", "LOCALHOST", "", "[localhost]:" + port + " " + key},
+		{"alias ::1", "localhost", "::1", "::1 " + key},
+		{"host name ::1", "::1", "", "[::1]:" + port + " " + key},
+		{"host name 127.0.0.1", "127.0.0.1", "", "[127.0.0.1]:" + port + " " + key},
+		{"alias h_1.example-2.com", "localhost", "h_1.example-2.com", "h_1.example-2.com " + key},
+	} {
+		c := Client{Hostname: tc.hostname, HostKeyAlias: tc.alias, Port: port, Kex: []string{hybrid},
+			UserKnownHosts: []string{knownHostsFile(t, "# Comment", tc.line)}}
+		if r := caseRun(t, s, c); r.f.Status != finding.Protected || r.dials != 1 {
+			t.Errorf("%s: status %s, dials %d, evidence %q, detail %q; want protected",
+				tc.name, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+		}
+	}
+	for _, p := range []string{"22", "2222", "65535"} {
+		line := "localhost " + key
+		if p != "22" {
+			line = "[localhost]:" + p + " " + key
+		}
+		c := Client{Hostname: "localhost", Port: p, Kex: []string{hybrid},
+			UserKnownHosts: []string{knownHostsFile(t, line)}}
+		if r := caseRun(t, s, c); r.f.Status != finding.Protected || r.dials != 1 {
+			t.Errorf("port %s: status %s, dials %d, evidence %q, detail %q; want protected",
+				p, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+		}
+	}
+}
+
 // Guards: an all-lowercase file, a hashed line (its base64 holds upper
 // case) and an upper-case host name against lowercase lines stay
 // protected.

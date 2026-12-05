@@ -221,15 +221,27 @@ func (fx khFixture) probeCases(cs *khCases) {
 
 }
 
-// hkaCases: a looked-up name in brackets, which OpenSSH reads literally
-// while the library's host:port parse strips one bracket pair — a file
-// holding the stripped name must not be used.
+// hkaCases: a looked-up name — the host name or HostKeyAlias — whose
+// form OpenSSH reads literally but pqcheck must not look up, because it
+// is not the form the two readers share: brackets, a trailing dot, a
+// space, a wildcard, a percent, or a non-canonical IPv6 spelling. ssh
+// refuses each against the file given. The "HKC" case ssh accepts — its
+// glob lets a literal "*" name match a "*" pattern — and pqcheck pays
+// with unknown.
 func (fx khFixture) hkaCases() []khCase {
 	var cs khCases
 	cs.add("HKA", "alias [myalias], plain file", "myalias "+fx.key+"\n", 0).alias = "[myalias]"
 	field, _, _ := hashedName("myalias")
 	cs.add("HKA", "alias [myalias], hashed file", field+" "+fx.key+"\n", 0).alias = "[myalias]"
 	cs.add("HKA", "alias [localhost]", "localhost "+fx.key+"\n", 0).alias = "[localhost]"
+	cs.add("HKA", "alias [::1]", "::1 "+fx.key+"\n", 0).alias = "[::1]"
+	cs.add("HKA", "alias myalias.", "myalias "+fx.key+"\n", 0).alias = "myalias."
+	cs.add("HKA", "alias my alias", "myalias "+fx.key+"\n", 0).alias = "my alias"
+	cs.add("HKA", "alias *", "myalias "+fx.key+"\n", 0).alias = "*"
+	cs.add("HKA", "alias 0:0:0:0:0:0:0:1", "::1 "+fx.key+"\n", 0).alias = "0:0:0:0:0:0:0:1"
+	cs.add("HKA", "alias my%alias", "myalias "+fx.key+"\n", 0).alias = "my%alias"
+	cs.add("HKA", "alias fe80::1%lo0", "::1 "+fx.key+"\n", 0).alias = "fe80::1%lo0"
+	cs.add("HKC", "alias *.example.com", "*.example.com "+fx.key+"\n", 0).alias = "*.example.com"
 	return cs
 }
 
@@ -267,6 +279,12 @@ func (fx khFixture) guardCases() []khCase {
 	add("wildcard *.example.com (alias)", "*.example.com "+fx.key+"\n").alias = "h.example.com"
 	add("no newline at the end", "[localhost]:"+p+" "+fx.key)
 	add("CRLF line ends, as Win32-OpenSSH writes them", "# comment\r\n[localhost]:"+p+" "+fx.key+"\r\n")
+	// Looked-up names in the accepted form: an upper-case host name and
+	// HostKeyAlias are looked up lowercased, and a bare canonical IPv6
+	// address is looked up literally.
+	add("upper-case alias, lower-case file", "myalias "+fx.key+"\n").alias = "MYALIAS"
+	add("upper-case host name", "[localhost]:"+p+" "+fx.key+"\n").host = "LOCALHOST"
+	add("IPv6 alias", "::1 "+fx.key+"\n").alias = "::1"
 	c := add("@cert-authority *.example.com (alias)", "@cert-authority *.example.com "+fx.cakey+"\n")
 	c.cert, c.host, c.alias = true, "127.0.0.1", "h.example.com"
 	c = add("@cert-authority [127.0.0.1]:port", "@cert-authority [127.0.0.1]:"+fx.cport+" "+fx.cakey+"\n")
