@@ -366,6 +366,10 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		}
 	}
 	cb, names, err := knownHostsCopy(files, data)
+	if errors.Is(err, errInterrupt) {
+		kh.fail = err.Error() + " while pqcheck was reading known_hosts"
+		return kh
+	}
 	if err != nil {
 		kh.note = "known_hosts could not be read: " + err.Error()
 		return kh
@@ -385,7 +389,13 @@ var khCopyWriteFile = os.WriteFile
 // again: knownhosts.New reads only named files. The copies go in a new
 // directory only this process can read, and are removed once parsed. The
 // returned map turns a copy's name back into the file it came from.
+// Copy names are one width ("kh-0001.tmp"): a shorter one could prefix a
+// longer one and the name replacement below would corrupt it. An
+// interrupt caught while the copies exist aborts the read with
+// errInterrupt, so the copies are removed and nothing is contacted.
 func knownHostsCopy(files []string, data [][]byte) (ssh.HostKeyCallback, map[string]string, error) {
+	sig := make(chan os.Signal, 1)
+	defer notifyInterrupt(sig)()
 	dir, err := os.MkdirTemp("", "pqcheck-known_hosts-")
 	if err != nil {
 		return nil, nil, err
@@ -394,13 +404,19 @@ func knownHostsCopy(files []string, data [][]byte) (ssh.HostKeyCallback, map[str
 	names := map[string]string{}
 	copies := make([]string, len(files))
 	for i, p := range files {
-		copies[i] = filepath.Join(dir, fmt.Sprintf("%d", i))
+		if s := pending(sig); s != nil {
+			return nil, nil, fmt.Errorf("%w (%v)", errInterrupt, s)
+		}
+		copies[i] = filepath.Join(dir, fmt.Sprintf("kh-%04d.tmp", i))
 		names[copies[i]] = p
 		if err := khCopyWriteFile(copies[i], data[i], 0o600); err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("%s: %w", p, err)
 		}
 	}
 	cb, err := knownhosts.New(copies...)
+	if s := pending(sig); s != nil {
+		return nil, nil, fmt.Errorf("%w (%v)", errInterrupt, s)
+	}
 	if err != nil {
 		msg := err.Error()
 		for c, p := range names {
