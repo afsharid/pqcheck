@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -248,6 +249,42 @@ func TestVerifySkippedHybridBeforeClassical(t *testing.T) {
 	s := startServer(t, classical)
 	r := verifyWith(t, s, s.client(t, sntrup, classical), nil)
 	if r.f.Status != finding.Unknown {
+		t.Fatalf("got %+v", r.f)
+	}
+}
+
+// Skipped means not sent: a name pqcheck decided it could run but
+// golang.org/x/crypto/ssh dropped before KEXINIT went on the wire still
+// leaves a path where ssh negotiates it. canRun claims every name runs,
+// the library still drops sntrup (it has no kexAlgoMap entry), so the
+// skipped list must come from the sent list, not from runnable.
+func TestVerifySkippedMeansNotSent(t *testing.T) {
+	s := startServer(t, hybrid)
+	r := verifyWith(t, s, s.client(t, sntrup, hybrid), func(string) bool { return true })
+	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, sntrup) || !strings.Contains(r.f.Evidence, "negotiated "+hybrid) {
+		t.Fatalf("got %+v", r.f)
+	}
+}
+
+// Under GODEBUG=fips140=on golang.org/x/crypto/ssh registers no
+// curve25519-sha256 in kexAlgoMap, so it never reaches the wire even when
+// the client's order prefers it; the hybrid is negotiated instead. The
+// static supported list still names it runnable, so binding "skipped" to
+// runnable reports protected where ssh could not have run that name
+// either: the finding must be unknown and name the dropped algorithm.
+func TestVerifyFIPSDropsPreferredClassical(t *testing.T) {
+	if os.Getenv("PQCHECK_FIPS_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run", "^TestVerifyFIPSDropsPreferredClassical$")
+		cmd.Env = append(os.Environ(), "PQCHECK_FIPS_CHILD=1", "GODEBUG=fips140=on")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("fips child: %v\n%s", err, out)
+		}
+		return
+	}
+	s := startServer(t, hybrid, ssh.KeyExchangeCurve25519)
+	r := verifyWith(t, s, s.client(t, ssh.KeyExchangeCurve25519, hybrid), nil)
+	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, ssh.KeyExchangeCurve25519) {
 		t.Fatalf("got %+v", r.f)
 	}
 }
