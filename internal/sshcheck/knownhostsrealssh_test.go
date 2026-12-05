@@ -298,21 +298,79 @@ func sshDiag(cl sshClient, args []string, r sshRun) string {
 
 // sshLadder isolates, in this one run, why a client never reached the
 // test server: the same call again with -vvv, which has ssh say where it
-// stopped; -V, which says whether the binary runs at all; and a bare
-// call, which prints its usage line or dies the same way.
+// stopped; then -V under the test's environment and directory, the
+// inherited one, and each with the other — which says whether the
+// stripped environment or the working directory is what the client
+// cannot run under; then, when the environment is the difference, a
+// bisect over the variables sshEnv drops, which names the one the
+// client needs; a bare call at the end prints its usage line or dies
+// the same way.
 func sshLadder(t *testing.T, s *testServer, cl sshClient, args []string, home string) string {
 	t.Helper()
 	var b strings.Builder
 	r := runKHSSH(t, s, cl, append([]string{"-vvv"}, args...), home)
 	fmt.Fprintf(&b, "ladder -vvv: %s in %v, authenticated %v, output (last 4 KiB):\n%s",
 		runErr(r.err), r.dur, r.authed, tail(r.out, 4096))
-	for _, probe := range [][]string{{"-V"}, nil} {
-		cmd := exec.Command(cl.bin, probe...)
-		cmd.Dir = home
-		cmd.Env = sshEnv(home)
-		out, err := cmd.CombinedOutput()
-		fmt.Fprintf(&b, "\nladder ssh %q: %s, output:\n%s", probe, runErr(err), tail(out, 2048))
+	run := func(env []string, dir string, a ...string) ([]byte, error) {
+		cmd := exec.Command(cl.bin, a...)
+		cmd.Dir = dir
+		cmd.Env = env
+		return cmd.CombinedOutput()
 	}
+	log := func(what string, out []byte, err error) error {
+		fmt.Fprintf(&b, "\nladder %s: %s, output:\n%s", what, runErr(err), tail(out, 2048))
+		return err
+	}
+	envT := sshEnv(home)
+	o, e := run(envT, home, "-V")
+	errE := log(`ssh -V (test env, home dir)`, o, e)
+	o, e = run(nil, "", "-V")
+	errI := log(`ssh -V (inherited env, default dir)`, o, e)
+	if errE == nil || errI != nil {
+		return b.String()
+	}
+	o, e = run(envT, "", "-V")
+	errED := log(`ssh -V (test env, default dir)`, o, e)
+	o, e = run(nil, home, "-V")
+	errID := log(`ssh -V (inherited env, home dir)`, o, e)
+	switch {
+	case errED == nil && errID != nil:
+		fmt.Fprintf(&b, "\nladder: the working directory %q is the difference", home)
+		return b.String()
+	case errED == nil && errID == nil:
+		fmt.Fprintf(&b, "\nladder: only test env and home dir together break the client")
+		return b.String()
+	case errED != nil && errID != nil:
+		fmt.Fprintf(&b, "\nladder: the client fails in home dir under the inherited env too; bisecting the env anyway")
+	}
+	// The test environment is the difference. Bisect the variables it
+	// drops: half of them back at a time, eight probes at most, until
+	// one name is left.
+	var dropped []string
+	set := map[string]bool{}
+	for _, kv := range envT {
+		set[strings.SplitN(kv, "=", 2)[0]] = true
+	}
+	for _, kv := range os.Environ() {
+		if k := strings.SplitN(kv, "=", 2)[0]; !set[k] {
+			dropped = append(dropped, kv)
+		}
+	}
+	for n := 0; len(dropped) > 1 && n < 8; n++ {
+		half := dropped[:len(dropped)/2]
+		_, err := run(append(append([]string{}, envT...), half...), "", "-V")
+		log(fmt.Sprintf("ssh -V (test env + %d of %d dropped vars)", len(half), len(dropped)), nil, err)
+		if err == nil {
+			dropped = half
+		} else {
+			dropped = dropped[len(dropped)/2:]
+		}
+	}
+	if len(dropped) == 1 {
+		fmt.Fprintf(&b, "\nladder: %s is the variable the client needs", dropped[0])
+	}
+	out, errB := run(envT, home)
+	log(`ssh (bare, test env, home dir)`, out, errB)
 	return b.String()
 }
 
