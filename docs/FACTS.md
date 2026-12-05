@@ -1750,24 +1750,28 @@ ssh-keygen -F "[localhost]:2222" -f kh   # exit 0
 ```
 
 Measured: `TestKnownHostsAgainstRealSSH` (`internal/sshcheck/knownhostsrealssh_test.go`)
-gives 53 files to the real client and to pqcheck: the 36 files of
+gives 55 files to the real client and to pqcheck: the 36 files of
 `TestVerifyKnownHostsFormatRefused` (reviewer's K1, the 28 files the probe
 on 4de1f97 flagged, upper case and leading CR), two NUL and two CR files,
-and 13 controls. Run on 2026-12-04, `--network none`, the test binary
-built with `go test -c`:
+the two sk CA files (applications `"ssh:\x00x"` and `"ssh:"`), and 13
+controls. "Refused" counts a run the server saw a connection from but no
+authentication request; a run with no connection at all fails the test.
+Run on 2026-12-05, `--network none`, the test binary built with
+`go test -c`:
 
-| client | ssh refused | pqcheck `protected` among them | controls accepted by both | `@revoked` control |
-|---|---|---|---|---|
-| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 35 | 0 | 12 of 12 | refused by both |
-| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 35 | 0 | 12 of 12 | refused by both |
-| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 35 | 0 | 12 of 12 | refused by both |
+| client | ssh refused | pqcheck `protected` among them | controls accepted by both | `@revoked` control | sk CA `"ssh:\x00x"` | sk CA `"ssh:"` |
+|---|---|---|---|---|---|---|
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 36 | 0 | 12 of 12 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 36 | 0 | 12 of 12 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 36 | 0 | 12 of 12 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 
-All 40 non-control files are `unknown` with no connection. ssh accepts
-five of them (one upper-case file with an earlier matching line, the two
-NUL files, the CRLF file and the lower-case leading-CR file): the cost of
-the rule. The comparison covers ed25519 host keys and an ed25519 CA,
-IPv4, and ports other than 22; the other key types and IPv6 patterns
-rest on the sources above, not on a run.
+All 42 non-control files are `unknown` with no connection. ssh accepts
+six of them (one upper-case file with an earlier matching line, the two
+NUL files, the CRLF file, the lower-case leading-CR file and the sk CA
+with application `"ssh:"`): the cost of the rule. The comparison covers
+ed25519 host keys and an ed25519 CA, IPv4, and ports other than 22; the
+other key types and IPv6 patterns rest on the sources above, not on a
+run.
 
 Measured: `TestKnownHostsRealSSHWrites` (same file) lets the client write
 the entry itself into an empty `UserKnownHostsFile` with
