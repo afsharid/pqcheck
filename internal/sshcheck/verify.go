@@ -438,6 +438,11 @@ func knownHostsCopy(files []string, data [][]byte) (ssh.HostKeyCallback, map[str
 		copies[i] = filepath.Join(dir, fmt.Sprintf("kh-%04d.tmp", i))
 		names[copies[i]] = p
 		if err := khCopyWriteFile(copies[i], data[i], 0o600); err != nil {
+			var pe *os.PathError
+			if errors.As(err, &pe) {
+				// A PathError names the copy, not the file it is a copy of.
+				return nil, nil, fmt.Errorf("%s: %s: %w", p, pe.Op, pe.Err)
+			}
 			return nil, nil, fmt.Errorf("%s: %w", p, err)
 		}
 	}
