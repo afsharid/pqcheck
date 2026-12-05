@@ -124,26 +124,69 @@ func TestVerifyKnownHostsMatchOutOfTime(t *testing.T) {
 	}
 }
 
-// The bound counts across the files of a list together: files under
+// The bound counts across the files of the lists together: files under
 // khMaxFile bytes each but over it in all are unknown before connecting.
+// The two files reach the lists three ways:
+//   - one file in each list: a single-element list is read as written on
+//     every system;
+//   - the proven default pair "P P2" of one list, in a home with a
+//     space: read as two files on every system;
+//   - two explicit paths in one list: read as two files on POSIX, where
+//     the joined candidate names no file. On Windows the join holds the
+//     second drive letter's ":" and cannot be Lstat'd, so the list is
+//     unknown before connecting, with the reason in the evidence.
 func TestVerifyKnownHostsTotalBoundIsUnknown(t *testing.T) {
 	fx := newKHFixture(t, hybrid)
 	pad := strings.Repeat("# "+strings.Repeat("x", 90)+"\n", 60) // ~5.5 KiB
 	line := "[localhost]:" + fx.port + " " + fx.key + "\n"
+	content := []byte(pad + line)
 	var files []string
 	for i := 0; i < 2; i++ {
 		kh := filepath.Join(t.TempDir(), "known_hosts")
-		if err := os.WriteFile(kh, []byte(pad+line), 0o600); err != nil {
+		if err := os.WriteFile(kh, content, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		files = append(files, kh)
 	}
+	wantBound := func(name string, c Client) {
+		t.Helper()
+		before := fx.s.accepted.Load()
+		r := caseRun(t, fx.s, c)
+		wantNoConnection(t, name, fx.s, before, r)
+		if !strings.Contains(r.f.Evidence, strconv.Itoa(khMaxFile)) {
+			t.Errorf("%s: evidence %q does not give the bound", name, r.f.Evidence)
+		}
+	}
+
+	// One file in each list.
+	wantBound("a file in the user list and one in the global list",
+		Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid},
+			UserKnownHosts: []string{files[0]}, GlobalKnownHosts: []string{files[1]}})
+
+	// The proven default pair of the user list, in a home with a space.
+	kh := filepath.Join(t.TempDir(), "Jane Doe", ".ssh", "known_hosts")
+	mkfile(t, kh, content)
+	mkfile(t, kh+"2", content)
+	wantBound("the default pair of the user list",
+		Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid},
+			UserKnownHosts: []string{filepath.ToSlash(kh), filepath.ToSlash(kh) + "2"},
+			khProven:        [2]bool{true}})
+
+	// Two explicit paths in one list.
 	c := Client{Hostname: "localhost", Port: fx.port, Kex: []string{hybrid}, UserKnownHosts: files}
 	before := fx.s.accepted.Load()
 	r := caseRun(t, fx.s, c)
-	wantNoConnection(t, "files over the total bound", fx.s, before, r)
+	wantNoConnection(t, "two explicit paths in one list", fx.s, before, r)
+	if runtime.GOOS == "windows" {
+		// The joined candidate cannot be Lstat'd on Windows: the list is
+		// unknown before connecting, with the reason in the evidence.
+		if r.f.Evidence == "" {
+			t.Error("evidence is empty; want the reason the list could not be used")
+		}
+		return
+	}
 	if !strings.Contains(r.f.Evidence, strconv.Itoa(khMaxFile)) {
-		t.Errorf("evidence %q does not give the bound", r.f.Evidence)
+		t.Errorf("two explicit paths in one list: evidence %q does not give the bound", r.f.Evidence)
 	}
 }
 
