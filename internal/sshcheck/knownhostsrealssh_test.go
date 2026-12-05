@@ -3,6 +3,7 @@ package sshcheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -241,9 +242,19 @@ func sshEnv(home string) []string {
 	return env
 }
 
-// runKHSSH runs client cl with args from home against server s and returns
-// its output and whether s saw an authentication request.
-func runKHSSH(t *testing.T, s *testServer, cl sshClient, args []string, home string) ([]byte, bool) {
+// sshRun is what one ssh call did: its output, whether the test server
+// saw an authentication request, how long it took and its error, kept
+// for the diagnostics a broken run leaves.
+type sshRun struct {
+	out    []byte
+	authed bool
+	dur    time.Duration
+	err    error
+}
+
+// runKHSSH runs client cl with args from home against server s and
+// returns what the run did.
+func runKHSSH(t *testing.T, s *testServer, cl sshClient, args []string, home string) sshRun {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -251,14 +262,77 @@ func runKHSSH(t *testing.T, s *testServer, cl sshClient, args []string, home str
 	cmd.Dir = home
 	cmd.Env = sshEnv(home)
 	before := s.auths.Load()
-	out, _ := cmd.CombinedOutput()
-	return out, s.auths.Load() > before
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	return sshRun{out: out, authed: s.auths.Load() > before, dur: time.Since(start), err: err}
 }
 
-// sshDiag describes a client run for a failure message: the client's path,
-// its -V line, every argument and the full output.
-func sshDiag(cl sshClient, args []string, out []byte) string {
-	return fmt.Sprintf("client %s\n-V: %s\nargs: %q\noutput:\n%s", cl.bin, cl.version, args, out)
+// runErr describes how a run ended: its exit code when it has one, the
+// error itself otherwise.
+func runErr(err error) string {
+	if err == nil {
+		return "exit 0"
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return fmt.Sprintf("exit %d (%v)", ee.ExitCode(), err)
+	}
+	return err.Error()
+}
+
+// tail keeps the last n bytes of output for a diagnostic line.
+func tail(out []byte, n int) []byte {
+	if len(out) > n {
+		return out[len(out)-n:]
+	}
+	return out
+}
+
+// sshDiag describes a client run for a failure message: the client's
+// path, its -V line, every argument, how the run ended, how long it took
+// and the full output.
+func sshDiag(cl sshClient, args []string, r sshRun) string {
+	return fmt.Sprintf("client %s\n-V: %s\nargs: %q\nrun: %s in %v\noutput:\n%s",
+		cl.bin, cl.version, args, runErr(r.err), r.dur, r.out)
+}
+
+// sshLadder isolates, in this one run, why a client never reached the
+// test server: the same call again with -vvv, which has ssh say where it
+// stopped; -V, which says whether the binary runs at all; and a bare
+// call, which prints its usage line or dies the same way.
+func sshLadder(t *testing.T, s *testServer, cl sshClient, args []string, home string) string {
+	t.Helper()
+	var b strings.Builder
+	r := runKHSSH(t, s, cl, append([]string{"-vvv"}, args...), home)
+	fmt.Fprintf(&b, "ladder -vvv: %s in %v, authenticated %v, output (last 4 KiB):\n%s",
+		runErr(r.err), r.dur, r.authed, tail(r.out, 4096))
+	for _, probe := range [][]string{{"-V"}, nil} {
+		cmd := exec.Command(cl.bin, probe...)
+		cmd.Dir = home
+		cmd.Env = sshEnv(home)
+		out, err := cmd.CombinedOutput()
+		fmt.Fprintf(&b, "\nladder ssh %q: %s, output:\n%s", probe, runErr(err), tail(out, 2048))
+	}
+	return b.String()
+}
+
+// TestSSHLadder shows what the ladder leaves when a client dies without
+// a word: the exit status of each probe.
+func TestSSHLadder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell-script client does not run on Windows")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fx := newKHFixture(t, hybrid)
+	d := sshLadder(t, fx.s, sshClient{bin: bin, version: "OpenSSH_fake"},
+		[]string{"-p", fx.port, "localhost", "true"}, t.TempDir())
+	if !strings.Contains(d, "exit 3") {
+		t.Fatalf("the ladder lost the exit status: %s", d)
+	}
 }
 
 // loopbackOnly fails the test when host is not a loopback address and
@@ -302,8 +376,8 @@ func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, hom
 	}
 	args := sshArgs(c.host, port, kh, global, "yes", extra...)
 	before := s.accepted.Load()
-	out, authed := runKHSSH(t, s, cl, args, home)
-	if authed {
+	r := runKHSSH(t, s, cl, args, home)
+	if r.authed {
 		return "accepted"
 	}
 	// The accept counter moves on the server's goroutine; give it a
@@ -314,7 +388,8 @@ func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, hom
 	if s.accepted.Load() > before {
 		return "refused"
 	}
-	t.Fatalf("%s %s: ssh never reached the test server, which is not a refusal\n%s", c.class, c.name, sshDiag(cl, args, out))
+	t.Fatalf("%s %s: ssh never reached the test server, which is not a refusal\n%s\n%s",
+		c.class, c.name, sshDiag(cl, args, r), sshLadder(t, s, cl, args, home))
 	return ""
 }
 
@@ -363,13 +438,13 @@ func TestKnownHostsRealSSHWrites(t *testing.T) {
 				}
 				loopbackOnly(t, c.host)
 				args := sshArgs(c.host, fx.port, kh, global, "accept-new", "HashKnownHosts="+hashed)
-				out, authed := runKHSSH(t, fx.s, cl, args, home)
+				r := runKHSSH(t, fx.s, cl, args, home)
 				data, err := os.ReadFile(kh)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !authed || len(data) == 0 {
-					t.Fatalf("ssh wrote %q and authenticated: %v\n%s", data, authed, sshDiag(cl, args, out))
+				if !r.authed || len(data) == 0 {
+					t.Fatalf("ssh wrote %q and authenticated: %v\n%s\n%s", data, r.authed, sshDiag(cl, args, r), sshLadder(t, fx.s, cl, args, home))
 				}
 				if n, why := khBadLine(data); n != 0 {
 					t.Fatalf("the rule refuses line %d of the file ssh wrote (%s): %q", n, why, data)
