@@ -398,6 +398,56 @@ func TestSSHLadder(t *testing.T) {
 	}
 }
 
+// When the bisect keeps one variable, the ladder must prove that one
+// variable alone runs the client and then print only its name — an
+// environment value may be a secret.
+func TestSSHLadderNamesVariableNameOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell-script client does not run on Windows")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ssh")
+	script := "#!/bin/sh\nif [ \"$1\" = \"-V\" ] && [ -n \"$NEED_ONE\" ]; then exit 0; fi\nexit 3\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEED_ONE", "canary-secret-1")
+	fx := newKHFixture(t, hybrid)
+	d := sshLadder(t, fx.s, sshClient{bin: bin, version: "OpenSSH_fake"},
+		[]string{"-p", fx.port, "localhost", "true"}, t.TempDir())
+	if strings.Contains(d, "canary-secret-1") {
+		t.Fatalf("the ladder printed the variable's value: %s", d)
+	}
+	if !strings.Contains(d, "NEED_ONE is the variable the client needs") {
+		t.Fatalf("the ladder did not name the needed variable: %s", d)
+	}
+}
+
+// When the client needs two variables, every bisect probe fails and the
+// last kept variable is arbitrary; the ladder must not name it.
+func TestSSHLadderNamesNoVariable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell-script client does not run on Windows")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ssh")
+	script := "#!/bin/sh\nif [ \"$1\" = \"-V\" ] && [ -n \"$NEED_A\" ] && [ -n \"$NEED_B\" ]; then exit 0; fi\nexit 3\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEED_A", "1")
+	t.Setenv("NEED_B", "1")
+	t.Setenv("ZZZ_SECRET", "canary-secret-2")
+	fx := newKHFixture(t, hybrid)
+	d := sshLadder(t, fx.s, sshClient{bin: bin, version: "OpenSSH_fake"},
+		[]string{"-p", fx.port, "localhost", "true"}, t.TempDir())
+	for _, s := range []string{"is the variable the client needs", "NEED_A", "NEED_B", "ZZZ_SECRET", "canary-secret-2"} {
+		if strings.Contains(d, s) {
+			t.Fatalf("the ladder printed %q: %s", s, d)
+		}
+	}
+}
+
 // loopbackOnly fails the test when host is not a loopback address and
 // does not resolve to loopback addresses only: the name on the command
 // line is what ssh looks up in known_hosts (OpenSSH uses it, whatever
