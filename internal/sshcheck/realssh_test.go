@@ -178,6 +178,9 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 			if got != real {
 				t.Errorf("ssh negotiated %q, pqcheck %q (evidence %q)\n%s", real, got, f.Evidence, sshDiag(cl, args, r))
 			}
+			if !strings.Contains(f.Evidence, "; connected to "+s.addr) {
+				t.Errorf("evidence %q does not name the connected address %s", f.Evidence, s.addr)
+			}
 			c2, err := Resolve(context.Background(), cl.bin, "target", Options{ConfigFile: cfg})
 			if err != nil {
 				t.Fatalf("ssh -G: %v", err)

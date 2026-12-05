@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -57,6 +58,17 @@ func startServerWith(t *testing.T, signer ssh.Signer, kex ...string) *testServer
 // in that order; hostKey is the first.
 func startServerKeys(t *testing.T, signers []ssh.Signer, kex ...string) *testServer {
 	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startServerLn(t, ln, signers, kex...)
+}
+
+// startServerLn runs the server on the listener ln, so a test can pick
+// the network and address (tcp6 for IPv6).
+func startServerLn(t *testing.T, ln net.Listener, signers []ssh.Signer, kex ...string) *testServer {
+	t.Helper()
 	s := &testServer{hostKey: signers[0].PublicKey()}
 	cfg := &ssh.ServerConfig{
 		Config:           ssh.Config{KeyExchanges: kex},
@@ -68,10 +80,6 @@ func startServerKeys(t *testing.T, signers []ssh.Signer, kex ...string) *testSer
 		cfg.AddHostKey(signer)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	s.addr = ln.Addr().String()
 	var wg sync.WaitGroup
 	t.Cleanup(func() { ln.Close(); wg.Wait() })
@@ -112,12 +120,22 @@ type run struct {
 
 func verifyWith(t *testing.T, s *testServer, c Client, canRun func(string) bool) run {
 	t.Helper()
+	return verifyDial(t, s, c, canRun, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	})
+}
+
+// verifyDial is verifyWith with a dialer of the test's own. The server is
+// kept for the auth counter and the accepted-connection checks.
+func verifyDial(t *testing.T, s *testServer, c Client, canRun func(string) bool,
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)) run {
+	t.Helper()
 	var log bytes.Buffer
 	var r run
 	v := Verifier{Log: &log, Timeout: 5 * time.Second, canRun: canRun,
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			r.dials++
-			return (&net.Dialer{}).DialContext(ctx, network, addr)
+			return dial(ctx, network, addr)
 		}}
 	r.f = v.VerifyClient(context.Background(), "test-host", c)
 	r.log = log.String()
@@ -195,7 +213,7 @@ func TestVerifyHybridNegotiatedIsProtected(t *testing.T) {
 	if r.f.Status != finding.Protected {
 		t.Fatalf("got %+v", r.f)
 	}
-	if want := "negotiated " + hybrid; r.f.Evidence != want {
+	if want := "negotiated " + hybrid + "; connected to " + s.addr; r.f.Evidence != want {
 		t.Fatalf("evidence = %q, want %q", r.f.Evidence, want)
 	}
 	if r.dials != 1 || s.accepted.Load() != 1 {
@@ -319,6 +337,9 @@ func TestVerifyNoCommonKex(t *testing.T) {
 	r := verifyWith(t, s, s.client(t, classical, hybrid), nil)
 	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Detail, "lists none") {
 		t.Fatalf("got %+v", r.f)
+	}
+	if !strings.Contains(r.f.Evidence, "connected to "+s.addr) {
+		t.Fatalf("evidence %q does not name the connected address %s", r.f.Evidence, s.addr)
 	}
 }
 
@@ -467,4 +488,256 @@ func TestVerifyNoRunnableHostKeyConnectsNowhere(t *testing.T) {
 	if !strings.Contains(r.f.Detail, "HostKeyAlgorithms") || !strings.Contains(r.f.Detail, "ssh-ed448") || !strings.Contains(r.f.Detail, "connected nowhere") {
 		t.Fatalf("detail %q", r.f.Detail)
 	}
+}
+
+// A connection was made: the evidence names the remote address it went to,
+// as ip:port, read off the connection — not off the host name pqcheck was
+// asked about. A finding made without a dial names no address.
+func TestVerifyEvidenceNamesConnectedIPAndPort(t *testing.T) {
+	wantAddr := func(t *testing.T, what string, r run, s *testServer) {
+		t.Helper()
+		if !strings.Contains(r.f.Evidence, "connected to "+s.addr) {
+			t.Errorf("%s: evidence %q does not name the connected address %s", what, r.f.Evidence, s.addr)
+		}
+	}
+	t.Run("protected", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		r := verifyWith(t, s, s.client(t, hybrid), nil)
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantAddr(t, "protected", r, s)
+	})
+	t.Run("unprotected", func(t *testing.T) {
+		s := startServer(t, classical)
+		r := verifyWith(t, s, s.client(t, classical), nil)
+		if r.f.Status != finding.Unprotected {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantAddr(t, "unprotected", r, s)
+	})
+	t.Run("control path unknown", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		c := s.client(t, hybrid)
+		c.ControlPath = "/tmp/cm"
+		r := verifyWith(t, s, c, nil)
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantAddr(t, "control path", r, s)
+	})
+	t.Run("skipped unknown", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		r := verifyWith(t, s, s.client(t, sntrup, hybrid), nil)
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantAddr(t, "skipped", r, s)
+	})
+	// The dial succeeded, then the key exchange found no common name: the
+	// connection still happened, and the evidence still says where it went.
+	t.Run("no common key exchange", func(t *testing.T) {
+		s := startServer(t, ssh.KeyExchangeDH14SHA256)
+		r := verifyWith(t, s, s.client(t, classical, hybrid), nil)
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantAddr(t, "no common kex", r, s)
+	})
+	t.Run("ipv6", func(t *testing.T) {
+		ln, err := net.Listen("tcp6", "[::1]:0")
+		if err != nil {
+			t.Skipf("no IPv6 loopback: %v", err)
+		}
+		s := startServerLn(t, ln, []ssh.Signer{newEd25519(t)}, hybrid)
+		host, port, _ := net.SplitHostPort(s.addr)
+		r := verifyWith(t, s, Client{Hostname: host, Port: port, Kex: []string{hybrid}}, nil)
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantAddr(t, "ipv6", r, s)
+	})
+	// The evidence names the connection's remote address, not the dial
+	// argument: a conn whose RemoteAddr reports another address must be
+	// believed.
+	t.Run("evidence follows RemoteAddr", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		c := s.client(t, hybrid)
+		r := verifyDial(t, s, c, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &remoteConn{Conn: conn, remote: addrString("[2001:db8::1]:22")}, nil
+		})
+		if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "connected to [2001:db8::1]:22") {
+			t.Fatalf("got %+v", r.f)
+		}
+	})
+	// Before any connection a finding cannot name an address.
+	t.Run("no connection means no address", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		proxy := s.client(t, hybrid)
+		proxy.Proxy = "proxycommand ssh -W %h:%p bastion"
+		bind := s.client(t, hybrid)
+		bind.BindAddress = "10.0.0.1"
+		for _, tc := range []struct {
+			name string
+			c    Client
+		}{
+			{"proxy command", proxy},
+			{"bind address", bind},
+			{"bad host name", Client{Hostname: "a..b", Port: "22", Kex: []string{hybrid}}},
+			{"bad port", Client{Hostname: "127.0.0.1", Port: "0x16", Kex: []string{hybrid}}},
+			{"nothing runnable", s.client(t, sntrup, "mlkem768nistp256-sha256")},
+		} {
+			r := verifyWith(t, s, tc.c, nil)
+			if r.dials != 0 || strings.Contains(r.f.Evidence, "connected to ") {
+				t.Errorf("%s: dials %d, evidence %q; want no connection and no address", tc.name, r.dials, r.f.Evidence)
+			}
+		}
+	})
+	// A conn that cannot say where it went leaves the finding unknown:
+	// without an observed ip:port nothing may claim protected or
+	// unprotected.
+	t.Run("unreadable remote address is unknown", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		c := s.client(t, hybrid)
+		r := verifyDial(t, s, c, nil, func(context.Context, string, string) (net.Conn, error) {
+			a, b := net.Pipe()
+			t.Cleanup(func() { b.Close() })
+			return a, nil
+		})
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+	})
+}
+
+// addrString is a net.Addr built from a string, for remoteConn.
+type addrString string
+
+func (a addrString) Network() string { return "tcp" }
+func (a addrString) String() string  { return string(a) }
+
+// remoteConn reports remote as its RemoteAddr, whatever the dial was.
+type remoteConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c *remoteConn) RemoteAddr() net.Addr { return c.remote }
+
+// A host name that is not an IP address was resolved with pqcheck's own
+// resolver, and ssh — which uses the system resolver — may reach another
+// address. The detail says so on every post-connection status; an IP
+// address as the host name carries no such note.
+func TestVerifyNonIPHostNameDetailNotesResolver(t *testing.T) {
+	wantNote := func(t *testing.T, what string, r run) {
+		t.Helper()
+		for _, s := range []string{"pqcheck's resolver", "ssh may reach another address"} {
+			if !strings.Contains(r.f.Detail, s) {
+				t.Errorf("%s: detail %q lacks %q", what, r.f.Detail, s)
+			}
+		}
+	}
+	wantNoNote := func(t *testing.T, what string, r run) {
+		t.Helper()
+		if strings.Contains(r.f.Detail, "pqcheck's resolver") || strings.Contains(r.f.Detail, "ssh may reach another address") {
+			t.Errorf("%s: detail %q names the resolver for an IP host name", what, r.f.Detail)
+		}
+	}
+	// dialNamed maps the DNS names below, in every port, onto the real
+	// test server on 127.0.0.1 — standing in for a resolver's answer.
+	dialNamed := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		h, p, err := net.SplitHostPort(addr)
+		if err != nil || (h != "server.example.com" && h != "server.example.com.") {
+			return nil, fmt.Errorf("unexpected dial to %q", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", p))
+	}
+	named := func(s *testServer, name string, kex ...string) Client {
+		c := s.client(t, kex...)
+		c.Hostname = name
+		return c
+	}
+	t.Run("hybrid stays protected", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		r := verifyDial(t, s, named(s, "server.example.com", hybrid), nil, dialNamed)
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
+		if !strings.Contains(r.f.Evidence, "connected to "+s.addr) || strings.Contains(r.f.Evidence, "server.example.com") {
+			t.Errorf("evidence %q must name the connected address, not the host name", r.f.Evidence)
+		}
+		wantNote(t, "hybrid", r)
+	})
+	t.Run("classical stays unprotected", func(t *testing.T) {
+		s := startServer(t, classical)
+		r := verifyDial(t, s, named(s, "server.example.com", classical), nil, dialNamed)
+		if r.f.Status != finding.Unprotected {
+			t.Fatalf("got %+v", r.f)
+		}
+		if !strings.Contains(r.f.Evidence, "connected to "+s.addr) {
+			t.Errorf("evidence %q does not name the connected address %s", r.f.Evidence, s.addr)
+		}
+		wantNote(t, "classical", r)
+	})
+	t.Run("unknown after connect still notes", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		c := named(s, "server.example.com", hybrid)
+		c.ControlPath = "/tmp/cm"
+		r := verifyDial(t, s, c, nil, dialNamed)
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		if !strings.Contains(r.f.Evidence, "connected to "+s.addr) {
+			t.Errorf("evidence %q does not name the connected address %s", r.f.Evidence, s.addr)
+		}
+		wantNote(t, "control path unknown", r)
+	})
+	t.Run("no common kex still notes", func(t *testing.T) {
+		s := startServer(t, ssh.KeyExchangeDH14SHA256)
+		r := verifyDial(t, s, named(s, "server.example.com", classical, hybrid), nil, dialNamed)
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantNote(t, "no common kex", r)
+	})
+	t.Run("trailing-dot name still notes", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		r := verifyDial(t, s, named(s, "server.example.com.", hybrid), nil, dialNamed)
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantNote(t, "trailing dot", r)
+	})
+	// A literal IP host name was never resolved; no note.
+	t.Run("ipv4 name carries no note", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		r := verifyWith(t, s, s.client(t, hybrid), nil)
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantNoNote(t, "ipv4", r)
+	})
+	t.Run("ipv6 name carries no note", func(t *testing.T) {
+		ln, err := net.Listen("tcp6", "[::1]:0")
+		if err != nil {
+			t.Skipf("no IPv6 loopback: %v", err)
+		}
+		s := startServerLn(t, ln, []ssh.Signer{newEd25519(t)}, hybrid)
+		host, port, _ := net.SplitHostPort(s.addr)
+		r := verifyWith(t, s, Client{Hostname: host, Port: port, Kex: []string{hybrid}}, nil)
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
+		wantNoNote(t, "ipv6", r)
+	})
+	t.Run("zoned ipv6 name carries no note", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		_, port, _ := net.SplitHostPort(s.addr)
+		r := verifyWith(t, s, Client{Hostname: "fe80::1%lo0", Port: port, Kex: []string{hybrid}}, nil)
+		wantNoNote(t, "zoned ipv6", r)
+	})
 }
