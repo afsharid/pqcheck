@@ -162,6 +162,16 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		f.Detail = f.Evidence + "; it routes the connection through a command or host pqcheck cannot run, so pqcheck connected nowhere"
 		return f
 	}
+	if c.BindAddress != "" && !strings.EqualFold(c.BindAddress, "none") {
+		f.Evidence = "your config sets BindAddress for this host"
+		f.Detail = f.Evidence + "; ssh connects from that address and pqcheck does not, so pqcheck connected nowhere"
+		return f
+	}
+	if c.BindInterface != "" && !strings.EqualFold(c.BindInterface, "none") {
+		f.Evidence = "your config sets BindInterface for this host"
+		f.Detail = f.Evidence + "; ssh connects from that interface and pqcheck does not, so pqcheck connected nowhere"
+		return f
+	}
 	hostname := c.Hostname
 	addr := net.JoinHostPort(hostname, port)
 
