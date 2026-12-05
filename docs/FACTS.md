@@ -1730,14 +1730,18 @@ signature key is refused through `IsRevoked` (L171-L179, used by
 `CertChecker.CheckHostKey`).
 
 Bounds on the match cost: the name known_hosts is searched for is at most
-253 bytes (a DNS name's bound, RFC 1035), a file at most 128 KiB
+253 bytes (a DNS name's bound, RFC 1035), a file at most 8 KiB
 (`khMaxName`, `khMaxFile`). A longer name or file is `unknown` before
 connecting, and the match itself answers `unknown` when it outlives the
 verifier's time limit (`khCall`). Measured on the macOS host
-(`TestKnownHostsMatchWorstCase`, 2026-12-05): a 129,393-byte file of
+(`TestKnownHostsMatchWorstCase`, 2026-12-05): a 7,842-byte file of
 255-byte `*a*a…b` patterns (the split that backtracks most), 15 a line,
-against a 253-byte name — 1.02 s and 0.99 s for the two calls the
-verifier makes, against the default 10 s limit.
+against a 253-byte name — 81 ms and 60 ms for the two calls the
+verifier makes, and 1.36 s and 1.34 s under `go test -race`, against
+the default 10 s limit. The bound stood at 128 KiB until 2026-12-05:
+the same file then took 22.4 s a call under `-race`, past the test's
+8 s bound, and 5.78 s over the two calls on the `windows-latest` CI
+runner without it (run 47456540781).
 
 Measured: the hashed form `ssh-keygen -H` writes. In `golang:1.27`
 (`OpenSSH_10.0p2 Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm`

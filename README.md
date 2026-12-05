@@ -521,7 +521,7 @@ Limits:
   lower-case names, IPv4 or IPv6 addresses and `*`/`?` wildcards, each
   pattern at most 255 bytes with at most two `*` and no `**` next to
   each other, optionally as `[host]:port` with a port other than 22. A
-  file over 128 KiB or a host name over 253 bytes is `unknown` before
+  file over 8 KiB or a host name over 253 bytes is `unknown` before
   any connection too. Files ssh reads but pqcheck refuses, and so report
   `unknown`: tabs or runs of spaces between fields,
   indented lines, a NUL or other control byte (even in a comment), a
