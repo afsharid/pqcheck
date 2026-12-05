@@ -261,6 +261,31 @@ func TestVerifyKnownHostsProvenDefaultPair(t *testing.T) {
 	}
 }
 
+// A known_hosts value pqcheck cannot resolve to files is unknown before
+// connecting, and the evidence holds what pqcheck saw — the reason, not
+// an empty string.
+func TestVerifyKnownHostsListFailEvidenceIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	for _, tc := range []struct {
+		name string
+		list []string
+		want string
+	}{
+		{"a % in the list", []string{"/x%y"}, "holds a %"},
+		{"none beside a path", []string{"/x", "none"}, "beside a path"},
+		{"a part that starts no path", []string{"/x", "rel"}, "does not start an absolute path"},
+	} {
+		c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid}, UserKnownHosts: tc.list}
+		before := s.accepted.Load()
+		r := caseRun(t, s, c)
+		wantNoConnection(t, tc.name, s, before, r)
+		if !strings.Contains(r.f.Evidence, tc.want) {
+			t.Errorf("%s: evidence %q does not hold what pqcheck saw (%q)", tc.name, r.f.Evidence, tc.want)
+		}
+	}
+}
+
 // An explicit list "/a /b" whose join does not exist is read as two
 // files: a revocation in the second is seen.
 func TestVerifyKnownHostsExplicitTwoPathsBothRead(t *testing.T) {
