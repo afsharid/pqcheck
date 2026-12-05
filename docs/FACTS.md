@@ -1722,9 +1722,12 @@ certificate signed over the application `"ssh:\x00x"` verifies for
 x/crypto and not for OpenSSH, which answers `invalid certificate
 signing key` (measured in `TestKnownHostsAgainstRealSSH`, below).
 
-`@revoked` is global in x/crypto (`IsRevoked` L171-L179, keyed by the key)
-and per host in OpenSSH; x/crypto revokes more, which errs towards not
-`protected`.
+`@revoked` is global in x/crypto and per host in OpenSSH; x/crypto
+revokes more, which errs towards not `protected`. A plain key is kept in
+`db.revoked` keyed by its blob (`parseLine` L238-L246) and `check`
+answers `RevokedError` for it (L352-L355); a certificate's key or
+signature key is refused through `IsRevoked` (L171-L179, used by
+`CertChecker.CheckHostKey`).
 
 Bounds on the match cost: the name known_hosts is searched for is at most
 253 bytes (a DNS name's bound, RFC 1035), a file at most 128 KiB
