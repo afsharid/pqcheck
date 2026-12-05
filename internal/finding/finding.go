@@ -33,7 +33,11 @@ type Finding struct {
 	// Client is the absolute path of the program the check inspected.
 	Client string `json:"client,omitempty"`
 	Detail string `json:"detail,omitempty"`
-	Fix    string `json:"fix,omitempty"`
+	// HostIdentity states how the check treated the server's identity. For
+	// `verify ssh` it always says the identity was not checked: pqcheck
+	// reads no known_hosts file and verifies no host key.
+	HostIdentity string `json:"host_identity,omitempty"`
+	Fix          string `json:"fix,omitempty"`
 	// Absent is set, with Status Unknown, only when the check positively
 	// observed that the item is not installed (no ssh client, no openssl,
 	// no Signal, ...). An absent item is not counted in the exit code. An

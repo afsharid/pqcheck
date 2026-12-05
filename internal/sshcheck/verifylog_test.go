@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/afsharid/pqcheck/internal/finding"
-	"github.com/afsharid/pqcheck/internal/report"
 )
 
 // rawControl reports whether s holds ESC or U+202E as they are.
@@ -66,7 +65,8 @@ func TestVerifyLogEscapesHostPathAndHostName(t *testing.T) {
 	if got != "" {
 		t.Errorf("HostName: log %q; want nothing printed before connecting", got)
 	}
-	if rawControl(report.Escape(f.Evidence)) || rawControl(report.Escape(f.Detail)) {
-		t.Errorf("HostName: evidence %q or detail %q holds a raw control byte", f.Evidence, f.Detail)
+	if rawControl(f.Evidence) || rawControl(f.Detail) || rawControl(f.HostIdentity) {
+		t.Errorf("HostName: evidence %q, detail %q or host_identity %q holds a raw control byte",
+			f.Evidence, f.Detail, f.HostIdentity)
 	}
 }
