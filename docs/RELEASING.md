@@ -203,7 +203,7 @@ of each system, then `pqcheck audit`.
 
 README, "Install", gives download commands for the latest published
 release; they fail until the repository is public and a release is
-published, so take the two steps above one after the other.
+published.
 
 ## Homebrew and winget
 

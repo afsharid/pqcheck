@@ -379,7 +379,9 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 // remoteHostPort returns the remote address of conn as "ip:port", the
 // form a TCP connection's RemoteAddr always reports. ok is false for
 // anything else; a finding cannot name the address it connected to
-// without it.
+// without it. An unspecified address (0.0.0.0, ::) names no peer, and
+// only the canonical decimal port (1–65535) is a port number, so "0",
+// "ssh" and "022" are refused; a zone is held to [A-Za-z0-9._-].
 func remoteHostPort(conn net.Conn) (string, bool) {
 	if conn == nil || conn.RemoteAddr() == nil {
 		return "", false
@@ -389,8 +391,18 @@ func remoteHostPort(conn net.Conn) (string, bool) {
 	if err != nil || h == "" || p == "" {
 		return "", false
 	}
-	if _, err := netip.ParseAddr(h); err != nil {
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
 		return "", false
+	}
+	ip, err := netip.ParseAddr(h)
+	if err != nil || ip.IsUnspecified() {
+		return "", false
+	}
+	for _, c := range []byte(ip.Zone()) {
+		if !hostLabelByte(c) && c != '.' {
+			return "", false
+		}
 	}
 	return s, true
 }

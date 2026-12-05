@@ -382,8 +382,9 @@ https://github.com/afsharid/pqcheck/actions/runs/47111717374
 - Live check, 2026-12-03, `pqcheck verify ssh github.com` with this Mac's
   config: `negotiated ecdh-sha2-nistp256; host key ssh-ed25519
   SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU` (the evidence form
-  before review 1; today it is `negotiated ecdh-sha2-nistp256` plus an
-  `identity` line, see "verify ssh checks the key exchange only").
+  before review 1; today it is `negotiated ecdh-sha2-nistp256; connected
+  to <ip>:<port>` plus an `identity` line, see "verify ssh checks the key
+  exchange only").
   `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` to github.com printed
   `kex: algorithm: sntrup761x25519-sha512`, so github.com offers sntrup.
 
