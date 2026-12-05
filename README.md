@@ -438,7 +438,7 @@ reading the ssh configuration for github.com with /usr/bin/ssh -G (no connection
 connecting to github.com:22
 [unprotected] SSH key exchange with github.com
   evidence: negotiated ecdh-sha2-nistp256
-  identity: not checked; pqcheck reads no known_hosts file and verifies no host key
+  identity: not checked; pqcheck reads no known_hosts file and checks no host key authenticity
   ...
 ```
 
@@ -459,9 +459,11 @@ How it works:
    the result is `unknown` and nothing is contacted. The
    server picks the first offered algorithm it also lists (RFC 4253 §7.1);
    pqcheck reads both lists from the plaintext key exchange messages.
-3. It stops as soon as the exchange has finished, at the host key check,
-   before the key or its signature is verified and before user
-   authentication: pqcheck sends
+3. It stops inside the host key callback, right after x/crypto verified
+   the server's signature over the exchange hash and before `NEWKEYS` and
+   user authentication: whether the offered key belongs to the server you
+   meant (your known_hosts, a CA, `RevokedHostKeys`) is never checked, and
+   pqcheck sends
    no user name, key, password or agent request and reads none from your
    machine. It identifies itself as `SSH-2.0-pqcheck`.
 
@@ -476,8 +478,8 @@ The verdict:
   algorithm is shared, or the connection fails.
 - Every finding carries an `identity` line (`host_identity` in JSON):
   pqcheck reads no known_hosts file, runs no `KnownHostsCommand`, honours
-  no `HostKeyAlias` and verifies no host key or certificate, so the result
-  makes no claim about the server's identity.
+  no `HostKeyAlias` and checks no host key authenticity or certificate, so
+  the result makes no claim about the server's identity.
 
 Limits:
 
@@ -491,7 +493,8 @@ Limits:
   server is the one you meant: pqcheck reads no known_hosts file, runs no
   `KnownHostsCommand`, applies no `HostKeyAlias`, `RevokedHostKeys`,
   `CheckHostIP`, `RequiredRSASize`, `CASignatureAlgorithms` or
-  `VerifyHostKeyDNS`, and verifies no host key or host certificate. A
+  `VerifyHostKeyDNS`, and checks no host key authenticity or host
+  certificate. A
   `protected` result says the key exchange that completed is hybrid —
   nothing more. Use `ssh -v` for the host key check.
 - It is `unknown` before any connection when the config sets `ProxyJump`
@@ -501,7 +504,15 @@ Limits:
   `ssh -G` prints is not one pqcheck would dial itself: an empty name or
   port, a name over 253 bytes or holding white space, a control,
   invisible or non-ASCII character or a bracket, or a port that is not a
-  decimal 1–65535 without a leading zero. `GSSAPIKeyExchange yes` makes a
+  decimal 1–65535 without a leading zero. The name must also be a
+  canonical dotted IPv4 address, a bare IPv6 address (a zone of
+  `[A-Za-z0-9._-]` stays) or an ASCII DNS name of 1–63-byte labels of
+  `[A-Za-z0-9_-]` that do not start or end with `-`, at most one trailing
+  dot, and a last label that is not all digits and does not start with
+  `0x` — so `0177.0.0.1`, `127.1`, `2130706433`, `0x7f000001` and
+  `127.0.0.1.` are refused, the inet_aton forms OpenSSH reads as an IPv4
+  address while Go's dialer would ask DNS (RFC 3986 §3.2.2).
+  `GSSAPIKeyExchange yes` makes a
   hybrid result `unknown` too, because ssh may then run a classical
   `gss-*` exchange pqcheck does not see; a classical result stays
   `unprotected`.
@@ -881,9 +892,9 @@ The release itself is protected differently:
   if classical key exchange is broken later. A fix protects what comes
   after it.
 - `verify ssh` checks only which key exchange completed. It reads no
-  known_hosts file and verifies no host key, so a `protected` result is
-  not proof that the server is the one you meant — the `identity:` line
-  on the finding says so.
+  known_hosts file and checks no host key authenticity, so a `protected`
+  result is not proof that the server is the one you meant — the
+  `identity:` line on the finding says so.
 - The Windows build is tested in CI, not on a Windows machine at hand.
 
 ## License

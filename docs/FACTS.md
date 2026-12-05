@@ -1463,16 +1463,37 @@ only". `TestDefaultKnownHostsPair` stays — the default pair is still how
 `verify ssh` no longer reads any known_hosts file, runs no
 `KnownHostsCommand`, honours no `HostKeyAlias`, `RevokedHostKeys`,
 `CheckHostIP`, `RequiredRSASize`, `CASignatureAlgorithms` or
-`VerifyHostKeyDNS`, and verifies no host key or certificate. The
-handshake stops at the host key check (`HostKeyCallback` returns before
-the key is verified), and every finding's `HostIdentity` field /
+`VerifyHostKeyDNS`, and checks no host key authenticity or certificate.
+In x/crypto's `handshake.go` (`t.client`, golang.org/x/crypto@v0.59.0
+L835-L847) `ParsePublicKey` and `verifyHostKeySignature` run before
+`HostKeyCallback`, so the server's signature over the exchange hash is
+verified; pqcheck's callback then returns `errStop` before `NEWKEYS` and
+user authentication, never checking whether the offered key belongs to
+the server meant. Every finding's `HostIdentity` field /
 `identity:` line says the host identity was not checked. `protected`
 means only that the negotiated key exchange is hybrid under the client's
 `KexAlgorithms` order. It is `unknown` before any connection when the
 resolved config sets `proxyjump`/`proxycommand`, `bindaddress` or
 `bindinterface` (not `none`), or the `ssh -G` host name or port is not
-one pqcheck would dial itself (the K9 rule below; the known_hosts lookup
-form is gone, only the dial form is kept).
+one pqcheck would dial itself.
+
+The name rule (`badHostName`, `internal/sshcheck/verify.go`): a canonical
+dotted IPv4 address, a bare IPv6 address with a zone of
+`[A-Za-z0-9._-]`, or an ASCII DNS name of 1–63-byte labels of
+`[A-Za-z0-9_-]` that do not start or end with `-`, at most one trailing
+dot, and a last label that is not all digits and does not start with
+`0x`. The last rule refuses the inet_aton forms — `0177.0.0.1`, `127.1`,
+`2130706433`, `0x7f000001` and `127.0.0.1.` — that C `inet_aton` reads
+as `127.0.0.1`/`177.0.0.1` while Go's dialer refuses them and asks DNS
+(RFC 3986 §3.2.2); under a search domain or wildcard DNS that could
+connect a different machine and report it protected. Note that `ssh -G`
+normalizes those names itself before pqcheck sees them: measured
+2026-12-05 on `OpenSSH_10.5p1, LibreSSL 3.3.6` (this Mac),
+`HostName 0177.0.0.1` prints `hostname 177.0.0.1`, and `2130706433` and
+`0x7f000001` print `hostname 127.0.0.1`, while `foo:2222`,
+`*.example.com`, `user@host`, `a..b`, `/tmp/sock`, `-bad.example.com`
+and `bad-.example.com` print verbatim — the rule covers `VerifyClient`
+as an API and the odd forms -G does pass through.
 
 The real-ssh comparison measures the key exchange now, not known_hosts:
 `TestKEXRealSSH` (`internal/sshcheck/realssh_test.go`) runs each client

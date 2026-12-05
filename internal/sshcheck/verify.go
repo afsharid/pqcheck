@@ -25,9 +25,9 @@ const (
 	// clientVersion names pqcheck honestly in the server's log.
 	clientVersion = "SSH-2.0-pqcheck"
 	// hostIdentityNote marks every verify ssh finding: pqcheck measures
-	// the key exchange only; it reads no known_hosts file and verifies
-	// no host key.
-	hostIdentityNote = "not checked; pqcheck reads no known_hosts file and verifies no host key"
+	// the key exchange only; it reads no known_hosts file and checks no
+	// host key authenticity.
+	hostIdentityNote = "not checked; pqcheck reads no known_hosts file and checks no host key authenticity"
 )
 
 // libsshCurve25519 is accepted by golang.org/x/crypto/ssh (kex.go line 456 in

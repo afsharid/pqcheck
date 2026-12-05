@@ -158,7 +158,7 @@ func TestVerifySSHStatesHostIdentity(t *testing.T) {
 	old := verifySSH
 	t.Cleanup(func() { verifySSH = old })
 	verifySSH = func(_ context.Context, _, _ string, _ io.Writer) finding.Finding {
-		return finding.Finding{ID: "ssh.verify", Status: finding.Unknown, HostIdentity: "not checked; pqcheck reads no known_hosts file and verifies no host key"}
+		return finding.Finding{ID: "ssh.verify", Status: finding.Unknown, HostIdentity: "not checked; pqcheck reads no known_hosts file and checks no host key authenticity"}
 	}
 	code, out, _ := runArgs("verify", "ssh", "github.com")
 	if code != 4 || !strings.Contains(out, "  identity: ") {

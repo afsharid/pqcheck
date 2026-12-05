@@ -35,7 +35,7 @@ type Finding struct {
 	Detail string `json:"detail,omitempty"`
 	// HostIdentity states how the check treated the server's identity. For
 	// `verify ssh` it always says the identity was not checked: pqcheck
-	// reads no known_hosts file and verifies no host key.
+	// reads no known_hosts file and checks no host key authenticity.
 	HostIdentity string `json:"host_identity,omitempty"`
 	Fix          string `json:"fix,omitempty"`
 	// Absent is set, with Status Unknown, only when the check positively

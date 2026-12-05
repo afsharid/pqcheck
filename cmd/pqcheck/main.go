@@ -137,10 +137,12 @@ algorithms of the first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`"
 the host and then "connecting to host:port" before it connects, and makes
 one connection. It offers your order minus the algorithms pqcheck cannot
 run (sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops
-as soon as the key exchange finishes, before the host key check: it sends
-no user name, key, password or agent request. A hybrid result is protected
-only when nothing pqcheck skipped comes before it. It makes no claim about
-known_hosts or host key authenticity; the finding's identity line says so.
+inside the host key callback, after the library verified the server's
+signature over the exchange hash and before NEWKEYS and authentication:
+it sends no user name, key, password or agent request. A hybrid result is
+protected only when nothing pqcheck skipped comes before it. It makes no
+claim about known_hosts or host key authenticity; the finding's identity
+line says so.
 It connects nowhere when your config sets ProxyJump or ProxyCommand, a
 BindAddress or BindInterface, or the host name or port is not one pqcheck
 would dial itself.
