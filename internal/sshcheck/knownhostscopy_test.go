@@ -65,7 +65,7 @@ func TestKnownHostsCopyWriteErrorNamesFile(t *testing.T) {
 	n := 0
 	khCopyWriteFile = func(name string, b []byte, m os.FileMode) error {
 		if n++; n == 3 {
-			return errors.New("disk full")
+			return &os.PathError{Op: "open", Path: name, Err: errors.New("no space left on device")}
 		}
 		return os.WriteFile(name, b, m)
 	}
@@ -73,6 +73,9 @@ func TestKnownHostsCopyWriteErrorNamesFile(t *testing.T) {
 	_, _, err := knownHostsCopy(files, data)
 	if err == nil || !strings.Contains(err.Error(), files[2]) {
 		t.Fatalf("write error %v does not name the file (%s)", err, files[2])
+	}
+	if strings.Contains(err.Error(), "pqcheck-known_hosts-") {
+		t.Fatalf("write error %v names the copy under the temporary directory", err)
 	}
 }
 
