@@ -34,9 +34,10 @@ const khMaxPattern = 255
 const khMaxStars = 2
 
 // khMaxFile is the largest known_hosts file pqcheck reads, in bytes. With
-// the pattern and name bounds it keeps one match under a second on a
-// slow machine (docs/FACTS.md "known_hosts line format").
-const khMaxFile = 128 << 10
+// the pattern and name bounds it keeps one match well under a second on a
+// slow machine, and under the race detector well under the verifier's
+// 10s limit (docs/FACTS.md "known_hosts line format").
+const khMaxFile = 8 << 10
 
 // khMarkers are the markers pqcheck reads (hostfile.c check_markers,
 // knownhosts.go parseLine).
