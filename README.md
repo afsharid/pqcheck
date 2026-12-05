@@ -538,8 +538,9 @@ Limits:
   `unknown` before any connection. For a name with several addresses it
   makes one handshake with the first address it reaches; ssh may reach
   another, and pqcheck does not compare their order. ssh resolves with
-  the system resolver while pqcheck's resolver depends on how the binary
-  was built (`CGO_ENABLED` and the `netgo` tag), so the address the
+  the system resolver while pqcheck's resolver depends on the platform
+  and how the binary was built (`CGO_ENABLED` and the `netgo` tag), so
+  the address the
   evidence names is the one pqcheck connected to, not necessarily the one
   ssh would pick; the detail says so for a host name that is not an IP
   address.

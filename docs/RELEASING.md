@@ -48,7 +48,8 @@ ssh-keygen -t ed25519 -N '' -C pqcheck-release -f "$HOME/pqcheck-release/key"
 ```
 
 The workflow reads the private key as the secret `RELEASE_SIGNING_KEY` of
-the environment `release`; "The environment release" below stores it there.
+the environment `release`; "The environment `release`" below stores it
+there.
 
 Write the public key to `release/allowed_signers` and commit that file
 through a pull request like any other change:
@@ -158,7 +159,7 @@ The tag must look like `v1.2.3` or `v1.2.3-rc1`. The release workflow then:
    `pqcheck audit`; on Windows it also rebuilds and compares `SHA256SUMS`;
 4. makes a draft release with the binaries, `SHA256SUMS`,
    `SHA256SUMS.sig`, `install.sh` and `install.ps1`. A tag with a hyphen,
-   such as `v0.1.0-rc.1`, makes the draft a prerelease
+   such as `v0.1.0-rc1`, makes the draft a prerelease
    (`scripts/release-flags.sh` adds `--prerelease`).
 
 Follow the run:

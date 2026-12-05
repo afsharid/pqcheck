@@ -406,8 +406,9 @@ Debian GNU/Linux 13 (trixie), go1.27.4.
   `unknown` with no known_hosts file, `protected` after writing GitHub's
   ed25519 key to `~/.ssh/known_hosts` in the container — the behaviour
   before review 1; since then the result is `protected` on that evidence
-  whatever known_hosts holds, and the `identity` line says the host key
-  was not checked (see "verify ssh checks the key exchange only").
+  (today with `connected to <ip>:<port>`) whatever known_hosts holds,
+  and the `identity` line says the host key was not checked (see "verify
+  ssh checks the key exchange only").
 
 ### CI runners (run 47117108039, 2026-12-03, commit 3053c4f)
 
@@ -1505,7 +1506,12 @@ one pqcheck would dial itself.
 Once the dial succeeds the evidence names where it went: `VerifyClient`
 reads the connection's `RemoteAddr` and records `connected to ip:port` in
 `Evidence` — `negotiated <kex>; connected to <ip>:<port>` when an
-exchange completed. A connection whose remote address is not a literal
+exchange completed. The literal is held to the canonical
+`netip.AddrPortFrom` form: a canonical decimal port, no unspecified
+address (a 4-in-6 mapping of one counts), and a zone that prints as
+itself under `report.Escape`, so a Windows IPv6 FriendlyName zone of
+spaces and parentheses stays while a control or bidirectional character
+does not. A connection whose remote address is not such a literal
 `ip:port` (a `net.Pipe`, say) ends `unknown`: without an observed address
 the evidence rule lets nothing claim `protected` or `unprotected`. And
 when the `ssh -G` host name is not an IP address, `Detail` adds "the
@@ -1535,16 +1541,24 @@ what a name resolves to: ssh's `getaddrinfo` follows the system
 resolver, and which resolver pqcheck uses depends on the platform and
 the build (`$GOROOT/src/net/conf.go` at go1.27.4, and `go doc net`). On
 Linux and the BSDs a `CGO_ENABLED=0` or `netgo` build uses Go's pure-Go
-resolver — `/etc/resolv.conf`, `/etc/hosts` and a fixed nsswitch subset
-(files, then DNS), never the system's nsswitch plugins or mDNS. A Unix
-cgo build still prefers that pure-Go resolver for an ordinary name, and
-turns to the libc resolver — which sees what ssh sees — when
-nsswitch.conf lists an `mdns*` source and the name ends `.local`, lists
-`myhostname` or a source Go does not know (NIS, LDAP, others), puts
-non-standard criteria on a `files` or `dns` source, when `LOCALDOMAIN`
-(even empty), `RES_OPTIONS` or `HOSTALIASES` is set in the environment,
-when resolv.conf is unreadable or holds an option Go does not know, or
-when the name holds `\` or `%`. macOS and Windows are the other way:
+resolver — `/etc/resolv.conf`, `/etc/hosts` and, by default, files then
+DNS; where nsswitch.conf exists it follows the `files`/`dns` order
+listed there (`conf.go` lines 374-478; on OpenBSD also `resolv.conf`'s
+`lookup` and `ASR_CONFIG`, lines 159, 300-346), never the system's
+nsswitch plugins or mDNS. A Unix cgo build still prefers that pure-Go
+resolver for an ordinary name, and turns to the libc resolver — which
+sees what ssh sees — when nsswitch.conf fails to load with an error
+other than `ErrNotExist` (lines 365-369); lists an `mdns*` source and
+the name ends `.local` or `/etc/mdns.allow` exists (lines 408-436);
+lists `myhostname` and the name is localhost, `_gateway`, `_outbound` or
+the local host name (lines 397-407 — an ordinary remote name stays
+pure-Go); lists a source Go does not know (NIS, LDAP, `resolve`,
+others) or puts non-standard criteria on a `files` or `dns` source;
+when `LOCALDOMAIN` (even empty), `RES_OPTIONS` or `HOSTALIASES` is set
+in the environment (lines 151-155); when resolv.conf fails to load with
+an error other than `ErrNotExist` or `ErrPermission` (lines 287-290) or
+holds an option Go does not know; or when the name holds `\` or `%`.
+macOS and Windows are the other way:
 their "cgo" resolver needs no cgo — Darwin always provides the routines,
 through syscalls rather than cgo itself, and Windows' resolver never
 used cgo — so even a `CGO_ENABLED=0` pqcheck uses the system resolver
