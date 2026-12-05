@@ -574,6 +574,26 @@ func TestVerifyEvidenceNamesConnectedIPAndPort(t *testing.T) {
 			t.Fatalf("got %+v", r.f)
 		}
 	})
+	// A Windows IPv6 zone is the interface's FriendlyName and can hold
+	// spaces and parentheses; it still names where the connection went.
+	t.Run("windows friendly-name zone is protected", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		c := s.client(t, hybrid)
+		for _, remote := range []string{"[fe80::1%Ethernet 2]:22", "[fe80::1%vEthernet (Default Switch)]:22"} {
+			t.Run(remote, func(t *testing.T) {
+				r := verifyDial(t, s, c, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return &remoteConn{Conn: conn, remote: addrString(remote)}, nil
+				})
+				if r.f.Status != finding.Protected || !strings.Contains(r.f.Evidence, "connected to "+remote) {
+					t.Fatalf("got %+v", r.f)
+				}
+			})
+		}
+	})
 	// Before any connection a finding cannot name an address.
 	t.Run("no connection means no address", func(t *testing.T) {
 		s := startServer(t, hybrid)
@@ -612,9 +632,14 @@ func TestVerifyEvidenceNamesConnectedIPAndPort(t *testing.T) {
 			t.Fatalf("got %+v", r.f)
 		}
 		// A remote address that names no specific socket — an
-		// unspecified IP or a non-canonical port — cannot name the
-		// connection's endpoint either.
-		for _, remote := range []string{"0.0.0.0:22", "[::]:22", "127.0.0.1:0"} {
+		// unspecified IP, a non-canonical form or a non-canonical
+		// port — cannot name the connection's endpoint either.
+		for _, remote := range []string{
+			"0.0.0.0:22", "[::]:22", "[::%lo0]:22", "[::ffff:0.0.0.0]:22",
+			"[127.0.0.1]:22", "[2001:0db8::0001]:22",
+			"127.0.0.1:0", "127.0.0.1:022", "127.0.0.1:ssh", "127.0.0.1:65536",
+			"[fe80::1%lo0\x1b]:22", "[fe80::1%lo0‮]:22",
+		} {
 			t.Run(remote, func(t *testing.T) {
 				r := verifyDial(t, s, c, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
 					conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
@@ -766,5 +791,78 @@ func TestVerifyNonIPHostNameDetailNotesResolver(t *testing.T) {
 			t.Fatalf("got %+v", r.f)
 		}
 		wantNoNote(t, "zoned ipv6", r)
+	})
+	// Once a dial happened the detail reports it, so the resolver note
+	// applies to every branch after it — even one that cannot name the
+	// remote address.
+	t.Run("unreadable remote address still notes", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		r := verifyDial(t, s, named(s, "server.example.com", hybrid), nil,
+			func(context.Context, string, string) (net.Conn, error) {
+				a, b := net.Pipe()
+				t.Cleanup(func() { b.Close() })
+				return a, nil
+			})
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		if !strings.HasSuffix(r.f.Detail, "; one connection, no authentication was attempted") {
+			t.Errorf("detail %q lacks the one-connection tail", r.f.Detail)
+		}
+		wantNote(t, "unreadable remote", r)
+	})
+	// A handshake that fails after the dial still saw a resolved name.
+	t.Run("handshake failure still notes", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				conn.Close()
+			}
+		}()
+		lnAddr := ln.Addr().String()
+		_, port, _ := net.SplitHostPort(lnAddr)
+		s := startServer(t, hybrid)
+		c := Client{Hostname: "server.example.com", Port: port, Kex: []string{hybrid}}
+		r := verifyDial(t, s, c, nil, dialNamed)
+		if r.f.Status != finding.Unknown {
+			t.Fatalf("got %+v", r.f)
+		}
+		if !strings.Contains(r.f.Evidence, "connected to "+lnAddr) {
+			t.Errorf("evidence %q lacks the connected address %s", r.f.Evidence, lnAddr)
+		}
+		wantNote(t, "handshake failure", r)
+	})
+	// Before the dial nothing was resolved: a proxy command and a failed
+	// dial report no resolver note.
+	t.Run("pre-dial and dial failure carry no note", func(t *testing.T) {
+		s := startServer(t, hybrid)
+		c := named(s, "server.example.com", hybrid)
+		c.Proxy = "proxycommand ssh -W %h:%p bastion"
+		r := verifyDial(t, s, c, nil, dialNamed)
+		if r.dials != 0 {
+			t.Fatalf("proxy command dialed %d times", r.dials)
+		}
+		wantNoNote(t, "proxy command", r)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		ln.Close()
+		c = named(s, "server.example.com", hybrid)
+		c.Port = port
+		r = verifyDial(t, s, c, nil, dialNamed)
+		if r.dials != 1 {
+			t.Fatalf("closed-port dial ran %d times", r.dials)
+		}
+		wantNoNote(t, "closed port", r)
 	})
 }
