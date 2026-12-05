@@ -13,6 +13,10 @@ import (
 // another file that is not a regular file.
 var ErrNotRegular = errors.New("not a regular file")
 
+// afterStat runs between os.Stat and the open of path, where a file can
+// be swapped for a FIFO. Tests replace it.
+var afterStat = func(string) {}
+
 // Open opens path for reading only if it is a regular file: it looks with
 // os.Stat (through symlinks) first, so a FIFO is never opened (opening one
 // blocks until a writer comes), and checks the handle's FileInfo again. A
@@ -27,6 +31,7 @@ func Open(path string) (*os.File, os.FileInfo, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("%w (%v)", ErrNotRegular, fi.Mode().Type())
 	}
+	afterStat(path)
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err

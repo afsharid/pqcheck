@@ -3,6 +3,7 @@ package sshcheck
 import (
 	"context"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,24 @@ func TestVerifyKnownHostsMatchOutOfTime(t *testing.T) {
 		!strings.Contains(f.Evidence, "did not finish") || !strings.HasSuffix(f.Detail, "; it connected nowhere") {
 		t.Errorf("status %s, accepted %d, evidence %q, detail %q; want unknown, no connection, the time limit named",
 			f.Status, fx.s.accepted.Load(), f.Evidence, f.Detail)
+	}
+}
+
+// A file over khMaxFile bytes is unknown before connecting: the read and
+// the copies it is written to are bounded by it.
+func TestVerifyKnownHostsFileTooLargeIsUnknown(t *testing.T) {
+	fx := newKHFixture(t, hybrid)
+	var b strings.Builder
+	for b.Len() <= khMaxFile {
+		b.WriteString("# pad\n")
+	}
+	c := khCase{class: "SIZE", name: "file over the read bound", content: b.String(), line: -1}
+	kh := writeCase(t, c)
+	before := fx.s.accepted.Load()
+	r := caseRun(t, fx.s, fx.client(c, kh))
+	wantNoConnection(t, "SIZE file over the read bound", fx.s, before, r)
+	if !strings.Contains(r.f.Evidence, strconv.Itoa(khMaxFile)) {
+		t.Errorf("evidence %q does not give the file bound", r.f.Evidence)
 	}
 }
 
