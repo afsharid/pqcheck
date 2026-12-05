@@ -17,7 +17,6 @@ import (
 func TestVerifyAddressFamily(t *testing.T) {
 	s := startServer(t, hybrid)
 	host, port, _ := net.SplitHostPort(s.addr)
-	kh := knownHostsFile(t, s.line())
 	for _, tc := range []struct{ line, want string }{
 		{"", "tcp"},
 		{"addressfamily any\n", "tcp"},
@@ -26,7 +25,7 @@ func TestVerifyAddressFamily(t *testing.T) {
 		{"addressfamily INET\n", "tcp4"},
 		{"addressfamily bogus\n", ""},
 	} {
-		c := ParseG("hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid + "\n" + tc.line + "userknownhostsfile " + kh + "\n")
+		c := ParseG("hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid + "\n" + tc.line)
 		var log bytes.Buffer
 		var networks []string
 		v := Verifier{Log: &log, Timeout: 5 * time.Second,

@@ -55,8 +55,7 @@ func TestVerifyLogEscapesHostPathAndHostName(t *testing.T) {
 	// A HostName outside the accepted form is unknown before connecting:
 	// nothing is dialed, nothing is logged, and the reason in evidence
 	// and detail holds no raw control or bidirectional byte.
-	c := Client{Hostname: "h\x1bc\u202eh", Port: "22", Kex: []string{hybrid},
-		UserKnownHosts: []string{filepath.Join(t.TempDir(), "missing")}}
+	c := Client{Hostname: "h\x1bc\u202eh", Port: "22", Kex: []string{hybrid}}
 	f := v.VerifyClient(context.Background(), "alias", c)
 	got := log.String()
 	if dials != 0 || f.Status != finding.Unknown {

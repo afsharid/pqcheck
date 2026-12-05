@@ -36,7 +36,6 @@ type kexInitReader struct {
 	version bool // the identification line has been passed
 	done    bool
 	kex     []string
-	hostKey []string
 }
 
 const sniffLimit = 256 << 10
@@ -83,7 +82,7 @@ func (r *kexInitReader) feed(p []byte) {
 	r.buf = nil
 	var msg kexInit
 	if err := ssh.Unmarshal(payload, &msg); err == nil {
-		r.kex, r.hostKey = msg.KexAlgos, msg.ServerHostKeyAlgos
+		r.kex = msg.KexAlgos
 	}
 }
 
@@ -91,13 +90,6 @@ func (r *kexInitReader) list() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.kex
-}
-
-// hostKeyList returns the host key algorithms of the first KEXINIT.
-func (r *kexInitReader) hostKeyList() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.hostKey
 }
 
 // sniffConn passes every byte through and keeps a copy of both first

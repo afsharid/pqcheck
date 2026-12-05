@@ -464,3 +464,36 @@ func TestAuditFakeSSHSecondRun(t *testing.T) {
 		}
 	}
 }
+
+// Z3 of round Z, moved from knownhostsmsysdrive_test.go when the
+// known_hosts reader it guarded was removed. Git for Windows' ssh prints
+// a drive path as /c/...; one with a "..", "." or empty element or a
+// backslash was once mapped as it was: /c/../lib/revoked became
+// c:/../lib/revoked, which Windows takes for an absolute path. Neither
+// the coverage scanner nor anything else maps such a path now.
+func TestMSYSDriveUncleanNotMapped(t *testing.T) {
+	old := scanGOOS
+	scanGOOS = "windows"
+	defer func() { scanGOOS = old }()
+	for _, p := range []string{
+		"/c/../lib/revoked",
+		"/c/dir/../x",
+		"/c/./x",
+		"/c//x",
+		`/c/dir\x`,
+		"/c/..",
+	} {
+		if got, ok := (&scanner{}).localPath(p); ok {
+			t.Errorf("localPath(%q) = %q, true; want no mapping", p, got)
+		}
+	}
+	// Guards: a clean drive path maps as before.
+	for p, want := range map[string]string{
+		"/c/Users/me/.ssh/known_hosts": "c:/Users/me/.ssh/known_hosts",
+		"/c":                           "c:/",
+	} {
+		if got, ok := (&scanner{}).localPath(p); !ok || got != want {
+			t.Errorf("localPath(%q) = %q, %v; want %q, true", p, got, ok, want)
+		}
+	}
+}

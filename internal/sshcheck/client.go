@@ -12,8 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -38,41 +36,18 @@ type Options struct {
 // Client is what one OpenSSH client reports about its effective
 // configuration for one host, read with `ssh -G`.
 type Client struct {
-	Hostname         string
-	Port             string
-	Kex              []string // kexalgorithms, in order
-	HostKeys         []string // hostkeyalgorithms, in order
-	HostKeyAlias     string
-	UserKnownHosts   []string
-	GlobalKnownHosts []string
-	Proxy            string // proxyjump or proxycommand, if set
-	AddressFamily    string // addressfamily, "" if absent
-	// Host key rules OpenSSH applies that pqcheck checks too.
-	RevokedHostKeys       string   // revokedhostkeys, "none" or a path
-	KnownHostsCommand     string   // knownhostscommand, "none" or a command pqcheck never runs
-	RequiredRSASize       int      // requiredrsasize, 0 if absent
-	CASignatureAlgorithms []string // casignaturealgorithms, nil if absent
-	// Settings that keep a known_hosts match from proving the host key
-	// ssh would accept (hostKeyMatchLimits).
-	GSSAPIKeyExchange string // gssapikeyexchange, a Debian patch; "" if absent
-	CheckHostIP       string // checkhostip, "" if absent
-	BindAddress       string // bindaddress, "" if absent
-	BindInterface     string // bindinterface, "" if absent
+	Hostname          string
+	Port              string
+	Kex               []string // kexalgorithms, in order
+	HostKeys          []string // hostkeyalgorithms, in order
+	Proxy             string   // proxyjump or proxycommand, if set
+	AddressFamily     string   // addressfamily, "" if absent
+	GSSAPIKeyExchange string   // gssapikeyexchange, a Debian patch; "" if absent
+	BindAddress       string   // bindaddress, "" if absent
+	BindInterface     string   // bindinterface, "" if absent
 	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
 	// of Git for Windows' ssh (scanner.localPath).
 	sshPath string
-	// khSet names, for the user [0] and global [1] known_hosts lists, the
-	// first config line Resolve's scan saw setting the list ("" if none).
-	// khProven says the scan covered every config file ssh read, saw no
-	// such line, and pqcheck passed no such option, so ssh -G printed
-	// OpenSSH's built-in default (loadKnownHosts).
-	khSet    [2]string
-	khProven [2]bool
-	// hkaProven says the scan covered every config file ssh read, saw no
-	// line that may set HostKeyAlgorithms, and pqcheck passed no such
-	// option, so OpenSSH puts the host key algorithms of the key types
-	// known_hosts holds first (sshHostKeyOrder).
-	hkaProven bool
 }
 
 var (
@@ -236,72 +211,10 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 	}
 	c := ParseG(string(o))
 	c.sshPath = path
-	c.khSet = [2]string{sc.set[kwUserKnownHosts], sc.set[kwGlobalKnownHosts]}
-	passes := func(kw string) bool {
-		return slices.ContainsFunc(extra, func(a string) bool { return strings.Contains(strings.ToLower(a), kw) })
-	}
-	passed := passes("knownhostsfile")
-	for i := range c.khProven {
-		c.khProven[i] = !opts.skipPrescan && !passed && c.khSet[i] == ""
-	}
-	c.hkaProven = !opts.skipPrescan && !passes(scanKeywords[kwHostKeyAlgorithms]) && sc.set[kwHostKeyAlgorithms] == ""
 	if len(c.Kex) == 0 {
 		return c, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
 	return c, nil
-}
-
-// knownHostsList splits a UserKnownHostsFile or GlobalKnownHostsFile value
-// as `ssh -G` prints it: the paths joined by one space, unquoted, so a path
-// with a space in it splits too (docs/FACTS.md "A home path with a
-// space"). It splits at each single space and joins a part that does not
-// start a path (startsPath), an empty one included, to the one before it
-// with one space, so each entry keeps the white space ssh -G printed: a
-// tab or a run of spaces stays in it, and loadKnownHosts refuses it. A
-// first part that does not start a path stays on its own; loadKnownHosts
-// refuses it.
-func knownHostsList(value string) []string {
-	if value == "" {
-		return nil
-	}
-	var out []string
-	for _, p := range strings.Split(value, " ") {
-		if len(out) > 0 && !startsPath(p) {
-			out[len(out)-1] += " " + p
-			continue
-		}
-		out = append(out, p)
-	}
-	return out
-}
-
-// rawValue returns the value of an `ssh -G` line as printed: after the
-// key and one space. Only on Windows, where ssh ends its lines with CRLF,
-// is a CR at the end removed. Elsewhere a file name may end in a CR, which
-// ssh -G prints as it is; it stays in the value, and loadKnownHosts
-// refuses it as white space other than one space.
-func rawValue(line string) string {
-	if scanGOOS == "windows" {
-		line = strings.TrimSuffix(line, "\r")
-	}
-	_, v, _ := strings.Cut(strings.TrimLeft(line, " \t"), " ")
-	return v
-}
-
-// startsPath reports whether p can begin one known_hosts path: "~", a
-// "%" token, "none", or an absolute path. On Windows that is a drive path,
-// a path from the root, Win32-OpenSSH's "__PROGRAMDATA__" form or the POSIX
-// form of Git for Windows' ssh (scanner.localPath).
-func startsPath(p string) bool {
-	switch {
-	case strings.HasPrefix(p, "~"), strings.HasPrefix(p, "%"), strings.EqualFold(p, "none"):
-		return true
-	case scanGOOS != "windows":
-		return strings.HasPrefix(p, "/")
-	}
-	const pd = "__PROGRAMDATA__"
-	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || isDrivePath(p) ||
-		len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd)
 }
 
 // ParseG parses `ssh -G` output. A value is the text after the key and
@@ -313,9 +226,6 @@ func ParseG(out string) Client {
 	var c Client
 	seen := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		// khLine keeps the raw line for the known_hosts path values, where
-		// a trailing CR stays part of a file name on POSIX (rawValue).
-		khLine := line
 		line = strings.TrimSuffix(line, "\r")
 		key, value, ok := strings.Cut(line, " ")
 		if !ok {
@@ -335,30 +245,14 @@ func ParseG(out string) Client {
 			c.Kex = splitList(value)
 		case "hostkeyalgorithms":
 			c.HostKeys = splitList(value)
-		case "hostkeyalias":
-			c.HostKeyAlias = value
 		case "addressfamily":
 			c.AddressFamily = value
-		case "userknownhostsfile":
-			c.UserKnownHosts = knownHostsList(rawValue(khLine))
-		case "globalknownhostsfile":
-			c.GlobalKnownHosts = knownHostsList(rawValue(khLine))
-		case "revokedhostkeys":
-			c.RevokedHostKeys = value
-		case "knownhostscommand":
-			c.KnownHostsCommand = value
 		case "gssapikeyexchange":
 			c.GSSAPIKeyExchange = value
-		case "checkhostip":
-			c.CheckHostIP = value
 		case "bindaddress":
 			c.BindAddress = value
 		case "bindinterface":
 			c.BindInterface = value
-		case "requiredrsasize":
-			c.RequiredRSASize, _ = strconv.Atoi(value)
-		case "casignaturealgorithms":
-			c.CASignatureAlgorithms = splitList(value)
 		case "proxyjump", "proxycommand":
 			if value != "" && !strings.EqualFold(value, "none") && c.Proxy == "" {
 				c.Proxy = key + " " + value
@@ -481,9 +375,6 @@ type scanner struct {
 	sshPath string
 	// scanned holds every file opened, for cover and unchanged.
 	scanned []scannedFile
-	// set holds, for each of scanKeywords, the first line seen that may
-	// set it, as "path" line n.
-	set [len(scanKeywords)]string
 }
 
 // scannedFile is one file as the prescan read it.
@@ -533,9 +424,6 @@ func (sc *scanner) file(path, baseDir string, depth int) error {
 		pats, err := sc.line(bs.Text())
 		if err != nil {
 			return fmt.Errorf("%w (%s line %d)", err, path, n)
-		}
-		if i := scanKeyword(bs.Text()); i >= 0 && sc.set[i] == "" {
-			sc.set[i] = fmt.Sprintf("%q line %d", path, n)
 		}
 		if depth < 0 {
 			// cover scans a file ssh reported; the files its Include lines
@@ -607,37 +495,6 @@ func configNorm(raw string) (norm string, ok bool) {
 	}
 	norm = strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
 	return strings.TrimLeft(norm, " \t\r="), true
-}
-
-// scanKeywords are the config keywords whose lines the scan records
-// (scanner.set), lowercased; the kw constants index them.
-var scanKeywords = [...]string{
-	kwUserKnownHosts:    "userknownhostsfile",
-	kwGlobalKnownHosts:  "globalknownhostsfile",
-	kwHostKeyAlgorithms: "hostkeyalgorithms",
-}
-
-const (
-	kwUserKnownHosts = iota
-	kwGlobalKnownHosts
-	kwHostKeyAlgorithms
-)
-
-// scanKeyword returns the index in scanKeywords of the keyword a line may
-// set, or -1. Like scanner.line it takes a superset: any line whose
-// normalized form starts with the keyword, in any Host or Match block. A
-// false match costs only the proof that the setting is OpenSSH's default.
-func scanKeyword(raw string) int {
-	norm, ok := configNorm(raw)
-	if !ok {
-		return -1
-	}
-	for i, kw := range scanKeywords {
-		if strings.HasPrefix(norm, kw) {
-			return i
-		}
-	}
-	return -1
 }
 
 // probeCheck applies audit's rule to the text after a "host" or "match"

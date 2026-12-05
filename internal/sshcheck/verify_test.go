@@ -6,8 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/afsharid/pqcheck/internal/finding"
 )
@@ -100,22 +97,10 @@ func startServerKeys(t *testing.T, signers []ssh.Signer, kex ...string) *testSer
 	return s
 }
 
-// knownHostsFile writes a known_hosts file with the given lines.
-func knownHostsFile(t *testing.T, lines ...string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "known_hosts")
-	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-func (s *testServer) line() string { return knownhosts.Line([]string{s.addr}, s.hostKey) }
-
-// client returns a configuration whose known_hosts records this server.
+// client returns a configuration for this server.
 func (s *testServer) client(t *testing.T, kex ...string) Client {
 	host, port, _ := net.SplitHostPort(s.addr)
-	return Client{Hostname: host, Port: port, Kex: kex, UserKnownHosts: []string{knownHostsFile(t, s.line())}}
+	return Client{Hostname: host, Port: port, Kex: kex}
 }
 
 type run struct {
@@ -147,20 +132,69 @@ func verifyWith(t *testing.T, s *testServer, c Client, canRun func(string) bool)
 	return r
 }
 
+// wantNoConnection fails the test unless r is an unknown finding made
+// without a dial, without a connection the server accepted and without a
+// "connecting to" log line.
+func wantNoConnection(t *testing.T, what string, s *testServer, before int32, r run) {
+	t.Helper()
+	if r.f.Status != finding.Unknown || r.dials != 0 || s.accepted.Load() != before || strings.Contains(r.log, "connecting to") {
+		t.Errorf("%s: status %s, dials %d, evidence %q, detail %q; want unknown and no connection",
+			what, r.f.Status, r.dials, r.f.Evidence, r.f.Detail)
+	}
+}
+
+// resolveRun runs Verify through Resolve: a fake ssh prints the server's
+// hostname and port, kexalgorithms with the hybrid, then lines, and the
+// config file ssh is given holds cfgText.
+func resolveRun(t *testing.T, s *testServer, lines, cfgText string, skipPrescan bool) run {
+	t.Helper()
+	host, port, _ := net.SplitHostPort(s.addr)
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeSSH(t, func(args ...string) (string, string, error) {
+		if args[0] == "-V" {
+			return "", "OpenSSH_test\n", nil
+		}
+		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid + "\n" + lines, "", nil
+	})
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	var r run
+	v := Verifier{Log: &log, SSH: self, Timeout: 5 * time.Second,
+		Options: Options{ConfigFile: cfg, skipPrescan: skipPrescan},
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			r.dials++
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}}
+	r.f = v.Verify(context.Background(), "test-host")
+	r.log = log.String()
+	if r.f.Status == finding.Protected && r.f.Evidence == "" {
+		t.Error("protected finding carries no evidence")
+	}
+	if r.f.HostIdentity == "" {
+		t.Error("verify finding carries no host_identity")
+	}
+	return r
+}
+
 const (
 	hybrid    = ssh.KeyExchangeMLKEM768X25519
 	classical = ssh.KeyExchangeECDHP256
 	sntrup    = "sntrup761x25519-sha512"
 )
 
-func TestVerifyHybridFirstKnownHost(t *testing.T) {
+func TestVerifyHybridNegotiatedIsProtected(t *testing.T) {
 	s := startServer(t, hybrid, classical)
 	r := verifyWith(t, s, s.client(t, hybrid, classical), nil)
 	if r.f.Status != finding.Protected {
 		t.Fatalf("got %+v", r.f)
 	}
-	want := "negotiated " + hybrid + "; host key ssh-ed25519 " + ssh.FingerprintSHA256(s.hostKey) + "; host key matches known_hosts"
-	if r.f.Evidence != want {
+	if want := "negotiated " + hybrid; r.f.Evidence != want {
 		t.Fatalf("evidence = %q, want %q", r.f.Evidence, want)
 	}
 	if r.dials != 1 || s.accepted.Load() != 1 {
@@ -218,6 +252,23 @@ func TestVerifySkippedHybridBeforeClassical(t *testing.T) {
 	}
 }
 
+// GSSAPIKeyExchange set to anything but "no" keeps a hybrid result
+// unknown: ssh may then run a classical gss-* exchange pqcheck does not
+// see.
+func TestVerifyGSSAPIKeyExchangeIsUnknown(t *testing.T) {
+	s := startServer(t, hybrid)
+	c := s.client(t, hybrid)
+	c.GSSAPIKeyExchange = "yes"
+	r := verifyWith(t, s, c, nil)
+	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "GSSAPIKeyExchange") || !strings.Contains(r.f.Evidence, "negotiated "+hybrid) {
+		t.Fatalf("got %+v", r.f)
+	}
+	c.GSSAPIKeyExchange = "no"
+	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Protected {
+		t.Fatalf("gssapikeyexchange no: got %+v", r.f)
+	}
+}
+
 func TestVerifyNothingRunnableConnectsNowhere(t *testing.T) {
 	s := startServer(t, hybrid)
 	r := verifyWith(t, s, s.client(t, sntrup, "mlkem768nistp256-sha256"), nil)
@@ -230,91 +281,6 @@ func TestVerifyNoCommonKex(t *testing.T) {
 	s := startServer(t, ssh.KeyExchangeDH14SHA256)
 	r := verifyWith(t, s, s.client(t, classical, hybrid), nil)
 	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Detail, "lists none") {
-		t.Fatalf("got %+v", r.f)
-	}
-}
-
-func TestVerifyHostNotInKnownHosts(t *testing.T) {
-	s := startServer(t, hybrid, classical)
-	other := startServer(t, hybrid)
-	for name, files := range map[string][]string{
-		"other host only": {knownHostsFile(t, other.line())},
-		"no file":         {filepath.Join(t.TempDir(), "missing")},
-	} {
-		c := s.client(t, hybrid)
-		c.UserKnownHosts = files
-		r := verifyWith(t, s, c, nil)
-		if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "not checked") || !strings.Contains(r.f.Evidence, "negotiated "+hybrid) {
-			t.Errorf("%s: got %+v", name, r.f)
-		}
-		// A classical result needs no identity: it is unprotected either way.
-		c.Kex = []string{classical}
-		if r := verifyWith(t, s, c, nil); r.f.Status != finding.Unprotected {
-			t.Errorf("%s classical: got %+v", name, r.f)
-		}
-	}
-}
-
-func TestVerifyKnownHostsMismatch(t *testing.T) {
-	s := startServer(t, hybrid, classical)
-	impostor := newEd25519(t).PublicKey()
-	c := s.client(t, hybrid)
-	c.UserKnownHosts = []string{knownHostsFile(t, knownhosts.Line([]string{s.addr}, impostor))}
-	r := verifyWith(t, s, c, nil)
-	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "WARNING") {
-		t.Fatalf("got %+v", r.f)
-	}
-	// Mismatch overrides a classical result too.
-	c.Kex = []string{classical}
-	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Unknown {
-		t.Fatalf("classical: got %+v", r.f)
-	}
-}
-
-func TestVerifyKnownHostsRevoked(t *testing.T) {
-	s := startServer(t, hybrid)
-	c := s.client(t, hybrid)
-	c.UserKnownHosts = []string{knownHostsFile(t, s.line(), "@revoked * "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.hostKey))))}
-	r := verifyWith(t, s, c, nil)
-	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "revoked") {
-		t.Fatalf("got %+v", r.f)
-	}
-}
-
-// known_hosts holds an RSA key only; the server offers ed25519. That is a
-// missing type, not a mismatch.
-func TestVerifyKnownHostsOtherTypeOnly(t *testing.T) {
-	s := startServer(t, hybrid)
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := ssh.NewPublicKey(&k.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := s.client(t, hybrid)
-	c.UserKnownHosts = []string{knownHostsFile(t, knownhosts.Line([]string{s.addr}, pub))}
-	r := verifyWith(t, s, c, nil)
-	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "no ssh-ed25519 key in known_hosts (it has ssh-rsa)") {
-		t.Fatalf("got %+v", r.f)
-	}
-}
-
-func TestHostKeyOrderPutsKnownTypesFirst(t *testing.T) {
-	got := hostKeyOrder([]string{"ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "sk-ssh-ed25519@openssh.com"}, []string{"ssh-rsa"}, true)
-	want := []string{"rsa-sha2-512", "ssh-ed25519", "ecdsa-sha2-nistp256"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-func TestVerifyHostKeyAlias(t *testing.T) {
-	s := startServer(t, hybrid)
-	c := s.client(t, hybrid)
-	c.HostKeyAlias = "myalias"
-	c.UserKnownHosts = []string{knownHostsFile(t, knownhosts.Line([]string{"myalias"}, s.hostKey))}
-	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Protected {
 		t.Fatalf("got %+v", r.f)
 	}
 }
@@ -397,11 +363,9 @@ func TestVerifyWithoutSSHConnectsNowhere(t *testing.T) {
 	}
 }
 
-func TestVerifyUsesSSHGHostPortAndKnownHosts(t *testing.T) {
+func TestVerifyUsesSSHGHostAndPort(t *testing.T) {
 	s := startServer(t, hybrid)
 	host, port, _ := net.SplitHostPort(s.addr)
-	kh := knownHostsFile(t, s.line())
-	absent := filepath.Join(t.TempDir(), "x")
 	fakeSSH(t, func(args ...string) (string, string, error) {
 		if args[0] == "-V" {
 			return "", "OpenSSH_test\n", nil
@@ -409,8 +373,7 @@ func TestVerifyUsesSSHGHostPortAndKnownHosts(t *testing.T) {
 		if args[len(args)-1] != "alias" {
 			t.Errorf("ssh -G args = %q", args)
 		}
-		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid +
-			"\nuserknownhostsfile " + filepath.ToSlash(kh) + "\nglobalknownhostsfile " + filepath.ToSlash(absent) + "\n", "", nil
+		return "hostname " + host + "\nport " + port + "\nkexalgorithms " + hybrid + "\n", "", nil
 	})
 	self, _ := os.Executable()
 	opts := fakeOpts(t)
@@ -443,170 +406,11 @@ func TestNegotiated(t *testing.T) {
 	}
 }
 
-// startCertServer offers a host certificate for principal 127.0.0.1 signed by ca.
-func startCertServer(t *testing.T, ca ssh.Signer) *testServer {
-	t.Helper()
-	host := newEd25519(t)
-	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.HostCert, Serial: 1,
-		ValidPrincipals: []string{"127.0.0.1"}, ValidBefore: ssh.CertTimeInfinity}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewCertSigner(cert, host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &testServer{hostKey: cert}
-	cfg := &ssh.ServerConfig{Config: ssh.Config{KeyExchanges: []string{hybrid}}, NoClientAuth: true,
-		AuthLogCallback: func(ssh.ConnMetadata, string, error) { s.auths.Add(1) }}
-	cfg.AddHostKey(signer)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.addr = ln.Addr().String()
-	var wg sync.WaitGroup
-	t.Cleanup(func() { ln.Close(); wg.Wait() })
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-				if sc, _, _, err := ssh.NewServerConn(c, cfg); err == nil {
-					sc.Close()
-				}
-			}()
-		}
-	}()
-	return s
-}
-
-// A host certificate counts as a known_hosts match only when an
-// @cert-authority line for this host names the signing CA; x/crypto's
-// CertChecker then also checks the principal and validity.
-func TestVerifyHostCertificate(t *testing.T) {
-	ca, other := newEd25519(t), newEd25519(t)
-	s := startCertServer(t, ca)
-	host, port, _ := net.SplitHostPort(s.addr)
-	certAlgos := []string{ssh.CertAlgoED25519v01, ssh.KeyAlgoED25519}
-	caLine := func(k ssh.PublicKey) string {
-		return "@cert-authority " + knownhosts.Normalize(s.addr) + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
-	}
-	for name, c := range map[string]struct {
-		lines []string
-		want  finding.Status
-	}{
-		"CA listed":  {[]string{caLine(ca.PublicKey())}, finding.Protected},
-		"other CA":   {[]string{caLine(other.PublicKey())}, finding.Unknown},
-		"no CA line": {[]string{"# empty"}, finding.Unknown},
-	} {
-		cl := Client{Hostname: host, Port: port, Kex: []string{hybrid}, HostKeys: certAlgos,
-			UserKnownHosts: []string{knownHostsFile(t, c.lines...)}}
-		r := verifyWith(t, s, cl, nil)
-		if r.f.Status != c.want || !strings.Contains(r.f.Evidence, ssh.CertAlgoED25519v01) {
-			t.Errorf("%s: got %+v", name, r.f)
-		}
-	}
-}
-
-// golang.org/x/crypto v0.59.0 knownhosts skips lines it cannot parse and
-// fails only when a file has no valid line (knownhosts.go, Read).
-func TestVerifyKnownHostsUnparsableLines(t *testing.T) {
-	// x/crypto's knownhosts skips a line it cannot parse; pqcheck refuses
-	// the file before connecting (docs/FACTS.md "known_hosts line
-	// format").
-	s := startServer(t, hybrid)
-	bad := "badhost ssh-ed25519 not-base64!"
-	for name, lines := range map[string][]string{
-		"bad line next to a match": {bad, s.line()},
-		"only bad lines":           {bad},
-	} {
-		c := s.client(t, hybrid)
-		kh := knownHostsFile(t, lines...)
-		c.UserKnownHosts = []string{kh}
-		before := s.accepted.Load()
-		r := verifyWith(t, s, c, nil)
-		wantNoConnection(t, name, s, before, r)
-		if want := fmt.Sprintf("%q line 1 has a key that is not canonical base64", kh); !strings.Contains(r.f.Evidence, want) {
-			t.Errorf("%s: evidence %q does not say %s", name, r.f.Evidence, want)
-		}
-	}
-}
-
-func TestVerifyRequiredRSASize(t *testing.T) {
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := startServerWith(t, signer, hybrid)
-	for size, want := range map[int]finding.Status{3072: finding.Unknown, 1024: finding.Protected, 0: finding.Protected} {
-		c := s.client(t, hybrid)
-		c.HostKeys = []string{ssh.KeyAlgoRSASHA512}
-		c.RequiredRSASize = size
-		r := verifyWith(t, s, c, nil)
-		if r.f.Status != want {
-			t.Errorf("requiredrsasize %d: got %+v", size, r.f)
-		}
-		if want == finding.Unknown && !strings.Contains(r.f.Evidence, "below RequiredRSASize 3072") {
-			t.Errorf("requiredrsasize %d: evidence %q", size, r.f.Evidence)
-		}
-	}
-}
-
-func TestVerifyRevokedHostKeysSet(t *testing.T) {
-	s := startServer(t, hybrid, classical)
-	c := s.client(t, hybrid)
-	c.RevokedHostKeys = "/etc/ssh/revoked_keys"
-	r := verifyWith(t, s, c, nil)
-	if r.f.Status != finding.Unknown || !strings.Contains(r.f.Evidence, "RevokedHostKeys is set; pqcheck does not read it") {
-		t.Fatalf("hybrid: got %+v", r.f)
-	}
-	c.Kex = []string{classical}
-	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Unprotected {
-		t.Fatalf("classical: got %+v", r.f)
-	}
-	c.Kex, c.RevokedHostKeys = []string{hybrid}, "none"
-	if r := verifyWith(t, s, c, nil); r.f.Status != finding.Protected {
-		t.Fatalf("none: got %+v", r.f)
-	}
-}
-
-func TestVerifyCASignatureAlgorithms(t *testing.T) {
-	ca := newEd25519(t)
-	s := startCertServer(t, ca)
-	host, port, _ := net.SplitHostPort(s.addr)
-	kh := knownHostsFile(t, "@cert-authority "+knownhosts.Normalize(s.addr)+" "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ca.PublicKey()))))
-	for name, c := range map[string]struct {
-		list []string
-		want finding.Status
-	}{
-		"listed":   {[]string{"ssh-ed25519", "rsa-sha2-512"}, finding.Protected},
-		"unlisted": {[]string{"rsa-sha2-512", "ecdsa-sha2-nistp256"}, finding.Unknown},
-		"absent":   {nil, finding.Protected},
-	} {
-		cl := Client{Hostname: host, Port: port, Kex: []string{hybrid}, HostKeys: []string{ssh.CertAlgoED25519v01},
-			UserKnownHosts: []string{kh}, CASignatureAlgorithms: c.list}
-		if r := verifyWith(t, s, cl, nil); r.f.Status != c.want {
-			t.Errorf("%s: got %+v", name, r.f)
-		}
-	}
-}
-
-func TestParseGHostKeyRules(t *testing.T) {
-	c := ParseG("revokedhostkeys none\nrequiredrsasize 1024\ncasignaturealgorithms ssh-ed25519,rsa-sha2-512\n")
-	if c.RevokedHostKeys != "none" || c.RequiredRSASize != 1024 || strings.Join(c.CASignatureAlgorithms, ",") != "ssh-ed25519,rsa-sha2-512" {
+// ParseG records the settings verify uses and ignores the rest.
+func TestParseG(t *testing.T) {
+	c := ParseG("hostkeyalgorithms ssh-ed25519,rsa-sha2-512\naddressfamily inet6\ngssapikeyexchange yes\nbindaddress 10.0.0.1\nbindinterface eth0\nuserknownhostsfile /x\nhostkeyalias a\nrequiredrsasize 1024\n")
+	if strings.Join(c.HostKeys, ",") != "ssh-ed25519,rsa-sha2-512" || c.AddressFamily != "inet6" ||
+		c.GSSAPIKeyExchange != "yes" || c.BindAddress != "10.0.0.1" || c.BindInterface != "eth0" {
 		t.Fatalf("got %+v", c)
 	}
 }

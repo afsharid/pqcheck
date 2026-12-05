@@ -97,7 +97,7 @@ func TestVerifySSHTextEscapesServerBytes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			addr := rawSSHServer(t, tc.packet)
 			host, port, _ := net.SplitHostPort(addr)
-			c := Client{Hostname: host, Port: port, Kex: []string{hybrid}, UserKnownHosts: []string{knownHostsFile(t)}}
+			c := Client{Hostname: host, Port: port, Kex: []string{hybrid}}
 			var log bytes.Buffer
 			f := Verifier{Log: &log, Timeout: 5 * time.Second}.VerifyClient(context.Background(), "test-host", c)
 			if f.Status != finding.Unknown || !strings.Contains(f.Detail, "evil") && !strings.Contains(f.Detail, "bye") {
