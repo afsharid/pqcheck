@@ -9,6 +9,11 @@ sending pqcheck to Homebrew or winget. Nothing else here makes anything
 public. A tag push makes a draft release, which only people with write
 access to the repository can see.
 
+The order is: run the checks, make the signing key once, then make the
+repository public, then create the environment `release`, then tag the
+release candidate `v0.1.0-rc3`, then tag `v0.1.0`, verify the draft and
+publish it, then send pqcheck to Homebrew and winget.
+
 ## Checks before a release
 
 Run these in a clean checkout of `main`. Each must exit 0.
@@ -58,7 +63,20 @@ git commit -m 'release: add the release signing key'
 Without the secret or without `release/allowed_signers`, a tag run stops
 with an error before it makes a draft.
 
-## The environment release
+## Make the repository public
+
+**Owner approval required.** The install commands, the source tarball and
+the raw `release/allowed_signers` URL work for other people only once the
+repository is public. On GitHub Free, environments and environment
+secrets work in public repositories only (docs/FACTS.md, "GitHub Actions
+environments and plans"), so this step comes before "The environment
+`release`" — a private repository needs GitHub Pro for it.
+
+```sh
+gh repo edit afsharid/pqcheck --visibility public --accept-visibility-change-consequences
+```
+
+## The environment `release`
 
 **Owner approval required. Not run by the workflow or by any script.**
 
@@ -85,13 +103,37 @@ Not verified (docs/FACTS.md, "Unverified"):
 
 - whether the tag rule `v*` matches the tag `v0.1.0`: GitHub matches the
   rule against `GITHUB_REF`, which for a tag is `refs/tags/v0.1.0`, and
-  `*` does not match `/`. Push a candidate tag first ("A release candidate
-  first"); if the sign job is refused by the environment's rule, the
-  pattern has to change;
+  `*` does not match `/`. Push a candidate tag first ("Release candidate:
+  `v0.1.0-rc3`"); if the sign job is refused by the environment's rule,
+  the pattern has to change;
 - how the sign job behaves in a private repository on GitHub Free, where
   environments cannot be configured: it may run without the environment's
   secret and stop at "the RELEASE_SIGNING_KEY secret is not set", or fail
   before its first step. Either way no draft is made.
+
+## Release candidate: `v0.1.0-rc3`
+
+While the repository was private, `v0.1.0-rc1` and `v0.1.0-rc2` ran the
+whole flow without making a release that could be taken for the real one.
+Push `v0.1.0-rc3` now, after the environment `release` exists and before
+`v0.1.0`: it proves that the `sign` job passes the environment's `v*` tag
+rule and signs with the environment's secret. Its draft is marked as a
+prerelease and is never published.
+
+```sh
+git switch main
+git pull --ff-only
+git tag -a v0.1.0-rc3 -m 'pqcheck v0.1.0-rc3'
+git push origin v0.1.0-rc3
+gh run list --repo afsharid/pqcheck --workflow release.yml --limit 3
+gh release view v0.1.0-rc3 --repo afsharid/pqcheck --json isDraft,isPrerelease
+```
+
+Both `isDraft` and `isPrerelease` must be `true`. Then rebuild, compare
+and verify the candidate as "Check the draft by rebuilding it" shows,
+with `v0.1.0-rc3` in place of `v0.1.0` and `/tmp/pqcheck-v0.1.0-rc3` in
+place of `/tmp/pqcheck-v0.1.0`. Leave the candidate's draft unpublished;
+the release itself gets its own tag without a hyphen.
 
 ## Tag and draft
 
@@ -102,7 +144,7 @@ git tag -a v0.1.0 -m 'pqcheck v0.1.0'
 git push origin v0.1.0
 ```
 
-The tag must look like `v1.2.3` or `v1.2.3-rc.1`. The release workflow then:
+The tag must look like `v1.2.3` or `v1.2.3-rc1`. The release workflow then:
 
 1. builds the six binaries and writes `SHA256SUMS` for them and for
    `install.sh` and `install.ps1`, checks that a second build is identical
@@ -147,36 +189,6 @@ shasum -a 256 -c SHA256SUMS
 `release-build.sh` takes the Go release from the `toolchain` line in
 `go.mod` and downloads it when needed, so the rebuild uses the same Go as
 the workflow.
-
-## A release candidate first
-
-A candidate tag runs the whole flow without making a release that could be
-taken for the real one. Its draft is marked as a prerelease and is never
-published.
-
-```sh
-git switch main
-git pull --ff-only
-git tag -a v0.1.0-rc.1 -m 'pqcheck v0.1.0-rc.1'
-git push origin v0.1.0-rc.1
-gh run list --repo afsharid/pqcheck --workflow release.yml --limit 3
-gh release view v0.1.0-rc.1 --repo afsharid/pqcheck --json isDraft,isPrerelease
-```
-
-Both `isDraft` and `isPrerelease` must be `true`. Then rebuild, compare
-and verify the candidate as "Check the draft by rebuilding it" shows, with
-`v0.1.0-rc.1` in place of `v0.1.0`. Leave the candidate's draft
-unpublished; the release itself gets its own tag without a hyphen.
-
-## Make the repository public
-
-**Owner approval required.** The install commands, the source tarball and
-the raw `release/allowed_signers` URL work for other people only once the
-repository is public.
-
-```sh
-gh repo edit afsharid/pqcheck --visibility public --accept-visibility-change-consequences
-```
 
 ## Publish the release
 
