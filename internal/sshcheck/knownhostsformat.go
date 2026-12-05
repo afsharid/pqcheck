@@ -60,20 +60,26 @@ var khKeyTypes = []string{
 
 // khBadLine returns the 1-based number of the first line of data that
 // breaks the accepted format, and why, as a clause after "line N"; or 0.
-// Lines end at LF only, and the last one may lack it.
+// Lines end at LF or CRLF, and the last one may lack it.
 func khBadLine(data []byte) (int, string) {
 	lines := bytes.Split(data, []byte("\n"))
-	if len(lines[len(lines)-1]) == 0 {
-		lines = lines[:len(lines)-1]
+	last := len(lines) - 1
+	endsInLF := false
+	if len(lines[last]) == 0 {
+		lines = lines[:last]
+		endsInLF = true
 	}
 	for i, l := range lines {
-		// A CR that ends the line is part of a CRLF end, which
+		// A CR that ends a line closed by LF is part of a CRLF end, which
 		// Win32-OpenSSH writes into known_hosts itself. OpenSSH keeps it
 		// inside the last word, where sshkey_read's b64_pton and the
 		// comment both ignore it; x/crypto's ScanLines drops it. The two
-		// read the same line, so it is accepted; a CR anywhere else is
-		// still a control byte below.
-		l = bytes.TrimSuffix(l, []byte("\r"))
+		// read the same line, so it is accepted. A CR at the end of the
+		// file with no LF after it is not a line end, and a CR anywhere
+		// else is a control byte below.
+		if i < len(lines)-1 || endsInLF {
+			l = bytes.TrimSuffix(l, []byte("\r"))
+		}
 		if why := khLine(string(l)); why != "" {
 			return i + 1, why
 		}
