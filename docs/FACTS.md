@@ -1551,7 +1551,11 @@ turns a hybrid result `unknown`, because with a ControlMaster session
 open ssh reuses that connection and runs no new key exchange (close it
 with `ssh -O exit <host>`); a classical result stays `unprotected`.
 
-The real-ssh comparison measures the key exchange now, not known_hosts: The sections below this one that describe
+The real-ssh comparison measures the key exchange now, not known_hosts:
+`TestKEXRealSSH` (`internal/sshcheck/realssh_test.go`) runs each client
+through the same `-F` config pqcheck's `ssh -G` ran on and requires the
+`debug1: kex: algorithm:` line of `ssh -v` to be the algorithm pqcheck's
+evidence names, byte for byte. The sections below this one that describe
 pqcheck reading, parsing or applying known_hosts — "A home path with a
 space" (last paragraph), "Host key sources pqcheck does not read",
 "POSIX known_hosts paths on Windows" (`knownHostsPath`, deleted; the

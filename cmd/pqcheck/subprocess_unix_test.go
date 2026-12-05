@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -78,6 +77,14 @@ func childMain() {
 	auditChecks = func(context.Context) []finding.Finding { return []finding.Finding{p} }
 	if os.Getenv("PQFAKE_REAL_VERIFY") == "" {
 		verifySSH = func(context.Context, string, string, io.Writer) finding.Finding { return p }
+	} else {
+		// The real Verifier.Verify path, but with -F cfg: the prescan
+		// reads the one temporary config file, never the real home or
+		// /etc/ssh.
+		verifySSH = func(ctx context.Context, host, sshPath string, log io.Writer) finding.Finding {
+			return (sshcheck.Verifier{SSH: sshPath, Log: log,
+				Options: sshcheck.Options{ConfigFile: cfg}}).Verify(ctx, host)
+		}
 	}
 	verifyTLS = func(context.Context, string, io.Writer) finding.Finding { return p }
 	main()
@@ -109,17 +116,6 @@ case "$1" in
 -V)
 	echo "$rel" >&2
 	exit 0 ;;
--v)
-	# -v -G <host>: the verify answer. Reports the account's real user
-	# config (PQFAKE_REPORT) when given, which is the file the prescan
-	# requires reported; PQFAKE_G_HOST/PQFAKE_G_PORT point at the test
-	# server pqcheck then dials itself.
-	echo "$rel" >&2
-	if [ -n "$PQFAKE_REPORT" ]; then
-		printf 'debug1: Reading configuration data %s\n' "$PQFAKE_REPORT" >&2
-	fi
-	printf 'hostname %s\nport %s\nkexalgorithms %s\n' "${PQFAKE_G_HOST:-127.0.0.1}" "$PQFAKE_G_PORT" "$deflt"
-	exit 0 ;;
 -Q)
 	wait_at plan
 	printf '%s\n' curve25519-sha256 ecdh-sha2-nistp256 mlkem768x25519-sha256 sntrup761x25519-sha512
@@ -146,7 +142,7 @@ case "$1" in
 				print out }')
 		fi
 	fi
-	printf 'kexalgorithms %s\n' "$kex"
+	printf 'hostname %s\nport %s\nkexalgorithms %s\n' "${PQFAKE_G_HOST:-127.0.0.1}" "${PQFAKE_G_PORT:-22}" "$kex"
 	printf '%s\ndebug1: Reading configuration data %s\n' "$rel" "$2" >&2
 	exit 0 ;;
 esac
@@ -509,17 +505,9 @@ func listenSSH(t *testing.T, kex ...string) string {
 // after `detail:` in text, and a non-empty `host_identity` in JSON.
 func TestVerifySSHRealPathStatesIdentity(t *testing.T) {
 	c := newChild(t)
-	u, err := user.Current()
-	if err != nil {
-		t.Skipf("no account home: %v", err)
-	}
-	report := filepath.Join(u.HomeDir, ".ssh", "config")
-	if _, err := os.Stat(report); err != nil {
-		report = ""
-	}
 	verify := func(t *testing.T, env []string, args ...string) (int, string, string) {
 		t.Helper()
-		cmd := c.cmd(append([]string{"PQFAKE_REAL_VERIFY=1", "PQFAKE_REPORT=" + report}, env...), args...)
+		cmd := c.cmd(append([]string{"PQFAKE_REAL_VERIFY=1"}, env...), args...)
 		var out, serr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &serr
 		err := cmd.Run()

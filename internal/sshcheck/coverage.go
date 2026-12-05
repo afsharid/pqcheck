@@ -137,7 +137,11 @@ func (sc *scanner) wasScanned(fi os.FileInfo) bool {
 func (sc *scanner) unchanged() error {
 	for _, s := range sc.scanned {
 		f, fi, err := openConfig(s.path)
-		if err != nil || !os.SameFile(fi, s.info) {
+		if err != nil {
+			return fmt.Errorf("%w: %s was replaced while pqcheck read it", errCoverage, s.path)
+		}
+		if !os.SameFile(fi, s.info) {
+			f.Close()
 			return fmt.Errorf("%w: %s was replaced while pqcheck read it", errCoverage, s.path)
 		}
 		data, rerr := io.ReadAll(io.LimitReader(f, maxConfigSize+1))

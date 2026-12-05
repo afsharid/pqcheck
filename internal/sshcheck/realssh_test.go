@@ -604,7 +604,7 @@ func loopbackOnly(t *testing.T, host string) {
 // injected list, in verify and in audit, without connecting.
 func TestDupKeysRealSSH(t *testing.T) {
 	for _, cl := range sshClients(t, "duplicate ssh -G keys") {
-		t.Run(filepath.Base(cl.bin), func(t *testing.T) {
+		t.Run(cl.version, func(t *testing.T) {
 			cfg := kexCfgFile(t, "Host *\n  IdentityAgent ${MY_AGENT}\n")
 			t.Setenv("MY_AGENT", "/tmp/s\nkexalgorithms "+ssh.KeyExchangeMLKEM768X25519+"\nproxycommand none")
 			dials := 0
