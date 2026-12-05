@@ -135,7 +135,10 @@ verify findings carry no fix and link no guide.
 verify ssh: reads the key exchange order, host name, port and host key
 algorithms of the first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints
 the host and then "connecting to host:port" before it connects, and makes
-one connection. It offers your order minus the algorithms pqcheck cannot
+one connection. The evidence names the address the connection went to, as
+ip:port; when the host name is not an IP address the detail notes that
+pqcheck's own resolver chose it and that ssh may reach another. It offers
+your order minus the algorithms pqcheck cannot
 run (sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops
 inside the host key callback, after the library verified the server's
 signature over the exchange hash and before NEWKEYS and authentication:

@@ -1501,6 +1501,18 @@ resolved config sets `proxyjump`/`proxycommand`, `bindaddress` or
 `bindinterface` (not `none`), or the `ssh -G` host name or port is not
 one pqcheck would dial itself.
 
+Once the dial succeeds the evidence names where it went: `VerifyClient`
+reads the connection's `RemoteAddr` and records `connected to ip:port` in
+`Evidence` — `negotiated <kex>; connected to <ip>:<port>` when an
+exchange completed. A connection whose remote address is not a literal
+`ip:port` (a `net.Pipe`, say) ends `unknown`: without an observed address
+the evidence rule lets nothing claim `protected` or `unprotected`. And
+when the `ssh -G` host name is not an IP address, `Detail` adds "the
+host name was resolved with pqcheck's resolver; ssh may reach another
+address": the name was resolved by whichever resolver the pqcheck binary
+uses, not by the system resolver ssh follows, and the verdict does not
+change.
+
 The name rule (`badHostName`, `internal/sshcheck/verify.go`): a canonical
 dotted IPv4 address, a bare IPv6 address with a zone of
 `[A-Za-z0-9._-]`, or an ASCII DNS name of 1–63-byte labels of

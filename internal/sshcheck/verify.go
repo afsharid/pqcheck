@@ -28,6 +28,11 @@ const (
 	// the key exchange only; it reads no known_hosts file and checks no
 	// host key authenticity.
 	hostIdentityNote = "not checked; pqcheck reads no known_hosts file and checks no host key authenticity"
+	// resolvedHostNote marks every verify ssh finding made after a dial
+	// to a host name that is not an IP address: pqcheck's own resolver
+	// picked the address the connection went to, and ssh — which follows
+	// the system resolver — may reach another one.
+	resolvedHostNote = "the host name was resolved with pqcheck's resolver; ssh may reach another address"
 )
 
 // libsshCurve25519 is accepted by golang.org/x/crypto/ssh (kex.go line 456 in
@@ -296,6 +301,20 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 	defer raw.Close()
+	remote, ok := remoteHostPort(raw)
+	if !ok {
+		f.Detail = fmt.Sprintf("connected to %s, but pqcheck could not read the remote IP address and port; one connection, no authentication was attempted", addr)
+		return f
+	}
+	f.Evidence = "connected to " + remote
+	// withResolverNote adds the resolver caveat to a detail line when the
+	// host name is not an IP address.
+	withResolverNote := func(d string) string {
+		if !isIPHost(hostname) {
+			return d + "; " + resolvedHostNote
+		}
+		return d
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = raw.SetDeadline(dl)
 	}
@@ -317,11 +336,11 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	} else if seen == nil {
 		var neg *ssh.AlgorithmNegotiationError
 		if errors.As(err, &neg) && neg.What == "key exchange" {
-			f.Detail = fmt.Sprintf("the server lists none of the key exchanges pqcheck offered (%s); it lists %s",
-				strings.Join(offer, ", "), strings.Join(neg.RequestedAlgorithms, ", "))
+			f.Detail = withResolverNote(fmt.Sprintf("the server lists none of the key exchanges pqcheck offered (%s); it lists %s",
+				strings.Join(offer, ", "), strings.Join(neg.RequestedAlgorithms, ", ")))
 			return f
 		}
-		f.Detail = fmt.Sprintf("handshake with %s failed: %v", addr, err)
+		f.Detail = withResolverNote(fmt.Sprintf("handshake with %s failed: %v", addr, err))
 		return f
 	}
 
@@ -330,7 +349,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	idx := slices.Index(c.Kex, x)
 	sentIdx := slices.Index(sent, x)
 	if x == "" || idx < 0 || sentIdx < 0 {
-		f.Detail = "the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order; one connection, no authentication was attempted"
+		f.Detail = withResolverNote("the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order; one connection, no authentication was attempted")
 		return f
 	}
 	var skipped []string
@@ -340,7 +359,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		}
 	}
 
-	f.Evidence = "negotiated " + x
+	f.Evidence = "negotiated " + x + "; connected to " + remote
 	if len(skipped) > 0 {
 		f.Evidence += "; your client prefers " + strings.Join(skipped, ", ") + " before it, which pqcheck cannot offer"
 	}
@@ -353,8 +372,34 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		f.Evidence += "; your config sets ControlPath, under which ssh reuses an existing master connection without a new key exchange"
 	}
 	f.Status, f.Detail = judge(x, skipped, gssapi, controlPath)
-	f.Detail += "; one connection, no authentication was attempted"
+	f.Detail = withResolverNote(f.Detail) + "; one connection, no authentication was attempted"
 	return f
+}
+
+// remoteHostPort returns the remote address of conn as "ip:port", the
+// form a TCP connection's RemoteAddr always reports. ok is false for
+// anything else; a finding cannot name the address it connected to
+// without it.
+func remoteHostPort(conn net.Conn) (string, bool) {
+	if conn == nil || conn.RemoteAddr() == nil {
+		return "", false
+	}
+	s := conn.RemoteAddr().String()
+	h, p, err := net.SplitHostPort(s)
+	if err != nil || h == "" || p == "" {
+		return "", false
+	}
+	if _, err := netip.ParseAddr(h); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// isIPHost reports whether h is a literal IP address, so no resolver
+// chose it. A zone on an IPv6 address counts.
+func isIPHost(h string) bool {
+	_, err := netip.ParseAddr(h)
+	return err == nil
 }
 
 // dialNetwork maps AddressFamily as ssh -G prints it to the network ssh
