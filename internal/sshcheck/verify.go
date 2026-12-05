@@ -207,6 +207,11 @@ func digits(s string) bool {
 // before it in the client's order.
 func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) finding.Finding {
 	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown, HostIdentity: hostIdentityNote}
+	if len(c.DuplicateKeys) > 0 {
+		f.Evidence = fmt.Sprintf("the `ssh -G` output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
+		f.Detail = f.Evidence + "; pqcheck connected nowhere"
+		return f
+	}
 	if why := badHostName(c.Hostname); why != "" {
 		f.Evidence = fmt.Sprintf("the host name %q %s", c.Hostname, why)
 		f.Detail = f.Evidence + "; pqcheck dials only a name it would write itself, so it connected nowhere"

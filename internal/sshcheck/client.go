@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -215,6 +216,9 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 	}
 	c := ParseG(string(o))
 	c.sshPath = path
+	if len(c.DuplicateKeys) > 0 {
+		return c, fmt.Errorf("ssh -G output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
+	}
 	if len(c.Kex) == 0 {
 		return c, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
@@ -226,9 +230,25 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 // only white space stays white space and fails the later checks. Only a
 // single CR at the end of a line is dropped, for the CRLF line endings of
 // Windows' own ssh.
+// singularKeys are the `ssh -G` keys pqcheck reads at most once; a
+// repeat means the output is not one client's answer. proxyjump and
+// proxycommand are mutually exclusive in dump_client_config, so both
+// appearing is treated as a repeat too.
+var singularKeys = map[string]bool{
+	"hostname": true, "port": true, "kexalgorithms": true,
+	"hostkeyalgorithms": true, "addressfamily": true,
+	"gssapikeyexchange": true, "bindaddress": true, "bindinterface": true,
+	"proxyjump": true, "proxycommand": true, "controlpath": true,
+}
+
 func ParseG(out string) Client {
 	var c Client
 	seen := map[string]bool{}
+	dupe := func(key string) {
+		if !slices.Contains(c.DuplicateKeys, key) {
+			c.DuplicateKeys = append(c.DuplicateKeys, key)
+		}
+	}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		key, value, ok := strings.Cut(line, " ")
@@ -237,6 +257,9 @@ func ParseG(out string) Client {
 		}
 		key = strings.ToLower(key)
 		if seen[key] {
+			if singularKeys[key] {
+				dupe(key)
+			}
 			continue
 		}
 		seen[key] = true
@@ -258,6 +281,14 @@ func ParseG(out string) Client {
 		case "bindinterface":
 			c.BindInterface = value
 		case "proxyjump", "proxycommand":
+			other := "proxyjump"
+			if key == "proxyjump" {
+				other = "proxycommand"
+			}
+			if seen[other] {
+				dupe(key)
+				dupe(other)
+			}
 			if value != "" && !strings.EqualFold(value, "none") && c.Proxy == "" {
 				c.Proxy = key + " " + value
 			}

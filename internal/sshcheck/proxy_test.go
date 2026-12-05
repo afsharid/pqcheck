@@ -44,12 +44,12 @@ func TestVerifyProxySetConnectsNowhere(t *testing.T) {
 }
 
 // "proxyjump none" or "proxycommand none" alone sets no proxy, so pqcheck
-// still connects.
+// still connects. The two together are refused as a repeated key:
+// dump_client_config prints only one of them.
 func TestVerifyClientProxyNoneConnects(t *testing.T) {
 	for _, lines := range []string{
 		"proxyjump none\n",
 		"proxycommand none\n",
-		"proxyjump none\nproxycommand none\n",
 	} {
 		s := startServer(t, hybrid)
 		host, port, _ := net.SplitHostPort(s.addr)
