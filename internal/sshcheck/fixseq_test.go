@@ -20,8 +20,8 @@ import (
 // first run is stamped 11:00:06, the second 11:00:05, so the newest
 // record's name sorts before the older one's. recs and baks come back in
 // name order: recs[0]/baks[0] are the second run's, recs[1]/baks[1] the
-// first's.
-func twoAppliesBack(t *testing.T) (home, cfg, bdir string, fx Fixer, out *strings.Builder, recs, baks []string) {
+// first's. w1 is what the first --apply wrote.
+func twoAppliesBack(t *testing.T) (home, cfg, bdir string, fx Fixer, out *strings.Builder, recs, baks []string, w1 []byte) {
 	t.Helper()
 	home, fx, out = oneFake(t)
 	stamps := []time.Time{
@@ -42,6 +42,10 @@ func twoAppliesBack(t *testing.T) (home, cfg, bdir string, fx Fixer, out *string
 	if code := fx.Apply(ctx); code != FixExitOK {
 		t.Fatalf("first apply: exit %d\n%s", code, out)
 	}
+	w1, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, cfg, "KexAlgorithms curve25519-sha256,mlkem768x25519-sha256\n")
 	if code := fx.Apply(ctx); code != FixExitOK {
 		t.Fatalf("second apply: exit %d\n%s", code, out)
@@ -54,7 +58,7 @@ func twoAppliesBack(t *testing.T) (home, cfg, bdir string, fx Fixer, out *string
 	if filepath.Base(recs[0]) != "config.20261203T110005.000000000Z.json" {
 		t.Fatalf("the second run's record is %s, want the 110005 stamp", recs[0])
 	}
-	return home, cfg, bdir, fx, out, recs, baks
+	return home, cfg, bdir, fx, out, recs, baks, w1
 }
 
 // editRecord applies edit to the undo record at rec.
@@ -82,8 +86,33 @@ func editRecord(t *testing.T, rec string, edit func(m map[string]any)) {
 // and name only the second run's backup, never the first's — sorting the
 // names would pick the first run.
 func TestFixFakeUndoClockWentBack(t *testing.T) {
+	t.Run("restores newest then oldest", func(t *testing.T) {
+		_, cfg, bdir, fx, out, recs, _, w1 := twoAppliesBack(t)
+		out.Reset()
+		ctx := context.Background()
+		if code := fx.Undo(ctx); code != FixExitOK {
+			t.Fatalf("first undo: exit %d\n%s", code, out)
+		}
+		if got := readStr(t, cfg); got != "KexAlgorithms curve25519-sha256,mlkem768x25519-sha256\n" {
+			t.Fatalf("first undo restored %q, want the second run's backup\n%s", got, out)
+		}
+		if !exists(recs[1]) {
+			t.Fatalf("the older record %s went with the newest", recs[1])
+		}
+		writeFile(t, cfg, string(w1))
+		out.Reset()
+		if code := fx.Undo(ctx); code != FixExitOK {
+			t.Fatalf("second undo: exit %d\n%s", code, out)
+		}
+		if got := readStr(t, cfg); got != recOrig {
+			t.Fatalf("second undo restored %q, want the original\n%s", got, out)
+		}
+		if exists(bdir) {
+			t.Fatalf("%s was left behind", bdir)
+		}
+	})
 	t.Run("edited", func(t *testing.T) {
-		_, cfg, _, fx, out, _, baks := twoAppliesBack(t)
+		_, cfg, _, fx, out, _, baks, _ := twoAppliesBack(t)
 		writeFile(t, cfg, "# mine\n")
 		out.Reset()
 		code := fx.Undo(context.Background())
@@ -98,7 +127,7 @@ func TestFixFakeUndoClockWentBack(t *testing.T) {
 		}
 	})
 	t.Run("removed", func(t *testing.T) {
-		_, cfg, _, fx, out, _, baks := twoAppliesBack(t)
+		_, cfg, _, fx, out, _, baks, _ := twoAppliesBack(t)
 		if err := os.Remove(cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +155,7 @@ func TestFixFakeUndoClockBackCutNewest(t *testing.T) {
 		"partial":   func(t *testing.T, rec string) { writeFile(t, rec, "{") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, cfg, _, fx, out, recs, baks := twoAppliesBack(t)
+			_, cfg, _, fx, out, recs, baks, _ := twoAppliesBack(t)
 			written := readStr(t, cfg)
 			spoil(t, recs[0])
 			out.Reset()
@@ -173,7 +202,7 @@ func TestFixFakeUndoOrderUnprovable(t *testing.T) {
 		}
 	})
 	t.Run("two records without a sequence", func(t *testing.T) {
-		_, cfg, _, fx, out, recs, _ := twoAppliesBack(t)
+		_, cfg, _, fx, out, recs, _, _ := twoAppliesBack(t)
 		for _, rec := range recs {
 			editRecord(t, rec, func(m map[string]any) {
 				delete(m, "seq")
@@ -190,8 +219,27 @@ func TestFixFakeUndoOrderUnprovable(t *testing.T) {
 			t.Errorf("a backup copy is suggested though the order is unprovable:\n%s", out)
 		}
 	})
+	t.Run("seq without prior", func(t *testing.T) {
+		// A record carrying seq 999 and no prior must not outrank the
+		// older one: with only a number to go on, which run was newest is
+		// a guess.
+		_, cfg, _, fx, out, recs, _, _ := twoAppliesBack(t)
+		editRecord(t, recs[0], func(m map[string]any) {
+			delete(m, "prior")
+			m["seq"] = 999
+		})
+		os.Remove(cfg)
+		out.Reset()
+		code := fx.Undo(context.Background())
+		if code != FixExitNotDone {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		if strings.Contains(out.String(), "copy ") {
+			t.Errorf("a backup copy is suggested though the order is unprovable:\n%s", out)
+		}
+	})
 	t.Run("records naming each other", func(t *testing.T) {
-		_, cfg, _, fx, out, recs, _ := twoAppliesBack(t)
+		_, cfg, _, fx, out, recs, _, _ := twoAppliesBack(t)
 		editRecord(t, recs[1], func(m map[string]any) {
 			m["prior"] = []string{filepath.Base(recs[0])}
 		})

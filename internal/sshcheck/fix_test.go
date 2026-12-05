@@ -389,6 +389,52 @@ func TestFixFakeConfirmCatchesExcludedHost(t *testing.T) {
 	}
 }
 
+// checkedHosts keeps negated names first, but the maxHosts bound holds
+// for them too: 35 negated names must not all survive the cut.
+func TestCheckedHostsCapsNegated(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Host *")
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&b, " !h%d", i)
+	}
+	b.WriteString("\n")
+	got := checkedHosts([]byte(b.String()))
+	if len(got) != maxHosts {
+		t.Fatalf("checkedHosts returned %d names, the limit is %d", len(got), maxHosts)
+	}
+	if got[0] != "h1" || got[maxHosts-1] != "h32" {
+		t.Fatalf("kept %q", got)
+	}
+}
+
+// literalHosts reads a Match criterion's argument after "=" too
+// (Match host=app.example, Match !host=x, Match originalhost=a,b), and
+// strips a plain pair of outer quotes before the "!" test
+// (Host * "!ad", Match host="app.example").
+func TestLiteralHostsMatchForms(t *testing.T) {
+	cfg := "Host one.example \"!ad\"\n" +
+		"Match host=app.example,!two.example\n    User u\n" +
+		"Match !host=skip.example\n    User v\n" +
+		"Match originalhost=a.example,\"b.example\"\n    User w\n" +
+		"Match host=\"quoted.example\"\n    User x\n"
+	names, negated := literalHosts([]byte(cfg))
+	for _, h := range []string{"one.example", "ad", "app.example", "two.example", "skip.example", "a.example", "b.example", "quoted.example"} {
+		if !slices.Contains(names, h) {
+			t.Errorf("names lacks %s: %q", h, names)
+		}
+	}
+	for _, h := range []string{"ad", "two.example", "skip.example"} {
+		if !negated[h] {
+			t.Errorf("negated lacks %s", h)
+		}
+	}
+	for _, h := range []string{"one.example", "app.example", "a.example", "b.example", "quoted.example"} {
+		if negated[h] {
+			t.Errorf("%s wrongly negated", h)
+		}
+	}
+}
+
 // FAKE ssh. A named block with settings of its own keeps them.
 func TestFixFakeNamedHostUnchanged(t *testing.T) {
 	home, fx, out := oneFake(t)
