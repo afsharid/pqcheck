@@ -611,6 +611,23 @@ func TestVerifyEvidenceNamesConnectedIPAndPort(t *testing.T) {
 		if r.f.Status != finding.Unknown {
 			t.Fatalf("got %+v", r.f)
 		}
+		// A remote address that names no specific socket — an
+		// unspecified IP or a non-canonical port — cannot name the
+		// connection's endpoint either.
+		for _, remote := range []string{"0.0.0.0:22", "[::]:22", "127.0.0.1:0"} {
+			t.Run(remote, func(t *testing.T) {
+				r := verifyDial(t, s, c, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return &remoteConn{Conn: conn, remote: addrString(remote)}, nil
+				})
+				if r.f.Status != finding.Unknown {
+					t.Fatalf("got %+v", r.f)
+				}
+			})
+		}
 	})
 }
 
@@ -737,7 +754,17 @@ func TestVerifyNonIPHostNameDetailNotesResolver(t *testing.T) {
 	t.Run("zoned ipv6 name carries no note", func(t *testing.T) {
 		s := startServer(t, hybrid)
 		_, port, _ := net.SplitHostPort(s.addr)
-		r := verifyWith(t, s, Client{Hostname: "fe80::1%lo0", Port: port, Kex: []string{hybrid}}, nil)
+		r := verifyDial(t, s, Client{Hostname: "fe80::1%lo0", Port: port, Kex: []string{hybrid}}, nil,
+			func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := (&net.Dialer{}).DialContext(ctx, network, s.addr)
+				if err != nil {
+					return nil, err
+				}
+				return &remoteConn{Conn: conn, remote: addrString("[fe80::1%lo0]:" + port)}, nil
+			})
+		if r.f.Status != finding.Protected {
+			t.Fatalf("got %+v", r.f)
+		}
 		wantNoNote(t, "zoned ipv6", r)
 	})
 }
