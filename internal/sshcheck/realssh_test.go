@@ -476,16 +476,7 @@ func sshLadder(t *testing.T, s *testServer, cl sshClient, args []string, home st
 	// The test environment is the difference. Bisect the variables it
 	// drops: half of them back at a time, eight probes at most, until
 	// one name is left.
-	var dropped []string
-	set := map[string]bool{}
-	for _, kv := range envT {
-		set[strings.SplitN(kv, "=", 2)[0]] = true
-	}
-	for _, kv := range os.Environ() {
-		if k := strings.SplitN(kv, "=", 2)[0]; !set[k] {
-			dropped = append(dropped, kv)
-		}
-	}
+	dropped := droppedEnv(envT, os.Environ(), runtime.GOOS)
 	for n := 0; len(dropped) > 1 && n < 8; n++ {
 		half := dropped[:len(dropped)/2]
 		_, err := run(append(append([]string{}, envT...), half...), "", "-V")
@@ -630,5 +621,35 @@ func TestDupKeysRealSSH(t *testing.T) {
 				t.Errorf("audit: status %s, detail %q; want unknown", f.Status, f.Detail)
 			}
 		})
+	}
+}
+
+// droppedEnv returns the entries of environ whose variable name the test
+// environment envT does not set. On Windows variable names are
+// case-insensitive, so Path covers PATH.
+func droppedEnv(envT, environ []string, goos string) []string {
+	set := map[string]bool{}
+	for _, kv := range envT {
+		set[strings.SplitN(kv, "=", 2)[0]] = true
+	}
+	var dropped []string
+	for _, kv := range environ {
+		if k := strings.SplitN(kv, "=", 2)[0]; !set[k] {
+			dropped = append(dropped, kv)
+		}
+	}
+	return dropped
+}
+
+func TestDroppedEnv(t *testing.T) {
+	envT := []string{"HOME=/tmp/h", "Path=/bin"}
+	environ := []string{"PATH=/usr/bin", "HOME=/u", "SystemRoot=D:", "EXTRA=1"}
+	if got, want := droppedEnv(envT, environ, "linux"),
+		[]string{"PATH=/usr/bin", "SystemRoot=D:", "EXTRA=1"}; !slices.Equal(got, want) {
+		t.Errorf("linux: %v, want %v", got, want)
+	}
+	if got, want := droppedEnv(envT, environ, "windows"),
+		[]string{"SystemRoot=D:", "EXTRA=1"}; !slices.Equal(got, want) {
+		t.Errorf("windows: %v, want %v", got, want)
 	}
 }
