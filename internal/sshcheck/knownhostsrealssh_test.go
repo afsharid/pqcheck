@@ -233,7 +233,10 @@ func sshEnv(home string) []string {
 	env := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
 	if runtime.GOOS == "windows" {
 		env = append(env, "USERPROFILE="+home)
-		for _, k := range []string{"SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "PATHEXT", "ComSpec"} {
+		// Win32-OpenSSH dies with a bare exit 255 and no output when
+		// ProgramData is missing (measured by the ladder bisect, CI run
+		// 47455200226): it resolves %ProgramData%\ssh early.
+		for _, k := range []string{"SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "PATHEXT", "ComSpec", "ProgramData"} {
 			if v, ok := os.LookupEnv(k); ok {
 				env = append(env, k+"="+v)
 			}
