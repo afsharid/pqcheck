@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -135,12 +136,13 @@ func (sc *scanner) wasScanned(fi os.FileInfo) bool {
 // something the scan did not.
 func (sc *scanner) unchanged() error {
 	for _, s := range sc.scanned {
-		fi, err := os.Stat(s.path)
+		f, fi, err := openConfig(s.path)
 		if err != nil || !os.SameFile(fi, s.info) {
 			return fmt.Errorf("%w: %s was replaced while pqcheck read it", errCoverage, s.path)
 		}
-		data, err := os.ReadFile(s.path)
-		if err != nil || sha256.Sum256(data) != s.sum {
+		data, rerr := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+		f.Close()
+		if rerr != nil || len(data) > maxConfigSize || sha256.Sum256(data) != s.sum {
 			return fmt.Errorf("%w: %s changed while pqcheck read it", errCoverage, s.path)
 		}
 	}
