@@ -320,15 +320,17 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 
-	x := negotiated(conn.sent.list(), conn.received.list())
+	sent := conn.sent.list()
+	x := negotiated(sent, conn.received.list())
 	idx := slices.Index(c.Kex, x)
-	if x == "" || idx < 0 {
+	sentIdx := slices.Index(sent, x)
+	if x == "" || idx < 0 || sentIdx < 0 {
 		f.Detail = "the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order; one connection, no authentication was attempted"
 		return f
 	}
 	var skipped []string
 	for _, k := range c.Kex[:idx] {
-		if !v.runs(k) {
+		if !slices.Contains(sent[:sentIdx], k) {
 			skipped = append(skipped, k)
 		}
 	}
