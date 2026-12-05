@@ -112,12 +112,14 @@ func TestVerifyKnownHostsBracketNameIsUnknown(t *testing.T) {
 	}
 }
 
-// (d) The looked-up name must also be in the one form OpenSSH and the
-// library read alike, lowercased: a plain name or IPv4 address of
-// [a-z0-9._-] not ending in ".", or a bare IPv6 address in canonical
+// (d) The looked-up HostKeyAlias must also be in the one form OpenSSH
+// and the library read alike, lowercased: a plain name or IPv4 address
+// of [a-z0-9._-] not ending in ".", or a bare IPv6 address in canonical
 // form; and the port a decimal 1-65535 without a leading zero. Anything
 // else is unknown before connecting — ssh would look such a name up
-// literally and find nothing a file the library reads could match.
+// literally and find nothing a file the library reads could match. The
+// host name is checked against the form pqcheck dials (badHostName;
+// hostnameport_test.go), not against this form.
 func TestVerifyKnownHostsNameFormIsUnknown(t *testing.T) {
 	s := startServer(t, hybrid)
 	_, port, _ := net.SplitHostPort(s.addr)
@@ -135,18 +137,11 @@ func TestVerifyKnownHostsNameFormIsUnknown(t *testing.T) {
 		{"h\x1bc\u202eh", "myalias " + key},
 		{"\u0130", "myalias " + key},
 	} {
-		for _, use := range []string{"host name", "alias"} {
-			c := Client{Hostname: "localhost", Port: port, Kex: []string{hybrid},
-				UserKnownHosts: []string{knownHostsFile(t, tc.line)}}
-			if use == "host name" {
-				c.Hostname = tc.name
-			} else {
-				c.HostKeyAlias = tc.name
-			}
-			before := s.accepted.Load()
-			r := caseRun(t, s, c)
-			wantNoConnection(t, use+" "+tc.name, s, before, r)
-		}
+		c := Client{Hostname: "localhost", HostKeyAlias: tc.name, Port: port, Kex: []string{hybrid},
+			UserKnownHosts: []string{knownHostsFile(t, tc.line)}}
+		before := s.accepted.Load()
+		r := caseRun(t, s, c)
+		wantNoConnection(t, "alias "+tc.name, s, before, r)
 	}
 	for _, p := range []string{"0", "022", "65536", "ssh"} {
 		c := Client{Hostname: "localhost", Port: p, Kex: []string{hybrid},

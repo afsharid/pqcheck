@@ -274,7 +274,7 @@ func TestVerifyKnownHostsFileTooLargeIsUnknown(t *testing.T) {
 	for b.Len() <= khMaxFile {
 		b.WriteString("# pad\n")
 	}
-	c := khCase{class: "SIZE", name: "file over the read bound", content: b.String(), line: -1}
+	c := khCase{class: "SIZE", name: "file over the read bound", content: b.String(), line: -1, host: "localhost"}
 	kh := writeCase(t, c)
 	before := fx.s.accepted.Load()
 	r := caseRun(t, fx.s, fx.client(c, kh))

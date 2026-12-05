@@ -330,16 +330,13 @@ func khNameFail(host, why string) knownHosts {
 }
 
 func loadKnownHosts(c Client, hostname, port string) knownHosts {
-	// OpenSSH lowercases the host name (sshconnect.c ssh_login) and
-	// HostKeyAlias (ssh.c) before it looks them up. Both names must be in
-	// the one form the two readers accept, so a file that matches for
-	// OpenSSH matches for the library too (docs/FACTS.md "the name
-	// known_hosts is searched for"). The host name is checked even when
-	// an alias is looked up: it is still what gets dialed.
+	// The host name was already checked against the form pqcheck dials
+	// (badHostName); it is looked up lowercased, as OpenSSH lowercases it
+	// (sshconnect.c ssh_login). HostKeyAlias, also lowercased before its
+	// lookup (ssh.c), still must be in the one form the two readers
+	// accept, so a file that matches for OpenSSH matches for the library
+	// too (docs/FACTS.md "the name known_hosts is searched for").
 	host := asciiLower(hostname)
-	if why := khLookupName(host); why != "" {
-		return khNameFail(host, why)
-	}
 	wantPort := port
 	if c.HostKeyAlias != "" {
 		host = asciiLower(c.HostKeyAlias)
@@ -743,23 +740,48 @@ func unofferedHostKeys(order, server, known []string, neg string) []string {
 	return out
 }
 
+// badHostName says why a host name `ssh -G` printed is not one pqcheck
+// connects to: empty, over the 253-byte DNS limit (RFC 1035), holding
+// white space, a control, invisible or bidirectional character or a
+// non-ASCII byte (anything outside 0x21–0x7e), or a bracket —
+// net.JoinHostPort adds the brackets of an IPv6 address itself, so a name
+// that already holds one is not a host name. Else "".
+func badHostName(h string) string {
+	switch {
+	case h == "":
+		return "is empty"
+	case len(h) > 253:
+		return fmt.Sprintf("is %d bytes; a DNS name is at most 253 (RFC 1035)", len(h))
+	}
+	for _, r := range h {
+		if r <= 0x20 || r >= 0x7f {
+			return "holds white space, a control, invisible or bidirectional character, or a non-ASCII byte"
+		}
+	}
+	if strings.ContainsAny(h, "[]") {
+		return "holds a bracket"
+	}
+	return ""
+}
+
 // VerifyClient makes one connection to the server named by c. It offers
 // the client's key exchange order minus what x/crypto cannot run, stops
 // after the host key signature verified and before authentication, and
 // judges the negotiated algorithm X against the skipped names P that come
 // before it in the client's order.
 func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) finding.Finding {
-	port := c.Port
-	if port == "" {
-		port = "22"
-	}
-	hostname := c.Hostname
-	if hostname == "" {
-		hostname = host
-	}
-	addr := net.JoinHostPort(hostname, port)
-
 	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown}
+	if why := badHostName(c.Hostname); why != "" {
+		f.Evidence = fmt.Sprintf("the host name %q %s", c.Hostname, why)
+		f.Detail = f.Evidence + "; pqcheck dials only a name it would write itself, so it connected nowhere"
+		return f
+	}
+	if c.Port == "" {
+		f.Evidence = "the `ssh -G` output had no port value"
+		f.Detail = f.Evidence + "; it connected nowhere"
+		return f
+	}
+	port := c.Port
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
 		why := fmt.Sprintf("the port %q is not a number from 1 to 65535 without a leading zero", port)
 		f.Evidence = why + ", so the host key was not checked"
@@ -771,6 +793,8 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		f.Detail = f.Evidence + "; it routes the connection through a command or host pqcheck cannot run, so pqcheck connected nowhere"
 		return f
 	}
+	hostname := c.Hostname
+	addr := net.JoinHostPort(hostname, port)
 	note := "one connection, no authentication was attempted"
 
 	var offer []string
