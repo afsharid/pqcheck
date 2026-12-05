@@ -261,6 +261,31 @@ func sshDiag(cl sshClient, args []string, out []byte) string {
 	return fmt.Sprintf("client %s\n-V: %s\nargs: %q\noutput:\n%s", cl.bin, cl.version, args, out)
 }
 
+// loopbackOnly fails the test when host is not a loopback address and
+// does not resolve to loopback addresses only: the name on the command
+// line is what ssh looks up in known_hosts (OpenSSH uses it, whatever
+// Hostname says — so there is no option that pins the connection without
+// changing the lookup), and before ssh runs the test must know it cannot
+// reach anything but the test server.
+func loopbackOnly(t *testing.T, host string) {
+	t.Helper()
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsLoopback() {
+			t.Fatalf("the test would connect to %s, which is not a loopback address", host)
+		}
+		return
+	}
+	addrs, err := net.LookupHost(host)
+	if err != nil {
+		t.Fatalf("the test host %q does not resolve: %v", host, err)
+	}
+	for _, a := range addrs {
+		if net.ParseIP(a) == nil || !net.ParseIP(a).IsLoopback() {
+			t.Fatalf("%q resolves to %v, not only loopback addresses; the comparison cannot run ssh", host, addrs)
+		}
+	}
+}
+
 // realSSH runs client cl for case c with the known_hosts file kh and says
 // whether it went on to authenticate ("accepted") or did not ("refused":
 // it connected but never reached authentication, whatever message it
@@ -270,6 +295,7 @@ func sshDiag(cl sshClient, args []string, out []byte) string {
 func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, home string) string {
 	t.Helper()
 	s, port := fx.server(c)
+	loopbackOnly(t, c.host)
 	var extra []string
 	if c.alias != "" {
 		extra = append(extra, "HostKeyAlias="+c.alias)
@@ -335,6 +361,7 @@ func TestKnownHostsRealSSHWrites(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				loopbackOnly(t, c.host)
 				args := sshArgs(c.host, fx.port, kh, global, "accept-new", "HashKnownHosts="+hashed)
 				out, authed := runKHSSH(t, fx.s, cl, args, home)
 				data, err := os.ReadFile(kh)
