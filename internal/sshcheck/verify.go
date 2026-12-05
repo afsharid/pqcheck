@@ -374,6 +374,12 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 	return kh
 }
 
+// errInterrupt says a caught interrupt stopped the known_hosts copies.
+var errInterrupt = errors.New("interrupted")
+
+// khCopyWriteFile writes one private copy; tests replace it.
+var khCopyWriteFile = os.WriteFile
+
 // knownHostsCopy hands x/crypto's knownhosts private copies of the bytes
 // pqcheck checked, so a file that changes after the check is not read
 // again: knownhosts.New reads only named files. The copies go in a new
@@ -390,7 +396,7 @@ func knownHostsCopy(files []string, data [][]byte) (ssh.HostKeyCallback, map[str
 	for i, p := range files {
 		copies[i] = filepath.Join(dir, fmt.Sprintf("%d", i))
 		names[copies[i]] = p
-		if err := os.WriteFile(copies[i], data[i], 0o600); err != nil {
+		if err := khCopyWriteFile(copies[i], data[i], 0o600); err != nil {
 			return nil, nil, err
 		}
 	}
