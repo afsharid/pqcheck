@@ -301,12 +301,6 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 	defer raw.Close()
-	remote, ok := remoteHostPort(raw)
-	if !ok {
-		f.Detail = fmt.Sprintf("connected to %s, but pqcheck could not read the remote IP address and port; one connection, no authentication was attempted", addr)
-		return f
-	}
-	f.Evidence = "connected to " + remote
 	// withResolverNote adds the resolver caveat to a detail line when the
 	// host name is not an IP address.
 	withResolverNote := func(d string) string {
@@ -315,6 +309,12 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		}
 		return d
 	}
+	remote, ok := remoteHostPort(raw)
+	if !ok {
+		f.Detail = withResolverNote(fmt.Sprintf("connected to %s, but pqcheck could not read the remote IP address and port", addr)) + "; one connection, no authentication was attempted"
+		return f
+	}
+	f.Evidence = "connected to " + remote
 	if dl, ok := ctx.Deadline(); ok {
 		_ = raw.SetDeadline(dl)
 	}
@@ -349,7 +349,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	idx := slices.Index(c.Kex, x)
 	sentIdx := slices.Index(sent, x)
 	if x == "" || idx < 0 || sentIdx < 0 {
-		f.Detail = withResolverNote("the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order; one connection, no authentication was attempted")
+		f.Detail = withResolverNote("the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order") + "; one connection, no authentication was attempted"
 		return f
 	}
 	var skipped []string
@@ -379,9 +379,12 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 // remoteHostPort returns the remote address of conn as "ip:port", the
 // form a TCP connection's RemoteAddr always reports. ok is false for
 // anything else; a finding cannot name the address it connected to
-// without it. An unspecified address (0.0.0.0, ::) names no peer, and
-// only the canonical decimal port (1–65535) is a port number, so "0",
-// "ssh" and "022" are refused; a zone is held to [A-Za-z0-9._-].
+// without it. The port must be a canonical decimal 1–65535, the
+// address must not be unspecified (a 4-in-6 mapping of one counts), a
+// zone must print as itself under report.Escape — a Windows zone is a
+// FriendlyName and can hold spaces and parentheses — and the whole
+// string must be the canonical netip form, so a bracketed IPv4 or a
+// non-canonical IPv6 spelling is refused.
 func remoteHostPort(conn net.Conn) (string, bool) {
 	if conn == nil || conn.RemoteAddr() == nil {
 		return "", false
@@ -396,15 +399,17 @@ func remoteHostPort(conn net.Conn) (string, bool) {
 		return "", false
 	}
 	ip, err := netip.ParseAddr(h)
-	if err != nil || ip.IsUnspecified() {
+	if err != nil || ip.Unmap().WithZone("").IsUnspecified() {
 		return "", false
 	}
-	for _, c := range []byte(ip.Zone()) {
-		if !hostLabelByte(c) && c != '.' {
-			return "", false
-		}
+	if z := ip.Zone(); report.Escape(z) != z {
+		return "", false
 	}
-	return s, true
+	out := netip.AddrPortFrom(ip, uint16(n)).String()
+	if out != s {
+		return "", false
+	}
+	return out, true
 }
 
 // isIPHost reports whether h is a literal IP address, so no resolver
