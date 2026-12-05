@@ -142,7 +142,7 @@ case "$1" in
 				print out }')
 		fi
 	fi
-	printf 'hostname %s\nport %s\nkexalgorithms %s\n' "${PQFAKE_G_HOST:-127.0.0.1}" "${PQFAKE_G_PORT:-22}" "$kex"
+	printf 'hostname %s\nport %s\naddressfamily inet\nkexalgorithms %s\n' "${PQFAKE_G_HOST:-127.0.0.1}" "${PQFAKE_G_PORT:-22}" "$kex"
 	printf '%s\ndebug1: Reading configuration data %s\n' "$rel" "$2" >&2
 	exit 0 ;;
 esac
@@ -532,11 +532,32 @@ func TestVerifySSHRealPathStatesIdentity(t *testing.T) {
 		t.Fatalf("protected case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
 	} else {
 		check(t, "protected text", code, out)
+		// The default host is the literal 127.0.0.1: the evidence names
+		// the connected address, and no resolver note appears for an IP.
+		if !strings.Contains(out, "connected to 127.0.0.1:"+port) {
+			t.Errorf("protected text: evidence does not name the connected address:\n%s", out)
+		}
+		if strings.Contains(out, "pqcheck's resolver") {
+			t.Errorf("protected text: resolver note for an IP host name:\n%s", out)
+		}
 	}
 	if code, out, serr := verify(t, []string{"PQFAKE_G_PORT=" + port}, "verify", "ssh", "--json", "--ssh", c.client, "github.com"); code != 0 {
 		t.Fatalf("protected JSON case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
 	} else {
 		check(t, "protected JSON", code, out)
+	}
+	// A host name that is not an IP address keeps the protected verdict;
+	// the evidence still names the connected address and the detail notes
+	// that pqcheck's own resolver chose it.
+	if code, out, serr := verify(t, []string{"PQFAKE_G_HOST=localhost", "PQFAKE_G_PORT=" + port}, "verify", "ssh", "--ssh", c.client, "github.com"); code != 0 {
+		t.Fatalf("named-host case: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, serr)
+	} else {
+		check(t, "named-host text", code, out)
+		for _, want := range []string{"connected to 127.0.0.1:" + port, "pqcheck's resolver", "ssh may reach another address"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("named-host text: output lacks %q:\n%s", want, out)
+			}
+		}
 	}
 	port = listenSSH(t, ssh.KeyExchangeCurve25519, "ecdh-sha2-nistp256")
 	if code, out, serr := verify(t, []string{"PQFAKE_G_PORT=" + port}, "verify", "ssh", "--ssh", c.client, "github.com"); code != 1 {

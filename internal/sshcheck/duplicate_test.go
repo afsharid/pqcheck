@@ -81,6 +81,22 @@ func TestVerifyDuplicateKeysConnectNowhere(t *testing.T) {
 	wantNoConnection(t, "repeated ssh -G key", s, before, r)
 }
 
+// The same repeat inside `ssh -F none -G` — the call fix makes for the
+// built-in default order — must fail the same way: the output is not one
+// client's answer and cannot pin a default order.
+func TestBuiltinKexRefusesDuplicateKeys(t *testing.T) {
+	fakeSSH(t, func(args ...string) (string, string, error) {
+		if args[0] == "-V" {
+			return "", "OpenSSH_test\n", nil
+		}
+		return "kexalgorithms " + hybrid + "\nkexalgorithms " + classical + "\n", "", nil
+	})
+	k, err := builtinKex(context.Background(), "/fake/ssh")
+	if err == nil || !strings.Contains(err.Error(), "repeats") || !strings.Contains(err.Error(), "kexalgorithms") {
+		t.Fatalf("builtinKex = %v, %v; want an error naming the repeated kexalgorithms", k, err)
+	}
+}
+
 // Resolve returns an error, which audit reports as unknown.
 func TestAuditDuplicateKeysIsUnknown(t *testing.T) {
 	fakeSSH(t, func(args ...string) (string, string, error) {

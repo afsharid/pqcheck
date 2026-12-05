@@ -178,6 +178,9 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 			if got != real {
 				t.Errorf("ssh negotiated %q, pqcheck %q (evidence %q)\n%s", real, got, f.Evidence, sshDiag(cl, args, r))
 			}
+			if !strings.Contains(f.Evidence, "; connected to "+s.addr) {
+				t.Errorf("evidence %q does not name the connected address %s", f.Evidence, s.addr)
+			}
 			c2, err := Resolve(context.Background(), cl.bin, "target", Options{ConfigFile: cfg})
 			if err != nil {
 				t.Fatalf("ssh -G: %v", err)
@@ -615,11 +618,13 @@ func TestDupKeysRealSSH(t *testing.T) {
 					dials++
 					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				}}
-			if f := v.Verify(context.Background(), "target"); f.Status != finding.Unknown || dials != 0 {
-				t.Errorf("verify: status %s, dials %d, detail %q; want unknown and no connection", f.Status, dials, f.Detail)
+			if f := v.Verify(context.Background(), "target"); f.Status != finding.Unknown || dials != 0 ||
+				!strings.Contains(f.Detail, "repeats") || !strings.Contains(f.Detail, "kexalgorithms") {
+				t.Errorf("verify: status %s, dials %d, detail %q; want unknown, no connection and the repeated key named", f.Status, dials, f.Detail)
 			}
-			if f := auditOne(t, Options{Clients: []string{cl.bin}, ConfigFile: cfg}); f.Status != finding.Unknown {
-				t.Errorf("audit: status %s, detail %q; want unknown", f.Status, f.Detail)
+			if f := auditOne(t, Options{Clients: []string{cl.bin}, ConfigFile: cfg}); f.Status != finding.Unknown ||
+				!strings.Contains(f.Detail, "repeats") || !strings.Contains(f.Detail, "kexalgorithms") {
+				t.Errorf("audit: status %s, detail %q; want unknown with the repeated key named", f.Status, f.Detail)
 			}
 		})
 	}

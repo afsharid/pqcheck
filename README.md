@@ -438,10 +438,10 @@ $ pqcheck verify ssh github.com
 reading the ssh configuration for github.com with /usr/bin/ssh -G (no SSH connection)
 connecting to github.com:22
 [unprotected] SSH key exchange with github.com
-  evidence: negotiated ecdh-sha2-nistp256
+  evidence: negotiated ecdh-sha2-nistp256; connected to 140.82.121.4:22
   client:   /usr/bin/ssh
   version:  OpenSSH_9.9p2, LibreSSL 3.3.6
-  detail:   your client's order negotiates a classical exchange with this server; one connection, no authentication was attempted
+  detail:   your client's order negotiates a classical exchange with this server; the host name was resolved with pqcheck's resolver; ssh may reach another address; one connection, no authentication was attempted
   identity: not checked; pqcheck reads no known_hosts file and checks no host key authenticity
 ```
 
@@ -456,7 +456,11 @@ How it works:
    when a file ssh read was not scanned and cannot be, the result is
    `unknown` and nothing is contacted. The order itself is ssh's own answer
    for this host.
-2. It prints `connecting to host:port` and makes one connection. It offers
+2. It prints `connecting to host:port` and makes one connection. The
+   evidence names the address the connection went to, `connected to
+   ip:port`; when the host name `ssh -G` printed is not an IP address, the
+   detail notes that pqcheck's own resolver chose it and that ssh may
+   reach another. It offers
    your order minus the algorithms it cannot run, in the same order, and
    likewise the names of your `HostKeyAlgorithms` it can run, in the order
    you list them. When either list has nothing left,
@@ -533,7 +537,13 @@ Limits:
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it
   makes one handshake with the first address it reaches; ssh may reach
-  another, and pqcheck does not compare their order.
+  another, and pqcheck does not compare their order. ssh resolves with
+  the system resolver while pqcheck's resolver depends on the platform
+  and how the binary was built (`CGO_ENABLED` and the `netgo` tag), so
+  the address the
+  evidence names is the one pqcheck connected to, not necessarily the one
+  ssh would pick; the detail says so for a host name that is not an IP
+  address.
 - OpenSSH 9.0 to 9.9 put sntrup761 first by default
   (`sntrup761x25519-sha512@openssh.com`, from 9.9 also `sntrup761x25519-sha512`). pqcheck
   cannot run it, so `verify ssh` gives `unknown` with those clients. Check

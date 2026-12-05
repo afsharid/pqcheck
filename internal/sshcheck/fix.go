@@ -400,7 +400,11 @@ func builtinKex(ctx context.Context, c string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ssh -F none -G failed: %v", err)
 	}
-	k := ParseG(string(o)).Kex
+	parsed := ParseG(string(o))
+	if len(parsed.DuplicateKeys) > 0 {
+		return nil, fmt.Errorf("ssh -F none -G output repeats %s, which one client's answer cannot hold", strings.Join(parsed.DuplicateKeys, ", "))
+	}
+	k := parsed.Kex
 	if len(k) == 0 {
 		return nil, errors.New("ssh -F none -G printed no kexalgorithms line")
 	}
