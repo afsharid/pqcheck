@@ -442,19 +442,21 @@ func asciiLower(s string) string {
 // knownHostsEntry looks at one known_hosts path p of a list
 // knownHostsFiles returned. It returns the local path, the file's bytes
 // and true when pqcheck reads p, or the reason the result must be unknown.
-// A file that is not there is skipped, as ssh skips it; one that is there
-// must be a regular file of at most khMaxFile bytes pqcheck can read
-// (regfile opens without blocking, so a FIFO swapped in after its stat
-// is refused, not waited on). This is the only read of the file. A
-// relative path is never opened, read or looked at (knownHostsPath).
+// Only a file that is not there is skipped, as ssh skips it. One that is
+// there but unreadable (a permission, a dangling directory part, a read
+// error) fails the check before connecting: skipping it could pass a key
+// it revokes or replaces through the next file of the list. So a file
+// that is there must be a regular file of at most khMaxFile bytes pqcheck
+// can read (regfile opens without blocking, so a FIFO swapped in after
+// its stat is refused, not waited on). This is the only read of the file.
+// A relative path is never opened, read or looked at (knownHostsPath).
 func knownHostsEntry(c Client, p string) (string, []byte, bool, string) {
 	local, why := knownHostsPath(c, p)
 	if why != "" {
 		return "", nil, false, fmt.Sprintf("the known_hosts path %q %s, so pqcheck does not open it", p, why)
 	}
 	data, err := regfile.ReadFile(local, khMaxFile)
-	var pe *os.PathError
-	if errors.As(err, &pe) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil, false, ""
 	}
 	if err != nil {
