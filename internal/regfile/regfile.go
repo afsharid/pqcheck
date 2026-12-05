@@ -32,7 +32,7 @@ func Open(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("%w (%v)", ErrNotRegular, fi.Mode().Type())
 	}
 	afterStat(path)
-	f, err := os.Open(path)
+	f, err := openReadOnly(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -44,6 +44,7 @@ func Open(path string) (*os.File, os.FileInfo, error) {
 		f.Close()
 		return nil, nil, err
 	}
+	unblock(f)
 	return f, fi, nil
 }
 
