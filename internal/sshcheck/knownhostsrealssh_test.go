@@ -158,7 +158,6 @@ func (fx khFixture) extraCases() []khCase {
 	var cs khCases
 	cs.add("NUL", "NUL in a comment", "# a\x00b\n"+ok+"\n", 1)
 	cs.add("NUL", "NUL before a negation", ok+"\n"+h+"\x00,!* "+fx.key+"\n", 2)
-	cs.add("CR", "CRLF line ends", "# comment\r\n"+ok+"\r\n", 1)
 	cs.add("CR", "leading CR, lower case", "# comment\n\r#,"+ok+"\n", 2)
 	return cs
 }

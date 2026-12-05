@@ -254,6 +254,7 @@ func (fx khFixture) guardCases() []khCase {
 	add("wildcard ? in the name", "[local?ost]:"+p+" "+fx.key+"\n")
 	add("wildcard *.example.com (alias)", "*.example.com "+fx.key+"\n").alias = "h.example.com"
 	add("no newline at the end", "[localhost]:"+p+" "+fx.key)
+	add("CRLF line ends, as Win32-OpenSSH writes them", "# comment\r\n[localhost]:"+p+" "+fx.key+"\r\n")
 	c := add("@cert-authority *.example.com (alias)", "@cert-authority *.example.com "+fx.cakey+"\n")
 	c.cert, c.host, c.alias = true, "127.0.0.1", "h.example.com"
 	c = add("@cert-authority [127.0.0.1]:port", "@cert-authority [127.0.0.1]:"+fx.cport+" "+fx.cakey+"\n")
