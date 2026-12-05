@@ -497,3 +497,40 @@ func TestMSYSDriveUncleanNotMapped(t *testing.T) {
 		}
 	}
 }
+
+// The MSYS path rules hold on every logged absolute path, not only drive
+// forms: an unclean element or a backslash in what MSYS ssh logs maps
+// nowhere, and the __PROGRAMDATA__ marker matches only at a path
+// boundary. msysRoot takes the client's path with Windows separators, so
+// these rules run the same on a POSIX host.
+func TestLocalPathMSYSBoundaryAndClean(t *testing.T) {
+	old := scanGOOS
+	scanGOOS = "windows"
+	t.Cleanup(func() { scanGOOS = old })
+	t.Setenv("ProgramData", `C:\ProgramData`)
+	git := &scanner{sshPath: `C:\Program Files\Git\usr\bin\ssh.exe`}
+	gitF := &scanner{sshPath: "C:/Program Files/Git/usr/bin/ssh.exe"}
+	builtin := &scanner{sshPath: `C:\Windows\System32\OpenSSH\ssh.exe`}
+	for _, c := range []struct {
+		sc   *scanner
+		in   string
+		want string
+		ok   bool
+	}{
+		{builtin, `__PROGRAMDATA__x`, "", false},
+		{builtin, `__PROGRAMDATA__x\ssh`, "", false},
+		{builtin, `__PROGRAMDATA__`, `C:\ProgramData`, true},
+		{gitF, `/etc/ssh/../../tmp/evil`, "", false},
+		{gitF, `/./tmp/evil`, "", false},
+		{gitF, `/etc/ssh/../../c/Users/x`, "", false},
+		{gitF, `//c/Users/x`, "", false},
+		{gitF, `/etc/../../../etc/ssh/ssh_config`, "", false},
+		{gitF, `/etc/ssh\ssh_config`, "", false},
+		{git, `/etc/ssh/ssh_config`, filepath.Join("C:/Program Files/Git", filepath.FromSlash("/etc/ssh/ssh_config")), true},
+		{git, `/c/Users/x`, "c:/Users/x", true},
+	} {
+		if got, ok := c.sc.localPath(c.in); ok != c.ok || (ok && got != c.want) {
+			t.Errorf("localPath(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
