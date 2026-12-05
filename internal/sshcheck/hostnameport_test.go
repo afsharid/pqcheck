@@ -34,13 +34,22 @@ func TestParseGKeepsWhitespaceValues(t *testing.T) {
 }
 
 // A HostName pqcheck would not dial itself — empty, over the 253-byte DNS
-// limit, or holding white space, a control, invisible or bidirectional
-// character, a non-ASCII byte, or a bracket — is unknown before pqcheck
-// connects.
+// limit, holding white space, a control, invisible or bidirectional
+// character, a non-ASCII byte or a bracket, or an address or DNS name in a
+// form dial and resolution could read another way than ssh does — is
+// unknown before pqcheck connects. The non-canonical IPv4 forms
+// (inet_aton reads 0177.0.0.1, 127.1, 2130706433 and 0x7f000001 as
+// 127.0.0.1 while Go's dialer refuses them and asks DNS) and a last label
+// of digits or 0x… cover every reading that could reach another server
+// (RFC 3986 §3.2.2).
 func TestVerifyClientRefusedHostNamesConnectNowhere(t *testing.T) {
 	for _, h := range []string{
 		"", "   ", "127.0.0.1 ", " 127.0.0.1", "127.0.0.1\t", "127.0.0.1\u00a0",
 		"[127.0.0.1]", "[::1]", "h\x1bc\u202eh", strings.Repeat("a", 254),
+		"0177.0.0.1", "127.1", "2130706433", "0x7f000001", "127.0.0.1.",
+		"foo:2222", "*.example.com", "/tmp/sock", "user@host", "a..b",
+		".example.com", "-bad.example.com", "bad-.example.com",
+		strings.Repeat("a", 64) + ".com", "fe80::1%lo/0",
 	} {
 		s := startServer(t, hybrid)
 		r := verifyWith(t, s, Client{Hostname: h, Port: "22", Kex: []string{hybrid}}, nil)
@@ -51,13 +60,15 @@ func TestVerifyClientRefusedHostNamesConnectNowhere(t *testing.T) {
 	}
 }
 
-// A HostName in the accepted form — every byte between 0x21 and 0x7e, no
-// bracket — is dialed as `ssh -G` printed it: case, a trailing "." and a
-// zone ID stay.
+// A HostName in the accepted form — a canonical dotted IPv4 address, a
+// bare IPv6 address (a zone of [A-Za-z0-9._-] stays) or an ASCII DNS name
+// of 1–63-byte labels whose last label is not all digits or 0x… — is
+// dialed as `ssh -G` printed it: case and a single trailing "." stay.
 func TestVerifyClientAcceptedHostNamesDial(t *testing.T) {
 	for _, h := range []string{
 		"127.0.0.1", "::1", "localhost", "example.com",
 		"Example.COM", "example.com.", "fe80::1%lo0",
+		"web1", "db_1.internal", "my-host.local",
 	} {
 		dials := 0
 		var log bytes.Buffer
@@ -73,11 +84,15 @@ func TestVerifyClientAcceptedHostNamesDial(t *testing.T) {
 }
 
 // A Port that is empty, not all digits, out of range or padded is
-// unknown before pqcheck connects.
+// unknown before pqcheck connects. The evidence names the port and its
+// problem; no leftover host-key note hangs on it.
 func TestVerifyClientRefusedPortsConnectNowhere(t *testing.T) {
 	for _, p := range []string{"", " ", "22 ", " 22", "0", "022", "+22", "65536", "ssh"} {
 		s := startServer(t, hybrid)
 		r := verifyWith(t, s, Client{Hostname: "127.0.0.1", Port: p, Kex: []string{hybrid}}, nil)
 		wantNoConnection(t, "port "+p, s, 0, r)
+		if strings.Contains(r.f.Evidence, "host key") {
+			t.Errorf("port %q: evidence %q mentions the host key check", p, r.f.Evidence)
+		}
 	}
 }
