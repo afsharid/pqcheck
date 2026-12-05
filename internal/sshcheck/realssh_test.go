@@ -618,11 +618,13 @@ func TestDupKeysRealSSH(t *testing.T) {
 					dials++
 					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				}}
-			if f := v.Verify(context.Background(), "target"); f.Status != finding.Unknown || dials != 0 {
-				t.Errorf("verify: status %s, dials %d, detail %q; want unknown and no connection", f.Status, dials, f.Detail)
+			if f := v.Verify(context.Background(), "target"); f.Status != finding.Unknown || dials != 0 ||
+				!strings.Contains(f.Detail, "repeats") || !strings.Contains(f.Detail, "kexalgorithms") {
+				t.Errorf("verify: status %s, dials %d, detail %q; want unknown, no connection and the repeated key named", f.Status, dials, f.Detail)
 			}
-			if f := auditOne(t, Options{Clients: []string{cl.bin}, ConfigFile: cfg}); f.Status != finding.Unknown {
-				t.Errorf("audit: status %s, detail %q; want unknown", f.Status, f.Detail)
+			if f := auditOne(t, Options{Clients: []string{cl.bin}, ConfigFile: cfg}); f.Status != finding.Unknown ||
+				!strings.Contains(f.Detail, "repeats") || !strings.Contains(f.Detail, "kexalgorithms") {
+				t.Errorf("audit: status %s, detail %q; want unknown with the repeated key named", f.Status, f.Detail)
 			}
 		})
 	}
