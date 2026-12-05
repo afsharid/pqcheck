@@ -348,7 +348,11 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	if gssapi {
 		f.Evidence += "; your config sets GSSAPIKeyExchange, under which ssh may run a classical gss-* exchange pqcheck cannot offer"
 	}
-	f.Status, f.Detail = judge(x, skipped, gssapi)
+	controlPath := controlPathSet(c.ControlPath)
+	if controlPath {
+		f.Evidence += "; your config sets ControlPath, under which ssh reuses an existing master connection without a new key exchange"
+	}
+	f.Status, f.Detail = judge(x, skipped, gssapi, controlPath)
 	f.Detail += "; one connection, no authentication was attempted"
 	return f
 }
@@ -378,10 +382,16 @@ func offerable(n string) bool {
 // printed enables the gss-* key exchanges: anything but "no" counts.
 func gssapiKEXSet(v string) bool { return v != "" && !strings.EqualFold(v, "no") }
 
+// controlPathSet reports whether the controlpath value `ssh -G` printed
+// sets a multiplexing path: anything but "" and "none" counts — pqcheck
+// never opens or stats the path itself.
+func controlPathSet(v string) bool { return v != "" && !strings.EqualFold(v, "none") }
+
 // judge applies the evidence rule to the negotiated algorithm x, the
-// skipped names before it and gssapi, whether the config enables the
-// gss-* key exchanges.
-func judge(x string, skipped []string, gssapi bool) (finding.Status, string) {
+// skipped names before it, gssapi (the config enables the gss-* key
+// exchanges) and controlPath (the config sets a multiplexing path under
+// which ssh may reuse a master connection without a new key exchange).
+func judge(x string, skipped []string, gssapi, controlPath bool) (finding.Status, string) {
 	if len(skipped) > 0 {
 		if KindOf(x) == Classical && !slices.ContainsFunc(skipped, func(s string) bool { return KindOf(s) != Classical }) {
 			return finding.Unprotected, "every algorithm your client might negotiate first here is classical"
@@ -391,8 +401,15 @@ func judge(x string, skipped []string, gssapi bool) (finding.Status, string) {
 	}
 	switch KindOf(x) {
 	case Hybrid:
+		var why []string
 		if gssapi {
-			return finding.Unknown, "the hybrid exchange completed, but GSSAPIKeyExchange is set, and ssh may then run a classical gss-* exchange pqcheck does not see"
+			why = append(why, "GSSAPIKeyExchange is set, and ssh may then run a classical gss-* exchange pqcheck does not see")
+		}
+		if controlPath {
+			why = append(why, "ControlPath is set, and with an open ControlMaster session ssh reuses that master connection without a new key exchange; close it with: ssh -O exit <host>")
+		}
+		if len(why) > 0 {
+			return finding.Unknown, "the hybrid exchange completed, but " + strings.Join(why, "; also, ")
 		}
 		return finding.Protected, "the hybrid exchange completed with the target; the server's host identity was not checked"
 	case Classical:

@@ -238,7 +238,7 @@ func expectKEXStatus(t *testing.T, c Client, x string) finding.Status {
 	}
 	switch KindOf(x) {
 	case Hybrid:
-		if gssapiKEXSet(c.GSSAPIKeyExchange) {
+		if gssapiKEXSet(c.GSSAPIKeyExchange) || controlPathSet(c.ControlPath) {
 			return finding.Unknown
 		}
 		return finding.Protected
@@ -613,7 +613,7 @@ func loopbackOnly(t *testing.T, host string) {
 func TestDupKeysRealSSH(t *testing.T) {
 	for _, cl := range sshClients(t, "duplicate ssh -G keys") {
 		t.Run(filepath.Base(cl.bin), func(t *testing.T) {
-			cfg := kexCfgFile(t, "Host target\n  IdentityAgent ${MY_AGENT}\n")
+			cfg := kexCfgFile(t, "Host *\n  IdentityAgent ${MY_AGENT}\n")
 			t.Setenv("MY_AGENT", "/tmp/s\nkexalgorithms "+ssh.KeyExchangeMLKEM768X25519+"\nproxycommand none")
 			dials := 0
 			var log bytes.Buffer

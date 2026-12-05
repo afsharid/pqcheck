@@ -282,6 +282,8 @@ func ParseG(out string) Client {
 			c.BindAddress = value
 		case "bindinterface":
 			c.BindInterface = value
+		case "controlpath":
+			c.ControlPath = value
 		case "proxyjump", "proxycommand":
 			other := "proxyjump"
 			if key == "proxyjump" {

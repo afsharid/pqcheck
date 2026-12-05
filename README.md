@@ -515,7 +515,11 @@ Limits:
   `GSSAPIKeyExchange yes` makes a
   hybrid result `unknown` too, because ssh may then run a classical
   `gss-*` exchange pqcheck does not see; a classical result stays
-  `unprotected`.
+  `unprotected`. A set `ControlPath` (any value but `none`) makes a
+  hybrid result `unknown` as well: with a ControlMaster session open
+  ssh reuses that connection and runs no new key exchange — close it
+  with `ssh -O exit <host>` and verify again. pqcheck never opens or
+  stats the path itself.
 - It offers the names of `HostKeyAlgorithms` that x/crypto can run, in
   the order you list them; an empty `HostKeyAlgorithms` leaves the
   library's default order. OpenSSH may order host key algorithms by what

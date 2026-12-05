@@ -143,6 +143,9 @@ it sends no user name, key, password or agent request. A hybrid result is
 protected only when nothing pqcheck skipped comes before it. It makes no
 claim about known_hosts or host key authenticity; the finding's identity
 line says so.
+A set ControlPath keeps a hybrid result unknown: with an open
+ControlMaster session ssh reuses that connection without a new key
+exchange — close it with ssh -O exit <host>.
 It connects nowhere when your config sets ProxyJump or ProxyCommand, a
 BindAddress or BindInterface, or the host name or port is not one pqcheck
 would dial itself.
