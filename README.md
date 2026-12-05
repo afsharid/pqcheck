@@ -512,19 +512,24 @@ Limits:
   file, the line and the reason. Accepted: empty lines, comments with `#`
   at the start of the line, and `[marker ]hosts keytype key[ comment]`
   with single spaces, where the marker is `@cert-authority` or `@revoked`,
-  the key type is a plain `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`,
-  `ssh-rsa`, `sk-ssh-ed25519@openssh.com` or
-  `sk-ecdsa-sha2-nistp256@openssh.com` key in canonical base64, and the
-  host field is either a hashed name exactly as `ssh-keygen -H` writes it
-  or a comma list of lower-case names, IPv4 or IPv6 addresses and `*`/`?`
-  wildcards, each at most 255 bytes, optionally as `[host]:port` with a
-  port other than 22. Files ssh reads but pqcheck refuses, and so report
+  the key type is a plain `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521` or
+  `ssh-rsa` key in canonical base64 that parses to that type and
+  re-encodes to the same bytes, and the host field is either a hashed
+  name exactly as `ssh-keygen -H` writes it or a comma list of
+  lower-case names, IPv4 or IPv6 addresses and `*`/`?` wildcards, each
+  pattern at most 255 bytes with at most two `*` and no `**` next to
+  each other, optionally as `[host]:port` with a port other than 22. A
+  file over 128 KiB or a host name over 253 bytes is `unknown` before
+  any connection too. Files ssh reads but pqcheck refuses, and so report
   `unknown`: CRLF line ends, tabs or runs of spaces between fields,
   indented lines, a NUL or other control byte (even in a comment), a
   UTF-8 BOM, upper case or `!` negation in a host field, `host:port`
-  without brackets, `[host]:22`, `ssh-dss` and certificate key types,
-  non-canonical base64, lines longer than 4096 bytes, and lines x/crypto
-  would skip as unparsable.
+  without brackets, `[host]:22`, `ssh-dss`, `sk-ssh-ed25519@openssh.com`,
+  `sk-ecdsa-sha2-nistp256@openssh.com`, ML-DSA and certificate key types,
+  a key that does not re-encode to itself (such as an mpint with a
+  leading zero byte), a pattern over 255 bytes or with more than two
+  `*`, non-canonical base64, lines longer than 4096 bytes, and lines
+  x/crypto would skip as unparsable.
 - It dials over IPv4 only with `AddressFamily inet` and over IPv6 only
   with `inet6`, as ssh does; any other value than these and `any` is
   `unknown` before any connection. For a name with several addresses it
