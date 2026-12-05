@@ -383,13 +383,30 @@ func (fx Fixer) homeNote(t target) string {
 }
 
 // checkedHosts returns the host names whose key exchange order plan
-// records and confirm checks, at most maxHosts.
+// records and confirm checks, at most maxHosts. A name that appears
+// negated is never dropped by the cut: an excluded name such as the "ad"
+// in "Host * !ad" is exactly where a change for the default can leave the
+// old order.
 func checkedHosts(b []byte) []string {
-	names, _ := literalHosts(b)
-	if len(names) > maxHosts {
-		names = names[:maxHosts]
+	names, negated := literalHosts(b)
+	if len(names) <= maxHosts {
+		return names
 	}
-	return names
+	var kept []string
+	for _, h := range names {
+		if negated[h] {
+			kept = append(kept, h)
+		}
+	}
+	for _, h := range names {
+		if len(kept) >= maxHosts {
+			break
+		}
+		if !negated[h] {
+			kept = append(kept, h)
+		}
+	}
+	return kept
 }
 
 func orNone(list []string) string {

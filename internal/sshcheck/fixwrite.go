@@ -932,8 +932,9 @@ func discard(m manifest, target, recPath string) error {
 }
 
 // confirm asks the clients, after the write: each must report reading the
-// target, report capable, and give every named host with settings of its
-// own the order it had before.
+// target, report capable, give every named host with settings of its own
+// the order it had before, and give every named host that used the
+// default a hybrid exchange first. Hosts are checked in sorted order.
 func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, error) {
 	var after []finding.Finding
 	opts := fx.opts()
@@ -952,12 +953,26 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, erro
 		if f.Status != finding.Capable {
 			return after, fmt.Errorf("%s now reports %s (%s)", c, f.Status, firstNonEmpty(f.Evidence, f.Detail))
 		}
-		for h, before := range p.hosts[c] {
-			if slices.Equal(before, p.defaults[c]) {
-				continue // the host used the default; changing it is the point
-			}
+		var names []string
+		for h := range p.hosts[c] {
+			names = append(names, h)
+		}
+		slices.Sort(names)
+		for _, h := range names {
+			before := p.hosts[c][h]
 			r, err := Resolve(ctx, c, h, opts, noCanonicalize...)
-			if err != nil || !slices.Equal(r.Kex, before) {
+			if err != nil {
+				return after, fmt.Errorf("%s: cannot read the order of host %s after the write: %v", c, h, err)
+			}
+			if slices.Equal(before, p.defaults[c]) {
+				// The host used the default; changing it is the point, but
+				// only when the change reached it.
+				if f := Classify(r.Kex); f.Status != finding.Capable {
+					return after, fmt.Errorf("%s left host %s without a hybrid exchange first (%s)", c, h, firstNonEmpty(f.Evidence, f.Detail))
+				}
+				continue
+			}
+			if !slices.Equal(r.Kex, before) {
 				return after, fmt.Errorf("%s changed the order of host %s, which has settings of its own", c, h)
 			}
 		}

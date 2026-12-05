@@ -83,24 +83,16 @@ func keyword(text string) (kw string, valueAt int, ok bool) {
 	return kw, k, true
 }
 
-// hostAppliesToDefault reports whether a Host line's patterns cover every
-// host without its own block: at least one "*" and no other positive
-// pattern (negations only narrow it).
-func hostAppliesToDefault(value string) bool {
-	star := false
-	for _, p := range strings.Fields(value) {
-		if strings.HasPrefix(p, "#") {
-			break
-		}
-		switch {
-		case p == "*":
-			star = true
-		case strings.HasPrefix(p, "!"):
-		default:
-			return false
+// beforeComment returns the part of a config line's value before a
+// comment: a "#" that starts a field (at the start or after a space or a
+// tab), the way OpenSSH ends its reading of the line.
+func beforeComment(v string) string {
+	for i := 0; i < len(v); i++ {
+		if v[i] == '#' && (i == 0 || v[i-1] == ' ' || v[i-1] == '\t') {
+			return v[:i]
 		}
 	}
-	return star
+	return v
 }
 
 // editConfig returns old with the hybrids put first for hosts without
@@ -109,11 +101,15 @@ func hostAppliesToDefault(value string) bool {
 //
 // The first KexAlgorithms value OpenSSH obtains wins. In this file a value
 // applies to the default when it comes before any Host or Match line, or
-// in a Host block whose patterns are "*" plus negations. If such a line
+// in a Host block whose patterns are all a bare "*". If such a line
 // exists, its value is rewritten in place: the hybrids in front of its
 // names, its "^" kept. Otherwise one line is added at the end: as a plain
 // line when the file has no Host or Match line, inside a trailing
-// "Host *" block, or in a new "Host *" block. Named blocks that come
+// "Host *" block, or in a new "Host *" block. A Host line that mixes "*"
+// with any other pattern, negated or not, leaves some hosts out: a
+// KexAlgorithms line inside such a block is refused, and a line added at
+// the end goes into a new "Host *" block that covers the left-out hosts
+// too. Named blocks that come
 // earlier keep winning for their hosts. A Match block, an Include, or a
 // line pqcheck cannot read may still set the default first; the client
 // decides afterwards (Fixer.Apply), not this function.
@@ -133,6 +129,7 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 	}
 
 	inDefault, sawBlock, lastIsStar := true, false, false
+	mixedStar, mixedNeg := false, false
 	indent := ""
 	target := -1
 	for i, l := range lines {
@@ -153,15 +150,54 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 		switch kw {
 		case "host":
 			sawBlock = true
-			inDefault = hostAppliesToDefault(l.text[at:])
-			lastIsStar = inDefault
+			raw := beforeComment(l.text[at:])
+			pats := strings.Fields(raw)
+			if strings.ContainsAny(raw, `"'\\`) {
+				clean := strings.Fields(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
+				allStar := len(clean) > 0
+				for _, f := range clean {
+					if f != "*" {
+						allStar = false
+					}
+				}
+				if allStar {
+					return nil, "", fmt.Errorf("%w: line %d quotes or escapes a Host * pattern", errEdit, i+1)
+				}
+				pats = clean
+			}
+			star, neg, other := false, false, false
+			for _, p := range pats {
+				switch {
+				case p == "*":
+					star = true
+				case strings.HasPrefix(p, "!"):
+					neg = true
+				default:
+					other = true
+				}
+			}
+			switch {
+			case star && !neg && !other:
+				inDefault, lastIsStar, mixedStar, mixedNeg = true, true, false, false
+			case star:
+				inDefault, lastIsStar, mixedStar, mixedNeg = false, false, true, neg && !other
+			default:
+				inDefault, lastIsStar, mixedStar, mixedNeg = false, false, false, false
+			}
 			indent = ""
 		case "match":
 			sawBlock, inDefault, lastIsStar = true, false, false
+			mixedStar, mixedNeg = false, false
 			indent = ""
 		case "kexalgorithms":
 			if inDefault && target < 0 {
 				target = i
+			}
+			if mixedStar && target < 0 {
+				if mixedNeg {
+					return nil, "", fmt.Errorf("%w: line %d sets KexAlgorithms in a negated Host * block, which excludes some hosts from the default", errEdit, i+1)
+				}
+				return nil, "", fmt.Errorf("%w: line %d sets KexAlgorithms in a Host block that mixes \"*\" with other patterns", errEdit, i+1)
 			}
 		}
 		if kw != "host" && kw != "match" && sawBlock {
@@ -186,7 +222,7 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 		caret := ""
 		switch token[0] {
 		case '+', '-':
-			return nil, "", fmt.Errorf("%w: line %d (%s) adds to or removes from the default list; put %s there by hand", errEdit, target+1, strings.TrimSpace(l.text), strings.Join(hybrids, ","))
+			return nil, "", fmt.Errorf("%w: line %d (%s) adds to or removes from the default list; put %s above this line by hand (the first matching KexAlgorithms line wins)", errEdit, target+1, strings.TrimSpace(l.text), kexLine(hybrids))
 		case '^':
 			caret, token = "^", token[1:]
 		}
@@ -232,24 +268,53 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// literalHosts returns the host names of Host lines that hold no pattern
-// character, in file order, each once: the hosts whose own settings
-// Fixer.Apply checks stay as they were.
+// literalHosts returns the host names a config gives in places a check
+// can miss: patterns of Host lines, and the arguments of host and
+// originalhost Match criteria, that hold no pattern character, in file
+// order, each once. A name negated where it appears ("Host * !ad", or the
+// argument "a,!b" or the criterion "!host") is also in negated: such a
+// name can keep an order the default leaves behind.
 func literalHosts(b []byte) (names []string, negated map[string]bool) {
 	negated = map[string]bool{}
+	add := func(p string, neg bool) {
+		p = strings.TrimPrefix(p, "!")
+		if p == "" || strings.ContainsAny(p, "*?!\"'\\,") || !validHost(p) {
+			return
+		}
+		if neg {
+			negated[p] = true
+		}
+		if !contains(names, p) {
+			names = append(names, p)
+		}
+	}
 	for _, l := range splitLines(bytes.TrimPrefix(b, []byte(utf8BOM))) {
 		kw, at, ok := keyword(l.text)
-		if !ok || kw != "host" {
+		if !ok {
 			continue
 		}
-		for _, p := range strings.Fields(l.text[at:]) {
-			if strings.HasPrefix(p, "#") {
-				break
+		raw := beforeComment(l.text[at:])
+		switch kw {
+		case "host":
+			for _, p := range strings.Fields(raw) {
+				add(p, strings.HasPrefix(p, "!"))
 			}
-			if strings.ContainsAny(p, "*?!\"'\\,") || !validHost(p) || contains(names, p) {
-				continue
+		case "match":
+			crit := strings.Fields(raw)
+			for i := 0; i < len(crit); i++ {
+				neg := strings.HasPrefix(crit[i], "!")
+				switch strings.ToLower(strings.TrimPrefix(crit[i], "!")) {
+				case "host", "originalhost":
+					if i+1 < len(crit) {
+						i++
+						for _, p := range strings.Split(crit[i], ",") {
+							add(p, neg || strings.HasPrefix(p, "!"))
+						}
+					}
+				case "localuser", "version":
+					i++
+				}
 			}
-			names = append(names, p)
 		}
 	}
 	return names, negated

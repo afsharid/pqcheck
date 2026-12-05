@@ -599,6 +599,13 @@ What it writes, and where:
   (before any `Host` or `Match` line, or in a `Host *` block), its value
   gets the hybrids in front of its own names, its `^` kept; otherwise one
   line is added at the end (in a trailing `Host *` block, or a new one).
+  Only a `Host` line whose patterns are all a bare `*` counts as a
+  `Host *` block here: a line that mixes `*` with other patterns, such as
+  `Host * !ad`, leaves some hosts out, so a `KexAlgorithms` line inside
+  such a block is not edited and `fix` prints the line to add by hand, as
+  it does for a `Host *` pattern written with quotes or escapes (such as
+  `Host "*"`). A line added at the end opens a new `Host *` block, which
+  covers the hosts a negated block leaves out.
   Named `Host` blocks and their lines stay where they are. A value written
   with `+` or `-`, a quoted keyword, or a pattern in the list is not
   edited; `fix` prints the line to add by hand. Every other byte is kept:
@@ -688,8 +695,12 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
      Microsoft does not document `ReplaceFileW` as atomic.
    A temporary file pqcheck cannot remove is named in a `note` line.
 4. Asks every client that reads the file: it must report reading exactly
-   that file, its audit must be `capable`, and every named host in the
-   file whose order differed from the default must keep its order. If one
+   that file, its audit must be `capable`, and every host the file names
+   (a literal `Host` pattern, a negated one such as `!ad`, or a `host` or
+   `originalhost` `Match` argument) is checked: one whose order differed
+   from the default keeps its order, and one that used the default, such
+   as a host a `Host * !ad` block leaves out, now offers a hybrid exchange
+   first. If one
    check fails, the old file is put back (or the new one and a `.ssh`
    `fix` created are removed), the line to add by hand is printed, and the
    exit code is 1. The client decides, not pqcheck's reading of the file.
