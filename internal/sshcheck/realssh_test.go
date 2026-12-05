@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,73 +24,229 @@ import (
 // Linux, macOS and Windows.
 const requireSSHEnv = "PQCHECK_REQUIRE_SSH"
 
-// TestKnownHostsAgainstRealSSH gives the same known_hosts files to each
-// OpenSSH client found (sshClients) and to pqcheck. No file ssh refuses
-// for the host may give pqcheck protected, and the control files must be
-// accepted by both. ssh runs with no config (-F none), a temporary home
-// and working directory, the test's own known_hosts files, no agent, no
-// identity and no authentication method, against the test's own server
-// on 127.0.0.1, which offers a hybrid and a classical key exchange
-// (OpenSSH 9.2p1 has no hybrid x/crypto runs). Without ssh the test is
-// skipped with a SKIPPED line, which is not a pass; with
-// PQCHECK_REQUIRE_SSH=1 it fails.
-func TestKnownHostsAgainstRealSSH(t *testing.T) {
-	clients := sshClients(t, "comparison")
-	fx := newKHFixture(t, hybrid, ssh.KeyExchangeCurve25519)
-	cases := append(fx.refusedCases(), fx.extraCases()...)
-	cases = append(cases, fx.skRealCases(t)...)
-	cases = append(cases, fx.guardCases()...)
-	cases = append(cases, fx.hkaCases()...)
+// TestKEXRealSSH runs each OpenSSH client found against the same
+// in-process servers pqcheck measures, through the same -F config file,
+// and requires the key exchange `ssh -v` reports ("debug1: kex:
+// algorithm:") to be the one pqcheck's evidence names, byte for byte.
+// pqcheck's Verify runs the same client's `ssh -G`, so both sides see
+// the same KexAlgorithms order, HostName and Port. ssh runs with a
+// temporary home, temporary known_hosts files given only by -o
+// options, BatchMode and no authentication method, against the test's
+// own server on 127.0.0.1. Without a client the test is skipped with a
+// SKIPPED line, which is not a pass; with PQCHECK_REQUIRE_SSH=1 it fails.
+func TestKEXRealSSH(t *testing.T) {
+	clients := sshClients(t, "key exchange comparison")
 	for _, cl := range clients {
 		t.Run(cl.version, func(t *testing.T) {
-			home := t.TempDir()
-			global := filepath.Join(t.TempDir(), "global_known_hosts")
-			if err := os.WriteFile(global, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var refused, controls, wrong int
-			for _, c := range cases {
-				name := c.class + " " + c.name
-				kh := writeCase(t, c)
-				sshVerdict := realSSH(t, fx, c, cl, kh, global, home)
-				f, dials := comparePQ(t, fx, c, kh)
-				t.Logf("%-5s %-55s ssh %-7s pqcheck %-9s dials %d", c.class, c.name, sshVerdict, f.Status, dials)
-				switch {
-				case sshVerdict == "refused" && f.Status == finding.Protected:
-					t.Errorf("%s: ssh never authenticated and pqcheck says protected; evidence %q", name, f.Evidence)
-					wrong++
-				case c.class == "guard" && !c.revoked && (sshVerdict != "accepted" || f.Status != finding.Protected):
-					t.Errorf("%s: control file: ssh %s, pqcheck %s (%q); want both to accept it", name, sshVerdict, f.Status, f.Detail)
-				case c.class == "guard" && c.revoked && sshVerdict != "refused":
-					t.Errorf("%s: ssh %s; want it to refuse the revoked key", name, sshVerdict)
-				case c.class == "SKNUL":
-					if sshVerdict == "accepted" {
-						t.Logf("NOTE: %s authenticated with the NUL-application CA file; logged, not counted", name)
-					}
-					if f.Status != finding.Unknown {
-						t.Errorf("%s: pqcheck %s; want unknown: the file holds a sk CA", name, f.Status)
-					}
-				case c.class == "SKCTL" && (sshVerdict != "accepted" || f.Status != finding.Unknown):
-					t.Errorf("%s: ssh %s, pqcheck %s; want ssh to accept and pqcheck to pay with unknown", name, sshVerdict, f.Status)
-				case c.class == "HKA" && (sshVerdict != "refused" || f.Status != finding.Unknown || dials != 0):
-					t.Errorf("%s: ssh %s, pqcheck %s, dials %d; want ssh to refuse the name and pqcheck to be unknown without a connection", name, sshVerdict, f.Status, dials)
-				case c.class == "HKC" && (sshVerdict != "accepted" || f.Status != finding.Unknown || dials != 0):
-					t.Errorf("%s: ssh %s, pqcheck %s, dials %d; want ssh to accept the literal-star match and pqcheck to pay with unknown without a connection", name, sshVerdict, f.Status, dials)
-				}
-				if sshVerdict == "refused" {
-					refused++
-				}
-				if c.class == "guard" && !c.revoked && sshVerdict == "accepted" && f.Status == finding.Protected {
-					controls++
-				}
-			}
-			if refused == 0 || controls == 0 {
-				t.Errorf("ssh refused %d files and %d control files were accepted by both; want at least one of each", refused, controls)
-			}
-			t.Logf("real-ssh comparison ran against %s (%s): ssh refused %d files, pqcheck said protected for %d of them; %d control files accepted by both",
-				cl.version, cl.bin, refused, wrong, controls)
+			testKEXRealSSH(t, cl)
 		})
 	}
+}
+
+// kexCase is one scenario of the comparison: the key exchanges the test
+// server offers and the config file ssh and pqcheck share. require skips
+// the case when `ssh -Q kex` of the client lacks the named algorithm;
+// connect is false for the cases that must end without a dial.
+type kexCase struct {
+	name    string
+	kex     []string
+	cfg     string
+	require string
+	connect bool
+}
+
+// kexCfgFile writes text as a config file and returns its path.
+func kexCfgFile(t *testing.T, text string) string {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(cfg, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func testKEXRealSSH(t *testing.T, cl sshClient) {
+	t.Helper()
+	home := t.TempDir()
+	dir := t.TempDir()
+	kh := filepath.Join(dir, "known_hosts")
+	global := filepath.Join(dir, "global_known_hosts")
+	for _, p := range []string{kh, global} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := func(port string) string {
+		return "Host target\n  HostName 127.0.0.1\n  Port " + port + "\n"
+	}
+	var port string
+	mkServer := func(kex ...string) *testServer {
+		s := startServer(t, kex...)
+		_, port, _ = net.SplitHostPort(s.addr)
+		return s
+	}
+	cases := []kexCase{
+		// The client's own default order, a server offering the hybrid
+		// and curve25519: 10.x negotiates the hybrid (protected),
+		// clients without it negotiate curve25519-sha256 — unprotected
+		// when nothing hybrid was skipped before it, unknown when it
+		// was (9.2p1 lists sntrup761x25519-sha512@openssh.org first).
+		{name: "default order", kex: []string{hybrid, ssh.KeyExchangeCurve25519}, connect: true},
+		// A classical-only order pins what every client negotiates.
+		{name: "classical only", kex: []string{ssh.KeyExchangeCurve25519, classical},
+			cfg: "  KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256\n", connect: true},
+		// The reversed order: ecdh first.
+		{name: "reversed order", kex: []string{ssh.KeyExchangeCurve25519, classical},
+			cfg: "  KexAlgorithms ecdh-sha2-nistp256,curve25519-sha256\n", connect: true},
+		// An explicit hybrid order, for clients that know it.
+		{name: "explicit hybrid", kex: []string{ssh.KeyExchangeCurve25519, hybrid},
+			cfg: "  KexAlgorithms mlkem768x25519-sha256\n", require: hybrid, connect: true},
+		// A proxy or a host name pqcheck would not dial itself: unknown,
+		// nothing contacted.
+		{name: "proxycommand set", kex: []string{hybrid},
+			cfg: "  ProxyCommand ssh -W %h:%p bastion\n"},
+		{name: "hostname with trailing space", kex: []string{hybrid},
+			cfg: "Host target\n  HostName \"127.0.0.1 \"\n  Port %PORT%\n", connect: false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.require != "" && !clientHasKex(t, cl, c.require) {
+				t.Skipf("%s -Q kex lacks %s", cl.bin, c.require)
+			}
+			s := mkServer(c.kex...)
+			// A cfg starting with "Host " is the whole file (a case needs
+			// a HostName of its own; the first HostName line wins under
+			// ssh config rules). Else the cfg is appended to Host target.
+			text := host(port) + c.cfg
+			if strings.HasPrefix(c.cfg, "Host ") {
+				text = strings.ReplaceAll(c.cfg, "%PORT%", port)
+			}
+			cfg := kexCfgFile(t, text)
+
+			var real string
+			var args []string
+			if c.connect {
+				loopbackOnly(t, "127.0.0.1")
+				args = kexSSHArgs(cfg, kh, global)
+				r := runKHSSH(t, s, cl, args, home)
+				real = realKex(r.out)
+				for until := time.Now().Add(2 * time.Second); s.accepted.Load() == 0 && time.Now().Before(until); {
+					time.Sleep(10 * time.Millisecond)
+				}
+				if real == "" || s.accepted.Load() == 0 {
+					t.Fatalf("ssh printed no negotiated kex or never reached the test server\n%s\n%s",
+						sshDiag(cl, args, r), sshLadder(t, s, cl, args, home))
+				}
+			}
+
+			dials := 0
+			var log bytes.Buffer
+			v := Verifier{Log: &log, SSH: cl.bin, Timeout: 30 * time.Second,
+				Options: Options{ConfigFile: cfg},
+				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dials++
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				}}
+			before := s.accepted.Load()
+			authsBefore := s.auths.Load()
+			f := v.Verify(context.Background(), "target")
+			if f.HostIdentity == "" {
+				t.Errorf("finding %+v carries no host_identity", f)
+			}
+			if n := s.auths.Load() - authsBefore; n != 0 {
+				t.Errorf("pqcheck sent %d authentication requests, want 0", n)
+			}
+			if !c.connect {
+				if f.Status != finding.Unknown || dials != 0 || s.accepted.Load() != before {
+					t.Errorf("status %s, dials %d, evidence %q, detail %q; want unknown and no connection",
+						f.Status, dials, f.Evidence, f.Detail)
+				}
+				return
+			}
+
+			got := pqcheckKEX(t, f)
+			if got != real {
+				t.Errorf("ssh negotiated %q, pqcheck %q (evidence %q)\n%s", real, got, f.Evidence, sshDiag(cl, args, sshRun{}))
+			}
+			c2, err := Resolve(context.Background(), cl.bin, "target", Options{ConfigFile: cfg})
+			if err != nil {
+				t.Fatalf("ssh -G: %v", err)
+			}
+			if want := expectKEXStatus(t, c2, real); f.Status != want {
+				t.Errorf("status %s, want %s (negotiated %s, evidence %q)", f.Status, want, real, f.Evidence)
+			}
+			if dials != 1 {
+				t.Errorf("pqcheck dialed %d times, want 1", dials)
+			}
+			t.Logf("real-ssh KEX comparison %s: ssh negotiated %s, pqcheck %s (%s)", c.name, real, f.Status, f.Evidence)
+		})
+	}
+	t.Logf("real-ssh KEX comparison ran against %s (%s)", cl.version, cl.bin)
+}
+
+// realKex returns the key exchange `ssh -v` reports negotiating, or "".
+func realKex(out []byte) string {
+	for _, l := range strings.Split(string(out), "\n") {
+		if n, ok := strings.CutPrefix(strings.TrimRight(l, "\r"), "debug1: kex: algorithm: "); ok {
+			return n
+		}
+	}
+	return ""
+}
+
+// pqcheckKEX returns the key exchange the finding's evidence names.
+func pqcheckKEX(t *testing.T, f finding.Finding) string {
+	t.Helper()
+	neg, _, _ := strings.Cut(f.Evidence, ";")
+	if !strings.HasPrefix(neg, "negotiated ") {
+		t.Fatalf("evidence %q does not start \"negotiated \"", f.Evidence)
+	}
+	return strings.TrimPrefix(neg, "negotiated ")
+}
+
+// expectKEXStatus derives the status the comparison wants from the client
+// order c and the algorithm real ssh negotiated: protected when it is
+// hybrid and only runnable names come before it, unprotected when it is
+// classical and every skipped name before it is classical or GSSAPIKeyExchange
+// is unset-or-no, unknown otherwise.
+func expectKEXStatus(t *testing.T, c Client, x string) finding.Status {
+	t.Helper()
+	idx := slices.Index(c.Kex, x)
+	if idx < 0 {
+		t.Fatalf("negotiated %q is not in the client order %q", x, c.Kex)
+	}
+	var skipped []string
+	for _, k := range c.Kex[:idx] {
+		if !runnable(k) {
+			skipped = append(skipped, k)
+		}
+	}
+	if len(skipped) > 0 {
+		if KindOf(x) == Classical && !slices.ContainsFunc(skipped, func(s string) bool { return KindOf(s) != Classical }) {
+			return finding.Unprotected
+		}
+		return finding.Unknown
+	}
+	switch KindOf(x) {
+	case Hybrid:
+		if gssapiKEXSet(c.GSSAPIKeyExchange) {
+			return finding.Unknown
+		}
+		return finding.Protected
+	case Classical:
+		return finding.Unprotected
+	}
+	return finding.Unknown
+}
+
+// clientHasKex reports whether `ssh -Q kex` of the client lists name.
+func clientHasKex(t *testing.T, cl sshClient, name string) bool {
+	t.Helper()
+	out, err := exec.Command(cl.bin, "-Q", "kex").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s -Q kex: %v\n%s", cl.bin, err, out)
+	}
+	return slices.Contains(strings.Fields(string(out)), name)
 }
 
 // sshClient is an OpenSSH client binary and the line its -V prints.
@@ -155,43 +312,6 @@ next:
 	return clients
 }
 
-// extraCases are files with a NUL or a CR, which only the rule reads;
-// ssh's verdict on them is logged and checked against pqcheck.
-func (fx khFixture) extraCases() []khCase {
-	h := "[*]:" + fx.port
-	ok := h + " " + fx.key
-	var cs khCases
-	cs.add("NUL", "NUL in a comment", "# a\x00b\n"+ok+"\n", 1)
-	cs.add("NUL", "NUL before a negation", ok+"\n"+h+"\x00,!* "+fx.key+"\n", 2)
-	cs.add("CR", "leading CR, lower case", "# comment\n\r#,"+ok+"\n", 2)
-	return cs
-}
-
-// skRealCases are the @cert-authority lines of the sk CAs in
-// knownhostssk_test.go, run against their own certificate servers. The
-// CA whose application is "ssh:\x00x" reads "ssh:" to OpenSSH (sshkey.c
-// sshkey_deserialize_sk) and "ssh:\x00x" to x/crypto, so ssh answers
-// "invalid certificate signing key" and never authenticates while
-// pqcheck calls the file unknown; the "ssh:" CA both read alike is the
-// cost class: ssh accepts, pqcheck pays with unknown, and it does not
-// count among the controls both accept. A client that authenticates
-// with the NUL file is reported, not forced.
-func (fx khFixture) skRealCases(t *testing.T) []khCase {
-	t.Helper()
-	var cs []khCase
-	for _, tc := range []struct{ class, app string }{
-		{"SKNUL", "ssh:\x00x"},
-		{"SKCTL", "ssh:"},
-	} {
-		fx2, ca := skCAFixture(t, fx, tc.app, hybrid, ssh.KeyExchangeCurve25519)
-		c := khCase{class: tc.class, name: `sk CA, application ` + fmt.Sprintf("%q", tc.app), line: 1,
-			host: "127.0.0.1", cert: true, srv: fx2.cs,
-			content: "@cert-authority [127.0.0.1]:" + fx2.cport + " " + ca + "\n"}
-		cs = append(cs, c)
-	}
-	return cs
-}
-
 // sshPath is path as the ssh command line gets it. OpenSSH splits option
 // values on its own and reads a backslash as an escape, so on Windows the
 // path's backslashes become slashes, which both the Win32 client and the
@@ -200,21 +320,16 @@ func sshPath(path string) string {
 	return filepath.ToSlash(path)
 }
 
-// sshArgs is the command line for ssh as user probe to host on port, with
-// the known_hosts files kh and global and the StrictHostKeyChecking value
-// strict, then the extra options, then the config file cfg ("none" for
-// the comparison's isolation, or a file holding the case's HostKeyAlias:
-// "-o HostKeyAlias=my alias" does not parse and a "*" in the argument can
-// be globbed by a Windows shell, so the name goes in a quoted line of a
-// file), then the remote command true. The isolation -o options come
-// before -F; the file holds only HostKeyAlias.
-func sshArgs(host, port, kh, global, strict, cfg string, extra ...string) []string {
-	args := []string{"-T", "-p", port,
+// kexSSHArgs is the command line for `ssh -v` as user probe to target
+// through the config file cfg: the temporary known_hosts files by -o
+// only, BatchMode and no authentication method, then target and the
+// remote command true.
+func kexSSHArgs(cfg, kh, global string) []string {
+	return []string{"-v", "-T",
 		"-o", "UserKnownHostsFile=" + sshPath(kh),
 		"-o", "GlobalKnownHostsFile=" + sshPath(global),
-		"-o", "StrictHostKeyChecking=" + strict,
+		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "BatchMode=yes",
-		"-o", "UpdateHostKeys=no",
 		"-o", "IdentityAgent=none",
 		"-o", "IdentitiesOnly=yes",
 		"-o", "IdentityFile=none",
@@ -226,11 +341,7 @@ func sshArgs(host, port, kh, global, strict, cfg string, extra ...string) []stri
 		"-o", "ControlPath=none",
 		"-o", "ConnectTimeout=10",
 		"-o", "AddressFamily=inet",
-	}
-	for _, o := range extra {
-		args = append(args, "-o", o)
-	}
-	return append(args, "-F", sshPath(cfg), "-l", "probe", host, "true")
+		"-F", sshPath(cfg), "-l", "probe", "target", "true"}
 }
 
 // sshEnv is the environment ssh runs with: HOME set to home and PATH. On
@@ -403,9 +514,10 @@ func TestSSHLadder(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 3\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fx := newKHFixture(t, hybrid)
-	d := sshLadder(t, fx.s, sshClient{bin: bin, version: "OpenSSH_fake"},
-		[]string{"-p", fx.port, "localhost", "true"}, t.TempDir())
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	d := sshLadder(t, s, sshClient{bin: bin, version: "OpenSSH_fake"},
+		[]string{"-p", port, "localhost", "true"}, t.TempDir())
 	if !strings.Contains(d, "exit 3") {
 		t.Fatalf("the ladder lost the exit status: %s", d)
 	}
@@ -425,9 +537,10 @@ func TestSSHLadderNamesVariableNameOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("NEED_ONE", "canary-secret-1")
-	fx := newKHFixture(t, hybrid)
-	d := sshLadder(t, fx.s, sshClient{bin: bin, version: "OpenSSH_fake"},
-		[]string{"-p", fx.port, "localhost", "true"}, t.TempDir())
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	d := sshLadder(t, s, sshClient{bin: bin, version: "OpenSSH_fake"},
+		[]string{"-p", port, "localhost", "true"}, t.TempDir())
 	if strings.Contains(d, "canary-secret-1") {
 		t.Fatalf("the ladder printed the variable's value: %s", d)
 	}
@@ -451,9 +564,10 @@ func TestSSHLadderNamesNoVariable(t *testing.T) {
 	t.Setenv("NEED_A", "1")
 	t.Setenv("NEED_B", "1")
 	t.Setenv("ZZZ_SECRET", "canary-secret-2")
-	fx := newKHFixture(t, hybrid)
-	d := sshLadder(t, fx.s, sshClient{bin: bin, version: "OpenSSH_fake"},
-		[]string{"-p", fx.port, "localhost", "true"}, t.TempDir())
+	s := startServer(t, hybrid)
+	_, port, _ := net.SplitHostPort(s.addr)
+	d := sshLadder(t, s, sshClient{bin: bin, version: "OpenSSH_fake"},
+		[]string{"-p", port, "localhost", "true"}, t.TempDir())
 	for _, s := range []string{"is the variable the client needs", "NEED_A", "NEED_B", "ZZZ_SECRET", "canary-secret-2"} {
 		if strings.Contains(d, s) {
 			t.Fatalf("the ladder printed %q: %s", s, d)
@@ -462,11 +576,8 @@ func TestSSHLadderNamesNoVariable(t *testing.T) {
 }
 
 // loopbackOnly fails the test when host is not a loopback address and
-// does not resolve to loopback addresses only: the name on the command
-// line is what ssh looks up in known_hosts (OpenSSH uses it, whatever
-// Hostname says — so there is no option that pins the connection without
-// changing the lookup), and before ssh runs the test must know it cannot
-// reach anything but the test server.
+// does not resolve to loopback addresses only: before ssh runs the test
+// must know it cannot reach anything but the test server.
 func loopbackOnly(t *testing.T, host string) {
 	t.Helper()
 	if ip := net.ParseIP(host); ip != nil {
@@ -482,109 +593,6 @@ func loopbackOnly(t *testing.T, host string) {
 	for _, a := range addrs {
 		if net.ParseIP(a) == nil || !net.ParseIP(a).IsLoopback() {
 			t.Fatalf("%q resolves to %v, not only loopback addresses; the comparison cannot run ssh", host, addrs)
-		}
-	}
-}
-
-// realSSH runs client cl for case c with the known_hosts file kh and says
-// whether it went on to authenticate ("accepted") or did not ("refused":
-// it connected but never reached authentication, whatever message it
-// printed). A run the test server saw no connection from is not a
-// refusal; it is a broken run and fails the test with the full
-// diagnostics.
-func realSSH(t *testing.T, fx khFixture, c khCase, cl sshClient, kh, global, home string) string {
-	t.Helper()
-	s, port := fx.server(c)
-	loopbackOnly(t, c.host)
-	cfg := "none"
-	if c.alias != "" {
-		cfg = filepath.Join(t.TempDir(), "ssh_config")
-		if err := os.WriteFile(cfg, []byte("HostKeyAlias \""+c.alias+"\"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	args := sshArgs(c.host, port, kh, global, "yes", cfg)
-	before := s.accepted.Load()
-	r := runKHSSH(t, s, cl, args, home)
-	if r.authed {
-		return "accepted"
-	}
-	// The accept counter moves on the server's goroutine; give it a
-	// moment before declaring the run never connected.
-	for until := time.Now().Add(2 * time.Second); s.accepted.Load() == before && time.Now().Before(until); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if s.accepted.Load() > before {
-		return "refused"
-	}
-	t.Fatalf("%s %s: ssh never reached the test server, which is not a refusal\n%s\n%s",
-		c.class, c.name, sshDiag(cl, args, r), sshLadder(t, s, cl, args, home))
-	return ""
-}
-
-// comparePQ verifies case c with pqcheck, every dial going to the case's
-// server, and checks that pqcheck sent no authentication request.
-func comparePQ(t *testing.T, fx khFixture, c khCase, kh string) (finding.Finding, int) {
-	t.Helper()
-	s, _ := fx.server(c)
-	dials := 0
-	v := Verifier{Log: &bytes.Buffer{}, Timeout: 5 * time.Second,
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			dials++
-			return (&net.Dialer{}).DialContext(ctx, network, s.addr)
-		}}
-	before := s.auths.Load()
-	f := v.VerifyClient(context.Background(), "test-host", fx.client(c, kh))
-	if n := s.auths.Load() - before; n != 0 {
-		t.Errorf("%s %s: pqcheck sent %d authentication requests, want 0", c.class, c.name, n)
-	}
-	return f, dials
-}
-
-// TestKnownHostsRealSSHWrites lets each OpenSSH client found write the
-// host's entry itself into an empty known_hosts file, with
-// StrictHostKeyChecking=accept-new, once plain and once with
-// HashKnownHosts=yes, against the test's own server on 127.0.0.1. The
-// rule (khBadLine) must accept the bytes ssh wrote and pqcheck must say
-// protected with that file. ssh runs with the comparison's isolation
-// options; the skip rules are the comparison's.
-func TestKnownHostsRealSSHWrites(t *testing.T) {
-	clients := sshClients(t, "written known_hosts test")
-	fx := newKHFixture(t, hybrid, ssh.KeyExchangeCurve25519)
-	c := khCase{class: "written", host: "127.0.0.1"}
-	for _, cl := range clients {
-		for _, hashed := range []string{"no", "yes"} {
-			c.name = "HashKnownHosts=" + hashed
-			t.Run(cl.version+"/"+c.name, func(t *testing.T) {
-				home := t.TempDir()
-				dir := t.TempDir()
-				kh := filepath.Join(dir, "known_hosts")
-				global := filepath.Join(dir, "global_known_hosts")
-				for _, f := range []string{kh, global} {
-					if err := os.WriteFile(f, nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				loopbackOnly(t, c.host)
-				args := sshArgs(c.host, fx.port, kh, global, "accept-new", "none", "HashKnownHosts="+hashed)
-				r := runKHSSH(t, fx.s, cl, args, home)
-				data, err := os.ReadFile(kh)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !r.authed || len(data) == 0 {
-					t.Fatalf("ssh wrote %q and authenticated: %v\n%s\n%s", data, r.authed, sshDiag(cl, args, r), sshLadder(t, fx.s, cl, args, home))
-				}
-				if n, why := khBadLine(data); n != 0 {
-					t.Fatalf("the rule refuses line %d of the file ssh wrote (%s): %q", n, why, data)
-				}
-				f, dials := comparePQ(t, fx, c, kh)
-				if f.Status != finding.Protected {
-					t.Errorf("pqcheck %s (%q, dials %d) with the file ssh wrote: %q", f.Status, f.Detail, dials, data)
-				}
-				t.Logf("real-ssh written known_hosts: %s (%s) %s wrote %q; rule accepts it, pqcheck %s",
-					cl.version, cl.bin, c.name, data, f.Status)
-			})
 		}
 	}
 }

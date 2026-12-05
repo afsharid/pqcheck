@@ -71,9 +71,10 @@ func flag(args []string, name string) string {
 	return ""
 }
 
-// realSSHTests returns the real-ssh known_hosts tests in internal/sshcheck:
-// the Test functions whose name starts with TestKnownHosts and holds RealSSH.
-// It also returns every Test function name in the package.
+// realSSHTests returns the real-ssh key exchange comparison tests in
+// internal/sshcheck: the Test functions whose name starts with TestKEX
+// and holds RealSSH. It also returns every Test function name in the
+// package.
 func realSSHTests(t *testing.T) (real, all []string) {
 	t.Helper()
 	files, err := filepath.Glob(repoFile(t, filepath.Join("internal", "sshcheck", "*_test.go")))
@@ -84,7 +85,7 @@ func realSSHTests(t *testing.T) (real, all []string) {
 	for _, f := range files {
 		for _, m := range re.FindAllStringSubmatch(readText(t, f), -1) {
 			all = append(all, m[1])
-			if strings.HasPrefix(m[1], "TestKnownHosts") && strings.Contains(m[1], "RealSSH") {
+			if strings.HasPrefix(m[1], "TestKEX") && strings.Contains(m[1], "RealSSH") {
 				real = append(real, m[1])
 			}
 		}
@@ -93,7 +94,7 @@ func realSSHTests(t *testing.T) (real, all []string) {
 	return real, all
 }
 
-const skipLine = "    knownhostsrealssh_test.go:40: SKIPPED: the real-ssh comparison did not run: no OpenSSH client"
+const skipLine = "    realssh_test.go:30: SKIPPED: the real-ssh key exchange comparison did not run: no OpenSSH client"
 
 // TestMakeTestShowsRealSSHSkip: go test without -v prints only "ok" for a
 // package, so a skipped real-ssh comparison looked like a pass in make
@@ -104,7 +105,7 @@ func TestMakeTestShowsRealSSHSkip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake go is a sh script; Windows runs the AGENTS.md fallback, not make")
 	}
-	out, err, calls := makeTest(t, "=== RUN   TestKnownHostsAgainstRealSSH\n"+skipLine+"\n--- SKIP: TestKnownHostsAgainstRealSSH (0.00s)\nPASS", "0")
+	out, err, calls := makeTest(t, "=== RUN   TestKEXRealSSH\n"+skipLine+"\n--- SKIP: TestKEXRealSSH (0.00s)\nPASS", "0")
 	if err != nil {
 		t.Fatalf("make test: %v\n%s", err, out)
 	}
@@ -131,7 +132,7 @@ func TestMakeTestShowsRealSSHSkip(t *testing.T) {
 	}
 	want, all := realSSHTests(t)
 	if len(want) == 0 {
-		t.Fatal("no real-ssh known_hosts test found")
+		t.Fatal("no real-ssh KEX comparison test found")
 	}
 	var got []string
 	for _, n := range all {
@@ -152,12 +153,12 @@ func TestMakeTestRealSSHFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake go is a sh script; Windows runs the AGENTS.md fallback, not make")
 	}
-	fail := "    knownhostsrealssh_test.go:99: ssh neither refused nor authenticated\nFAIL"
+	fail := "    realssh_test.go:99: ssh negotiated a different key exchange\nFAIL"
 	out, err, _ := makeTest(t, fail, "1")
 	if err == nil {
 		t.Errorf("make test passed with a failing real-ssh test:\n%s", out)
 	}
-	if !strings.Contains(out, "ssh neither refused nor authenticated") {
+	if !strings.Contains(out, "ssh negotiated a different key exchange") {
 		t.Errorf("the failing test's output is not shown:\n%s", out)
 	}
 	out, err, _ = makeTest(t, "PASS", "0")
