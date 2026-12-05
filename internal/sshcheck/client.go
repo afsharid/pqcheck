@@ -45,6 +45,10 @@ type Client struct {
 	GSSAPIKeyExchange string   // gssapikeyexchange, a Debian patch; "" if absent
 	BindAddress       string   // bindaddress, "" if absent
 	BindInterface     string   // bindinterface, "" if absent
+	// DuplicateKeys names each `ssh -G` key pqcheck reads once that the
+	// output repeated, and both of proxyjump and proxycommand when both
+	// appear.
+	DuplicateKeys []string
 	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
 	// of Git for Windows' ssh (scanner.localPath).
 	sshPath string

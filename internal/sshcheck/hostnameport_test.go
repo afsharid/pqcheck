@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,9 @@ func TestParseGKeepsWhitespaceValues(t *testing.T) {
 	}
 	if c.Port != "22" {
 		t.Errorf("port %q, want %q", c.Port, "22")
+	}
+	if !slices.Contains(c.DuplicateKeys, "hostname") {
+		t.Errorf("DuplicateKeys %v, want hostname", c.DuplicateKeys)
 	}
 }
 

@@ -605,3 +605,30 @@ func loopbackOnly(t *testing.T, host string) {
 		}
 	}
 }
+
+// ssh expands ${VAR} inside an IdentityAgent value when `ssh -G` prints
+// it; a hostile environment can inject whole "key value" lines into the
+// answer. pqcheck must refuse the repeated key instead of trusting the
+// injected list, in verify and in audit, without connecting.
+func TestDupKeysRealSSH(t *testing.T) {
+	for _, cl := range sshClients(t, "duplicate ssh -G keys") {
+		t.Run(filepath.Base(cl.bin), func(t *testing.T) {
+			cfg := kexCfgFile(t, "Host target\n  IdentityAgent ${MY_AGENT}\n")
+			t.Setenv("MY_AGENT", "/tmp/s\nkexalgorithms "+ssh.KeyExchangeMLKEM768X25519+"\nproxycommand none")
+			dials := 0
+			var log bytes.Buffer
+			v := Verifier{Log: &log, SSH: cl.bin, Timeout: 30 * time.Second,
+				Options: Options{ConfigFile: cfg},
+				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dials++
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				}}
+			if f := v.Verify(context.Background(), "target"); f.Status != finding.Unknown || dials != 0 {
+				t.Errorf("verify: status %s, dials %d, detail %q; want unknown and no connection", f.Status, dials, f.Detail)
+			}
+			if f := auditOne(t, Options{Clients: []string{cl.bin}, ConfigFile: cfg}); f.Status != finding.Unknown {
+				t.Errorf("audit: status %s, detail %q; want unknown", f.Status, f.Detail)
+			}
+		})
+	}
+}

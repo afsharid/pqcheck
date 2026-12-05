@@ -120,6 +120,7 @@ func TestDefaultKnownHosts(t *testing.T) {
 		"userknownhostsfile /a b/.ssh/known_hosts\n",
 		"userknownhostsfile /a b/.ssh/known_hosts /a b/.ssh/known_hosts3\n",
 		"userknownhostsfile /a\tb/.ssh/known_hosts\n",
+		"userknownhostsfile /a/known_hosts\nuserknownhostsfile /b/known_hosts\n",
 	} {
 		if got, err := defaultKnownHosts(out); err == nil {
 			t.Errorf("%q: got %q, want an error", out, got)
