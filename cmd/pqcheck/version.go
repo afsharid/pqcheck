@@ -34,7 +34,7 @@ func printVersion(args []string, stdout, stderr io.Writer) int {
 	}
 	info, _ := debug.ReadBuildInfo()
 	if _, err := io.WriteString(stdout, versionLine(version, info, runtime.Version(), runtime.GOOS, runtime.GOARCH)); err != nil {
-		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		writeFailed(stderr, err)
 		return report.ExitUsage
 	}
 	return 0

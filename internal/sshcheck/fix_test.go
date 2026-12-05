@@ -30,6 +30,7 @@ type fakeClient struct {
 	list  []string // ssh -Q kex
 	deflt []string // order without any config
 	fnone string   // ssh -F none -G: "" works, "fail" exits 255, "noline" prints no kexalgorithms
+	spell func(string) string
 }
 
 func (fc *fakeClient) userConfig() string {
@@ -126,6 +127,10 @@ func (fc *fakeClient) run(args ...string) (string, string, error) {
 	}
 	e := fakeRelease
 	for _, f := range files {
+		if fc.spell != nil {
+			e += readPrefix + fc.spell(f) + "\n"
+			continue
+		}
 		e += readPrefix + filepath.ToSlash(f) + "\n"
 	}
 	return "kexalgorithms " + strings.Join(kex, ",") + "\n", e, nil
@@ -271,7 +276,7 @@ func TestFixFakeModes(t *testing.T) {
 	if code := fx2.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("exit %d\n%s", code, out2)
 	}
-	baks, _ := filepath.Glob(filepath.Join(home2, ".ssh", backupDir, "*.bak"))
+	baks := listDir(t, filepath.Join(home2, ".ssh", backupDir), func(n string) bool { return strings.HasSuffix(n, ".bak") })
 	for _, p := range append(baks, cfg) {
 		if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
 			t.Errorf("%s mode %v", p, fi.Mode())
@@ -437,8 +442,10 @@ func TestFixFakeUndoChain(t *testing.T) {
 		t.Fatalf("apply: %d\n%s", code, out)
 	}
 	first, _ := os.ReadFile(cfg)
-	// Make it classical again by hand, then apply a second time.
-	second := strings.Replace(string(first), "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,", "KexAlgorithms ", 1)
+	// Make it classical again by hand, then apply a second time. The hand
+	// edit also adds a comment, so it is neither what apply 1 wrote nor
+	// the original (a file with the original's bytes is already undone).
+	second := strings.Replace(string(first), "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,", "KexAlgorithms ", 1) + "# by hand\n"
 	writeCfg(t, home, second)
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("apply 2: %d\n%s", code, out)

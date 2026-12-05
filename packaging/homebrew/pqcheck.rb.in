@@ -2,6 +2,7 @@ class Pqcheck < Formula
   desc "Checks this computer's protection against harvest-now, decrypt-later attacks"
   homepage "https://github.com/afsharid/pqcheck"
   url "@SOURCE_URL@"
+  version "@VERSION@"
   sha256 "@SOURCE_SHA256@"
   license "Apache-2.0"
 

@@ -192,6 +192,30 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - Windows' own OpenSSH runs `Match exec` with `system(cmd)` and ignores
   `SHELL`: see "Win32-OpenSSH" below. pqcheck therefore scans the config files
   for `Match ... exec` before it runs `ssh -G`, on every system.
+- pqcheck runs ssh only with `-V`, `-Q kex` and `-G` (round U, U4). At
+  OpenSSH `V_10_2_P1`
+  ([ssh.c L949-L952](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L949-L952),
+  [L837](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L837),
+  [L887](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L887),
+  [L1660-L1662](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1660-L1662))
+  `-V` prints the version and calls `exit(0)`, `-Q` prints its list and
+  calls `exit(0)`, and `-G` calls `dump_client_config` and `exit(0)` before
+  `ssh_connect` (L1723). Observed 2026-12-04 in `golang:1.27`
+  (`OpenSSH_10.0p2 Debian-7+deb13u4`, `--network none`, a fake `HOME`): with
+  a config holding `ProxyCommand touch /tmp/P`, `LocalCommand touch /tmp/L`,
+  `PermitLocalCommand yes` and `KnownHostsCommand /usr/bin/touch /tmp/K`,
+  `ssh -V`, `ssh -F cfg -Q kex`, `ssh -F cfg -v -G h` and `ssh -F cfg -G h`
+  each exit 0, `-G` prints `proxycommand touch /tmp/P`, and none of the three
+  files exists afterwards; with `ProxyJump x`, `ssh -F cfg -v -G h` exits 0
+  and prints `proxyjump x`. pqcheck's tests replace ssh with `fakeSSHRaw`,
+  which fails a test that runs ssh with none of the three.
+- Stopping ssh (round S, S4; `go doc os/exec.Cmd`, go1.27.4, read
+  2026-12-04): "By default, CommandContext sets Cancel to call the Kill
+  method on the command's Process", and after `WaitDelay` a child that has
+  not exited "will be terminated using os.Process.Kill", then the pipes are
+  closed. Both act on ssh's own process only; `runSSH` sets no process
+  group. `TestRunSSHWaitDelay` (POSIX) observes a grandchild that a fake
+  ssh started still running after `runSSH` returned.
 
 ### Win32-OpenSSH (read 2026-12-03)
 
@@ -324,6 +348,30 @@ https://github.com/afsharid/pqcheck/actions/runs/47111717374
   authentication (`ssh/handshake.go` `client()`, lines 829-850;
   `ssh/client.go` `clientHandshake`, lines 122-143). The callback receives no
   algorithm names.
+- `Config.SetDefaults` drops a configured `KeyExchanges` name with no
+  `kexAlgoMap` entry before it reaches KEXINIT (`ssh/common.go` lines
+  575-584). Under `GODEBUG=fips140=on` the map registers only
+  `mlkem768x25519-sha256` and the ECDH groups (`ssh/kex.go` `init`, lines
+  407-417), so `curve25519-sha256` never reaches the wire even when the
+  client lists it first — while `SupportedAlgorithms()` still names it,
+  being a static list. Measured 2026-12-05 in
+  `TestVerifyFIPSDropsPreferredClassical` (go1.27.4): a pqcheck client
+  preferring `curve25519-sha256` negotiated `mlkem768x25519-sha256`.
+- v0.59.0 implements pure ML-DSA host keys `ssh-mldsa-44`,
+  `ssh-mldsa-65`, `ssh-mldsa-87` (`ssh/mldsa.go`, build-tagged
+  `go1.27 && !fips140v1.0` — absent under Go 1.26 or a `fips140v1.0`
+  toolchain, `ssh/mldsa_unsupported.go`; `ssh/keys.go` lines 52-56) and
+  certificates `ssh-mldsa-{44,65,87}-cert-v01@golang.org`
+  (`ssh/certs.go` lines 41-43). OpenSSH 10.6p1 (`V_10_6_P1`) and 10.6p2
+  (`V_10_6_P2`) implement only the hybrid `ssh-mldsa44-ed25519` and
+  `ssh-mldsa44-ed25519-cert` — `myproposal.h` lines 53, 63 and 97 and
+  `sshkey.c` lines 96-97 at
+  [V_10_6_P2](https://raw.githubusercontent.com/openssh/openssh-portable/V_10_6_P2/myproposal.h).
+  The claim "OpenSSH 10.6's new host key is unsupported by
+  x/crypto@v0.59.0" still holds, but `ssh-mldsa44-ed25519` is last in
+  `KEX_DEFAULT_PK_ALG`, so a 10.6 server also offers classical keys and
+  the key-exchange observation under review 1 is unaffected; only an
+  endpoint whose sole host key is `ssh-mldsa44-ed25519` ends `unknown`.
 - A key exchange mismatch returns `*AlgorithmNegotiationError` with `What`
   `"key exchange"` and `RequestedAlgorithms` set to the server's list
   (`ssh/common.go` `findCommon`, lines 397-419).
@@ -333,7 +381,9 @@ https://github.com/afsharid/pqcheck/actions/runs/47111717374
   `New` fails on a file it cannot open (line 447).
 - Live check, 2026-12-03, `pqcheck verify ssh github.com` with this Mac's
   config: `negotiated ecdh-sha2-nistp256; host key ssh-ed25519
-  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`.
+  SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU` (the evidence form
+  before review 1; today it is `negotiated ecdh-sha2-nistp256` plus an
+  `identity` line, see "verify ssh checks the key exchange only").
   `ssh -v -o KexAlgorithms=sntrup761x25519-sha512` to github.com printed
   `kex: algorithm: sntrup761x25519-sha512`, so github.com offers sntrup.
 
@@ -353,7 +403,10 @@ Debian GNU/Linux 13 (trixie), go1.27.4.
 - `pqcheck verify ssh github.com` there: `negotiated mlkem768x25519-sha256;
   host key ssh-ed25519 SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`;
   `unknown` with no known_hosts file, `protected` after writing GitHub's
-  ed25519 key to `~/.ssh/known_hosts` in the container.
+  ed25519 key to `~/.ssh/known_hosts` in the container — the behaviour
+  before review 1; since then the result is `protected` on that evidence
+  whatever known_hosts holds, and the `identity` line says the host key
+  was not checked (see "verify ssh checks the key exchange only").
 
 ### CI runners (run 47117108039, 2026-12-03, commit 3053c4f)
 
@@ -1256,9 +1309,767 @@ user, `TestClientHomeRealSSH` logged
 passed on both images. A Windows home with a space was not seen on a real
 runner; `TestDefaultKnownHosts` checks the string form only.
 
-Not changed: `verify` still splits `userknownhostsfile` on white space
-(`ParseG`), so with such a home it finds no known_hosts file and reports
-the host key as not checked, never as checked.
+`verify` (review 1, item 8; round U, U1): `ssh -G` prints each
+known_hosts list on one line, a space before every path and no quoting
+(`dump_cfg_strarray_oneline`,
+[readconf.c L3604-L3614](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L3604-L3614)
+and [L3769-L3770](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L3769-L3770) at V_10_2_P1). A path
+with a space therefore cannot be told from two paths: `"/a b/k"` and
+`/a b/k` print alike. A relative path is opened as it is, so relative to
+ssh's working directory: `ssh.c` only expands `~` and `%` tokens in
+`UserKnownHostsFile`
+([ssh.c L1583-L1594](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1583-L1594)), and every listed file
+goes to `load_hostkeys`
+([sshconnect.c L1013-L1016](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect.c#L1013-L1016)), which calls
+`fopen(path, "r")` and skips a file it cannot open
+([hostfile.c L286-L296](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L286-L296)). The default lists
+are `~/.ssh/known_hosts ~/.ssh/known_hosts2` and
+`<SSHDIR>/ssh_known_hosts <SSHDIR>/ssh_known_hosts2`
+([readconf.c L2911-L2931](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L2911-L2931); `pathnames.h`
+L29-L31 and L80-L82). Observed 2026-12-04 with `OpenSSH_10.0p2` in
+Docker `golang:1.27` (`--network none`): `UserKnownHostsFile "/x/a  b/k"
+/m rel` and `GlobalKnownHostsFile` with a tab in a quoted path print as
+`userknownhostsfile /x/a  b/k /m rel` and `globalknownhostsfile /g<TAB>t/ssh_known_hosts`
+(`od -c`): the run of spaces and the tab are printed as they are.
+
+Observed 2026-12-04 with `OpenSSH_9.2p1` in Docker
+`buildpack-deps:bookworm-scm` (`--network none`), for a user whose home is
+`/home/Jane Doe`: `ssh -F none -G t` prints
+
+```
+globalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2
+userknownhostsfile /home/Jane Doe/.ssh/known_hosts /home/Jane Doe/.ssh/known_hosts2
+```
+
+and a config holding
+`UserKnownHostsFile "/home/Jane Doe/.ssh/known_hosts" /home/Jane Doe/.ssh/known_hosts2`
+prints the same `userknownhostsfile` line byte for byte, though ssh then
+reads `/home/Jane Doe/.ssh/known_hosts`, `/home/Jane` and the relative
+`Doe/.ssh/known_hosts2`. `UserKnownHostsFile /tmp/kh "/tmp/d/a /revoked"`
+prints `userknownhostsfile /tmp/kh /tmp/d/a /revoked`. The printed value
+alone therefore cannot tell the default pair from a config line that
+imitates it, nor one path with a space from two paths.
+
+pqcheck's rule (round W, W2; `knownHostsFiles` and `knownHostsEntry`,
+`internal/sshcheck/verify.go`; the scan in `scanner.file`,
+`internal/sshcheck/client.go`), for the user and the global list apart:
+
+- Proven default. `Resolve`'s scan reads every config file ssh reads (the
+  roots, their `Include` files and any file `cover` finds in `ssh -v`).
+  When no line in them has a normalized form starting with
+  `userknownhostsfile` (`globalknownhostsfile`), with the normalization of
+  `scanner.line` (every quote and backslash deleted, lowercased, leading
+  space, tab, CR and `=` trimmed; a `#` line does not count; any line in
+  any `Host` or `Match` block or `Include` file counts), and pqcheck
+  passes no such option itself, the printed value is OpenSSH's built-in
+  default. If it is then exactly `P P2` with the last element of `P`
+  `known_hosts` (`ssh_known_hosts`), the files are `P` and `P2`; nothing
+  is `Lstat`ed to guess. Without the scan (`skipPrescan`) there is no
+  proof.
+- Otherwise the value is split at each single space. Every part must start
+  a path (`~`, `/`; on Windows also a drive path, `\`, `__PROGRAMDATA__`)
+  and map to an absolute path, there must be at most 64 parts, and every
+  join of two or more adjacent parts must `Lstat` as not existing. A join
+  that exists, that `Lstat` fails on with another error, or that cannot
+  be mapped makes the result `unknown` before any connection, as does a
+  part that does not start a path. The parts are then the files.
+- In both cases a file that is not there is skipped, as ssh skips it, and
+  one that is there must be a regular file pqcheck can open; otherwise
+  `unknown`. A relative path is never opened, read or `Lstat`ed. White
+  space other than one space between parts, `~user` and a path pqcheck
+  cannot map make the result `unknown`.
+- Cost: a path with a space set in a config file is `unknown` even when it
+  is one existing file, since `"<d>/a b/known_hosts"` prints as `<d>/a` and
+  `b/known_hosts` do. On Windows the join of two drive paths holds a `:`
+  inside a name; `Lstat` is expected to fail on it with an error other
+  than not-found, which makes an explicit list of two or more drive paths
+  `unknown` (not run on a Windows runner).
+- Limit: the scan sees config files only. An `-o UserKnownHostsFile=...`
+  that a wrapper adds itself (the program given with `--ssh`, or one found
+  on `PATH`) is not seen; if it imitates the default pair, pqcheck takes
+  the pair.
+- Before round W, a part that did not start a path was joined to the one
+  before it, a joined path that existed was read when no shorter join
+  existed (round V, V6), and a missing one counted as missing as the
+  default second file (round U, U1). That read the config-set cases above
+  as `protected`.
+- A `%` anywhere in either value makes the result `unknown` before any
+  connection (round W, W1; before, an entry with a `%` was skipped, so a
+  revoking `<d>/100%/revoked` beside the server's `<kh>` gave `protected`).
+  Observed 2026-12-04, Docker `--network none`, in
+  `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
+  (`OpenSSH_10.0p2`): with the config `Host t`,
+  `  GlobalKnownHostsFile /tmp/kh /tmp/%h.kh /tmp/d/100%%/r` and
+  `  UserKnownHostsFile /tmp/kh /tmp/%h.kh /tmp/d/100%%/r`,
+  `ssh -F c -G t` prints
+
+  ```
+  globalknownhostsfile /tmp/kh /tmp/%h.kh /tmp/d/100%%/r
+  userknownhostsfile /tmp/kh /tmp/t.kh /tmp/d/100%/r
+  ```
+
+  and on 9.2 `UserKnownHostsFile /tmp/kh "/tmp/d/100%%/revoked"` prints
+  `userknownhostsfile /tmp/kh /tmp/d/100%/revoked`. The user list is
+  printed with its tokens expanded and `%%` as one `%`, the global list as
+  written, so a printed `%` is a literal one in a path ssh reads or a token
+  pqcheck cannot expand. How ssh treats a `%` in `GlobalKnownHostsFile`
+  when it connects was not observed; pqcheck does not depend on it.
+- OpenSSH accepts `none` in `UserKnownHostsFile` and `GlobalKnownHostsFile`
+  only alone: "Allow \"none\" only in first position", an error otherwise
+  ([readconf.c L1472-L1479 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/readconf.c#L1472-L1479)).
+  A `none` part beside another part in `ssh -G` output is therefore part
+  of a path with a space, and the result is `unknown` (round S, S2).
+- A file name may end in a CR outside Windows, and `ssh -G` prints it as
+  it is (round X, X1). Observed 2026-12-04, Docker `--network none`, in
+  `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
+  (`OpenSSH_10.0p2`), the server a one-connection x/crypto SSH server run
+  as `ProxyCommand` on stdin and stdout: with
+  `UserKnownHostsFile /tmp/kh "/tmp/rev<CR>"`, `ssh -G` ends the line
+  `/tmp/rev\r\n` (`od -c`); with the server's key in `/tmp/kh` and an
+  `@revoked` line for it in `/tmp/rev<CR>`, ssh prints
+  `WARNING: REVOKED HOST KEY DETECTED!` and `Host key verification failed.`,
+  and with that file removed it goes on to authentication. pqcheck removes
+  the CR of a CRLF line only on Windows, where ssh ends its lines so; a CR
+  elsewhere stays in the value and is white space other than one space, so
+  the result is `unknown` before any connection (`rawValue`,
+  `internal/sshcheck/client.go`). Before round X the CR was removed on
+  every system, `/tmp/rev` was skipped as missing and the result was
+  `protected`.
+- A CR at the end of a config file name: ssh ends every line it logs on
+  stderr with `\r\n` on every system, and a file name that ends in a CR is
+  logged with that CR before its own (round Y, Y7). Observed 2026-12-04,
+  Docker `--network none`, in `buildpack-deps:bookworm-scm`
+  (`OpenSSH_9.2p1`) and `golang:1.27` (`OpenSSH_10.0p2`): with config files
+  `<dir>/cfg` (`Port 2222`) and `<dir>/cfg<CR>` (`Port 2223`),
+  `ssh -v -G -F <file> h` logs `debug1: Reading configuration data
+  <dir>/cfg\r\n` and `... <dir>/cfg\r\r\n` (`od -c`), and `ssh -G` prints
+  `port 2222` and `port 2223`. macOS `/usr/bin/ssh` (`OpenSSH_10.5p1`) logs
+  `debug1: Reading configuration data /dev/null\r\n` for `-F /dev/null`.
+  pqcheck removes exactly one CR at the end of a logged line outside
+  Windows and every CR on Windows, whose file names hold none
+  (`parseReadReport`, `internal/sshcheck/coverage.go`). Before round Y every
+  CR was removed on every system, and `<dir>/cfg` was looked up for
+  `<dir>/cfg<CR>`.
+- `ssh -G` prints a `~` in `GlobalKnownHostsFile` unexpanded, and ssh
+  expands it when it connects with the account's home directory, not
+  `$HOME` (round X, X2). Observed 2026-12-04 in the same two images and
+  with the same server, as root (`pw_dir` `/root`) with `HOME=/tmp/other`:
+  `GlobalKnownHostsFile /tmp/kh ~/.ssh/revoked` prints
+  `globalknownhostsfile /tmp/kh ~/.ssh/revoked`; with an `@revoked` line
+  for the server's key in `/root/.ssh/revoked` only, ssh prints
+  `WARNING: REVOKED HOST KEY DETECTED!`; with it in
+  `/tmp/other/.ssh/revoked` only, ssh goes on to authentication. With
+  `-F none` and the same `HOME`, ssh prints
+  `userknownhostsfile /root/.ssh/known_hosts /root/.ssh/known_hosts2`.
+  pqcheck expands a leading `~` or `~/` in either list with
+  `lookupAccountHome` only and is `unknown` before any connection when
+  that lookup fails (`knownHostsPath`, `internal/sshcheck/verify.go`).
+  Before round X it used `os.UserHomeDir` (`$HOME`), looked under
+  `/tmp/other`, skipped the missing file and gave `protected`. On Windows
+  `lookupAccountHome` reads the profile directory; which home Git for
+  Windows' ssh expands `~` to in the global list was not observed.
+
+With the default pair and no `known_hosts2`, a home with a space therefore
+reads `known_hosts` and goes on; with neither file there is no known_hosts
+file, pqcheck connects and the result is `unknown`. Checked by
+`TestDefaultKnownHostsPair` (Linux, macOS and Windows forms, simulated
+GOOS), the loopback tests in `internal/sshcheck/knownhostspath_test.go`
+and, through `Resolve` with a fake ssh, in
+`internal/sshcheck/knownhostslist_test.go`; not observed with a real
+client connecting from a home with a space. (Superseded 2026-12-05:
+pqcheck reads no known_hosts list at all now, and a home with a space
+changes nothing in `verify ssh`; see "verify ssh checks the key exchange
+only". `TestDefaultKnownHostsPair` stays — the default pair is still how
+`fix` learns the home ssh expands `~` to.)
+
+### verify ssh checks the key exchange only (2026-12-05, review 1)
+
+`verify ssh` no longer reads any known_hosts file, runs no
+`KnownHostsCommand`, honours no `HostKeyAlias`, `RevokedHostKeys`,
+`CheckHostIP`, `RequiredRSASize`, `CASignatureAlgorithms` or
+`VerifyHostKeyDNS`, and checks no host key authenticity or certificate.
+In x/crypto's `handshake.go` (`t.client`, golang.org/x/crypto@v0.59.0
+L835-L847) `ParsePublicKey` and `verifyHostKeySignature` run before
+`HostKeyCallback`, so the server's signature over the exchange hash is
+verified; pqcheck's callback then returns `errStop` before `NEWKEYS` and
+user authentication, never checking whether the offered key belongs to
+the server meant. Every finding's `HostIdentity` field /
+`identity:` line says the host identity was not checked. `protected`
+means only that the negotiated key exchange is hybrid under the client's
+`KexAlgorithms` order. It is `unknown` before any connection when the
+resolved config sets `proxyjump`/`proxycommand`, `bindaddress` or
+`bindinterface` (not `none`), or the `ssh -G` host name or port is not
+one pqcheck would dial itself.
+
+The name rule (`badHostName`, `internal/sshcheck/verify.go`): a canonical
+dotted IPv4 address, a bare IPv6 address with a zone of
+`[A-Za-z0-9._-]`, or an ASCII DNS name of 1–63-byte labels of
+`[A-Za-z0-9_-]` that do not start or end with `-`, at most one trailing
+dot, and a last label that is not all digits and does not start with
+`0x`. The last rule refuses the inet_aton forms — `0177.0.0.1`, `127.1`,
+`2130706433`, `0x7f000001` and `127.0.0.1.` — that C `inet_aton` reads
+as `127.0.0.1`/`177.0.0.1` while Go's dialer refuses them and asks DNS
+(RFC 3986 §3.2.2); under a search domain or wildcard DNS that could
+connect a different machine and report it protected. Note that `ssh -G`
+normalizes those names itself before pqcheck sees them: measured
+2026-12-05 on `OpenSSH_10.5p1, LibreSSL 3.3.6` (this Mac),
+`HostName 0177.0.0.1` prints `hostname 177.0.0.1`, and `2130706433` and
+`0x7f000001` print `hostname 127.0.0.1`, while `foo:2222`,
+`*.example.com`, `user@host`, `a..b`, `/tmp/sock`, `-bad.example.com`
+and `bad-.example.com` print verbatim — the rule covers `VerifyClient`
+as an API and the odd forms -G does pass through. One more divergence in
+what a name resolves to: ssh's `getaddrinfo` follows the system
+resolver, while a pqcheck built `CGO_ENABLED=0` or with `netgo` uses
+Go's pure-Go resolver — `/etc/resolv.conf`, `/etc/hosts` and a fixed
+nsswitch subset (files, then DNS), never the system's nsswitch plugins
+or mDNS — and a cgo build keeps the platform resolver but still prefers
+its own for `.local` and `search`-less names (Go `net` package docs).
+Which binary the user runs decides what the host name resolves to, and
+the check cannot tell them apart.
+
+Second round (same day): three more rules hold the section's claims.
+"Skipped" means a name the client prefers that did not reach the sent
+KEXINIT before the negotiated name — read off `conn.sent`, not off what
+pqcheck believes it can run: `SetDefaults` drops names without a
+`kexAlgoMap` entry, and under `GODEBUG=fips140=on` drops
+`curve25519-sha256` outright (the module notes above). The eleven
+`ssh -G` keys pqcheck reads once — `hostname`, `port`, `kexalgorithms`,
+`hostkeyalgorithms`, `addressfamily`, `gssapikeyexchange`,
+`bindaddress`, `bindinterface`, `proxyjump`, `proxycommand`,
+`controlpath` — must each appear once, and `proxyjump` with
+`proxycommand` never together: `dump_client_config` in `readconf.c`
+prints `proxyjump` when `jump_host` is set and `proxycommand` else.
+A repeat, or both proxy keys, is refused in `Resolve` (so `audit`
+reports `unknown`) and ends `VerifyClient` before any dial; the
+`userknownhostsfile` line is refused likewise when it appears twice.
+Measured on `OpenSSH_10.5p1` (this Mac, 2026-12-05): `ssh -G` expands
+`${VAR}` inside an `IdentityAgent` value, so one environment variable
+can inject whole `key value` lines — that is the injection the repeat
+rule closes (`TestDupKeysRealSSH`). And a set `controlpath` — any value
+but `none`, taken untrimmed, the path itself never opened or stat'ed —
+turns a hybrid result `unknown`, because with a ControlMaster session
+open ssh reuses that connection and runs no new key exchange (close it
+with `ssh -O exit <host>`); a classical result stays `unprotected`.
+
+The real-ssh comparison measures the key exchange now, not known_hosts:
+`TestKEXRealSSH` (`internal/sshcheck/realssh_test.go`) runs each client
+through the same `-F` config pqcheck's `ssh -G` ran on and requires the
+`debug1: kex: algorithm:` line of `ssh -v` to be the algorithm pqcheck's
+evidence names, byte for byte. The sections below this one that describe
+pqcheck reading, parsing or applying known_hosts — "A home path with a
+space" (last paragraph), "Host key sources pqcheck does not read",
+"POSIX known_hosts paths on Windows" (`knownHostsPath`, deleted; the
+config scan's `localPath` stays), "Host key order", "Upper case in
+known_hosts", "known_hosts line format", "the name known_hosts is
+searched for", "`ssh-keygen -F` is not the lookup" and "An unexpanded
+`~` on Windows" — record the removed layer; their OpenSSH and x/crypto
+observations still stand.
+
+### Host key sources pqcheck does not read (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` checks no host key at all now (see
+> "verify ssh checks the key exchange only"). Only the `bindaddress` and
+> `bindinterface` rows still hold — a set value is `unknown` before any
+> connection — and `gssapikeyexchange yes` still makes a hybrid result
+> `unknown`; the rest is not even resolved any more.
+
+`hostKeyMatchLimits` (`internal/sshcheck/verify.go`, `unreadHostKeySources`
+before round Y) lists the `ssh -G` settings that let ssh refuse, or record
+another, host key from a source pqcheck does not read, check more than
+the host name entry, or connect from another address. With one set (the
+predicate column) a key that known_hosts matches leaves the result
+`unknown`, never `protected`; a classical result stays `unprotected`.
+pqcheck never runs a command from them and prints no value.
+
+| `ssh -G` key | Set when | Source | pqcheck's note |
+|---|---|---|---|
+| `revokedhostkeys` | not empty, not `none` | "Keys listed in this file will be refused for host authentication" ([ssh_config.5 L1846-L1848 at V_10_2_P1](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1846-L1848)) | `RevokedHostKeys is set; pqcheck does not read it` |
+| `knownhostscommand` | not empty, not `none` | "a command to use to obtain a list of host keys, in addition to those listed in UserKnownHostsFile and GlobalKnownHostsFile … in identical format to the usual files" ([ssh_config.5 L1338-L1349](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5#L1338-L1349)) | `KnownHostsCommand is set; pqcheck does not run it` |
+| `gssapikeyexchange` | `yes` | Debian's GSSAPI patch: "Specifies whether key exchange based on GSSAPI may be used. … When using GSSAPI key exchange the server need not have a host key" ([Debian bookworm ssh_config(5)](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html)); its `gss-*` methods are not in `kexalgorithms` | `GSSAPIKeyExchange is yes; ssh may then run a GSSAPI key exchange, which pqcheck does not` |
+| `checkhostip` | `yes` | "ssh(1) will additionally check the host IP address in the known_hosts file" ([ssh_config.5 at d01efaa](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5), `CheckHostIP`) | `CheckHostIP is yes; ssh then also checks the server's address in known_hosts, and pqcheck does not` |
+| `bindaddress` | not empty, not `none` | "Use the specified address on the local machine as the source address of the connection" (same page, `BindAddress`) | `BindAddress is set; ssh connects from that address and pqcheck does not` |
+| `bindinterface` | not empty, not `none` | "Use the address of the specified interface on the local machine as the source address of the connection" (same page, `BindInterface`) | `BindInterface is set; ssh connects from that interface and pqcheck does not` |
+
+Observed 2026-12-04, Docker `--network none`, in
+`buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1`) and `golang:1.27`
+(`OpenSSH_10.0p2`), the server a one-connection x/crypto SSH server run
+as `ProxyCommand`, its key in `UserKnownHostsFile /tmp/kh`: with
+`KnownHostsCommand /bin/cat /tmp/rev` and an `@revoked` line for the key in
+`/tmp/rev`, `ssh -G` prints `knownhostscommand /bin/cat /tmp/rev` and ssh
+prints `WARNING: REVOKED HOST KEY DETECTED!` and
+`Host key verification failed.`; without the setting `ssh -G` prints no
+`knownhostscommand` line and ssh goes on to authentication. Before round X
+(X3) pqcheck ignored `knownhostscommand` and gave `protected`.
+
+`ssh -G` lines observed 2026-12-04 with the setup of "Host key order"
+below, the same in `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1
+Debian-2+deb12u10`) and `golang:1.27` (`OpenSSH_10.0p2 Debian-7+deb13u4`):
+`ssh -G -F none t` prints `checkhostip no` and `gssapikeyexchange no` and
+no `bindaddress` or `bindinterface` line; with `CheckHostIP yes`,
+`BindAddress 127.0.0.1` and `BindInterface lo` it prints `checkhostip
+yes`, `bindaddress 127.0.0.1` and `bindinterface lo`; with
+`GSSAPIKeyExchange yes` it prints `gssapikeyexchange yes`. Both are Debian
+builds; a client without the GSSAPI patch prints no `gssapikeyexchange`
+line, which pqcheck reads as not set.
+
+Unverified: whether a differing or revoked address entry makes ssh refuse
+a key the host name entry matches with `CheckHostIP yes` (which also runs
+`KnownHostsCommand` once more, L1355-L1360 above) was not observed; the
+row makes the result `unknown` either way.
+
+### POSIX known_hosts paths on Windows (2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+Git for Windows' ssh prints paths in POSIX form, and a root path is not
+always `<root>\<path>` under its install directory:
+
+- `/etc/ssh`: the CI runner's `C:\Program Files\Git\usr\bin\ssh.exe`
+  logged `Reading configuration data /etc/ssh/ssh_config`, a line ssh
+  prints only after it opened the file ("CI runner, Windows (run
+  47147812867)" above). That this is `<root>\etc\ssh\ssh_config` is
+  inferred from Git for Windows' layout; the directory was not listed.
+- `/tmp` is the user's `%TEMP%`, not `<root>\tmp` (CI run 47155147454,
+  above).
+
+From round X (X6), `knownHostsPath` maps a known_hosts path through the
+MSYS root only when it is a clean path below `/etc/ssh/` (no `.` or `..`
+element, no empty element, no backslash). Any other root POSIX path that
+is not a drive (`/c/...`) is `unknown` before connecting. The config
+scan's mapping (`localPath`) is unchanged. Which other directories Git
+for Windows mounts was not read; see "Unverified".
+
+From round Z (Z3), a drive path (`/c/...`) is mapped, by `knownHostsPath`
+and by the config scan's `localPath`, only when it has no backslash and
+`path.Clean` leaves it as it is. Before, `/c/../lib/revoked` was mapped
+to `c:/../lib/revoked`, which Windows takes for an absolute path; when
+that file was missing it was skipped. A known_hosts path of that form is
+now `unknown` before connecting, and a config file ssh logs in that form
+leaves the scan without evidence. What Git for Windows' ssh itself makes
+of such a path was not observed.
+
+### Host key order (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3
+(`sshconnect2.c`):
+
+- `ssh_kex2` sets `use_known_hosts_order` only when
+  `options.hostkeyalgorithms` is NULL (not set) or starts with `-` or `+`
+  ([L230-L250](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect2.c#L230-L250)).
+  A `^` prefix and a plain list do not reorder.
+- `order_hostkeyalgs` loads the keys of the user and global known_hosts
+  files and of `KnownHostsCommand`. When a plain key of the type of the
+  first algorithm is there, the list is used "verbatim"; otherwise the
+  algorithms whose plain key type is known go first, and with an
+  `@cert-authority` marker every certificate algorithm too, each group in
+  its order
+  ([L120-L214](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect2.c#L120-L214)).
+
+Observed in Docker `--network none`, `buildpack-deps:bookworm-scm`
+(`OpenSSH_9.2p1 Debian-2+deb12u10`) and `golang:1.27`
+(`OpenSSH_10.0p2 Debian-7+deb13u4`), same results in both. The server is
+a one-connection x/crypto SSH server with an ed25519 and an ECDSA P-256
+host key, run as `ProxyCommand`; ssh ran with `BatchMode=yes`,
+`StrictHostKeyChecking=yes`, `PasswordAuthentication=no`, `GlobalKnownHostsFile
+/dev/null`. "Accepted" means ssh went on to authentication
+(`Permission denied (password).`); "refused" means it printed
+`Host key verification failed.`.
+
+| known_hosts holds | `HostKeyAlgorithms` | ssh |
+|---|---|---|
+| ed25519 | not set | accepted |
+| ed25519 | `ecdsa-sha2-nistp256,ssh-ed25519` | refused |
+| ed25519 | `+ssh-rsa` | accepted |
+| ed25519 | `-ssh-rsa` | accepted |
+| ed25519 | `^ecdsa-sha2-nistp256` | refused |
+| ECDSA | `ssh-ed25519,ecdsa-sha2-nistp256` | refused |
+| ECDSA | not set | accepted |
+
+`ssh -G -F none t` prints, in both:
+`hostkeyalgorithms ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp521-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com,sk-ecdsa-sha2-nistp256-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256`.
+With `HostKeyAlgorithms ^ecdsa-sha2-nistp256` it prints that name first,
+then the default without it.
+
+golang.org/x/crypto v0.59.0 (go.mod), listed with go1.27.4, offers these host key
+algorithms (`ssh.SupportedAlgorithms().HostKeys` and
+`InsecureAlgorithms().HostKeys`): the RSA SHA-2, ECDSA, ed25519 and ML-DSA
+names and their certificates, and `ssh-rsa` with its certificate; no
+`sk-` name.
+
+From round Y (Y1), `verify ssh` reorders only with evidence that
+`HostKeyAlgorithms` is OpenSSH's default (`Client.hkaProven`: the config
+scan ran, no scanned line starts with `hostkeyalgorithms` after
+normalizing, and pqcheck passed no such option); then it applies the
+verbatim rule and the known-types-first rule above, without the
+`@cert-authority` rule. Without that evidence it offers the client's
+order as it is. A name it cannot offer that the server lists and that
+comes before the negotiated one in that order, or whose key type
+known_hosts holds, makes a hybrid result `unknown`.
+
+### `AddressFamily` (read and observed 2026-12-04)
+
+ssh_config(5): "Specifies which address family to use when connecting.
+Valid arguments are any (the default), inet (use IPv4 only), or inet6 (use
+IPv6 only)" ([ssh_config.5 at d01efaa](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh_config.5)).
+Observed with the setup of "Host key order" above, in both images:
+`ssh -G -F none t` prints `addressfamily any`, and with
+`AddressFamily inet` in the config it prints `addressfamily inet`.
+
+From round Y (Y2), `verify ssh` dials `tcp` for an absent value or `any`,
+`tcp4` for `inet` and `tcp6` for `inet6`; any other value is `unknown`
+before connecting. Which address of a name with several ssh tries first,
+compared with Go's dialer, is under "Unverified".
+
+### Upper case in known_hosts (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+Source, OpenSSH at commit d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3:
+`ssh.c` lowercases the host unless it is an address
+([L1255-L1257](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1255-L1257))
+and always lowercases `HostKeyAlias`
+([L1387-L1388](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1387-L1388));
+`ssh_login` lowercases the host it then uses
+([sshconnect.c L1603-L1605](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect.c#L1603-L1605));
+`match_hostname` calls `match_pattern_list` with `dolower` set, which
+lowercases each pattern ([match.c L122-L170](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L122-L170)).
+golang.org/x/crypto v0.59.0 `knownhosts` matches the host name as given,
+case-sensitively (`hostKeyDB.checkAddr`, read in the module source).
+
+Observed with the setup of "Host key order" above (known_hosts holds the
+ed25519 key), the same in 9.2p1 and 10.0p2:
+
+| config | known_hosts host field | ssh |
+|---|---|---|
+| (none), `ssh t` | `*,!T` | `No ED25519 host key is known for t`, refused |
+| (none), `ssh T` | `*,!T` | the same |
+| (none), `ssh t` and `ssh T` | `T` | accepted |
+| `HostName Example.Test` | `*,!example.test` | `No ED25519 host key is known for example.test`, refused |
+| `HostName Example.Test` | `example.test` | accepted |
+| `HostKeyAlias MyAlias` | `*,!myalias` | `No ED25519 host key is known for myalias`, refused |
+| `HostKeyAlias MyAlias` | `myalias` or `MyAlias` | accepted |
+
+`ssh -G` prints `hostname example.test` and `hostkeyalias myalias` for
+these configs.
+
+From round Y (Y3), `verify ssh` looks the host name and `HostKeyAlias` up
+with A to Z lowercased, and a known_hosts file it reads whose unhashed host
+field (the first field, or the one after a `@` marker) holds A to Z is
+`unknown` before connecting, the message naming the file and line.
+
+From round Z (E1), the host field is found as OpenSSH and x/crypto find
+it: split on ASCII space and tab only. OpenSSH at the commit above skips
+leading spaces and tabs and ends the host field at the first space or tab
+([hostfile.c L819-L840](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L840));
+golang.org/x/crypto v0.59.0 `knownhosts` trims `" \t"` and splits on
+`"\t "` (`trimSpace`, `nextWord`, read in the module source). A no-break
+space, vertical tab, form feed or CR inside the host field therefore does
+not end it, and pqcheck's upper-case check looks at the whole field. That
+real ssh refuses `[*]:P,!a<byte>b,![LocalHost]:P` for these four bytes
+was observed by the reviewer (10.0p2, `--network none`), not re-run here.
+Only spaces and tabs are skipped at the start of a line, too:
+[hostfile.c L819-L821](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L821)
+skips `' '` and `'\t'` before it tests for `#`, x/crypto's
+`trimSpace` trims `" \t"` only, and Go's `bufio.ScanLines`, which
+`knownhosts` reads with, drops only a CR at the end of a line (`dropCR`,
+read in the Go 1.27 source). A line that starts with a CR and goes on
+with `#` or `|1|` is therefore a host line to both, and pqcheck no longer
+skips it as a comment or a hashed name (round Z, E1b). That real ssh
+refuses `\r#,![LocalHost]:P,[*]:P`, ` \r#,…` and `\r|1|x,…` and accepts
+`\r#,[*]:P` was observed by the reviewer (10.0p2, `--network none`), not
+re-run here.
+
+A NUL byte (round N1). OpenSSH at the commit above reads each line with
+`getline` and then walks it as a C string, so a NUL ends the line for it:
+the host field loop stops at `'\0'` and a line with no key after it is
+"truncated" and skipped
+([hostfile.c L804-L845](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L845)).
+x/crypto v0.59.0 `knownhosts` works on Go byte slices and reads past a
+NUL. Observed here, `golang:1.27` (`OpenSSH_10.0p2 Debian-7+deb13u4`),
+`--network none`, the server on a `ProxyCommand` pipe, `ssh -F <cfg> -o
+BatchMode=yes -o StrictHostKeyChecking=yes t true` with `UserKnownHostsFile
+<kh>`, `GlobalKnownHostsFile /dev/null`, line 1 `# comment` (a "Permission
+denied" line means the host key was accepted):
+
+| known_hosts line 2 | ssh |
+|---|---|
+| `*,t <key>` | `Permission denied (password)`, accepted |
+| `*,x<NUL>y <key>` | `No ED25519 host key is known for t …`, `Host key verification failed`, refused |
+| `* <key> note<NUL>x` | `Permission denied (password)`, accepted |
+| `<NUL>* <key>` | `No ED25519 host key is known for t …`, refused |
+
+From round N1, a NUL byte anywhere in a known_hosts file `verify ssh`
+reads makes the result `unknown` before connecting, the evidence naming
+the file and the line of the first NUL. A NUL only in a comment, which ssh
+accepts, is `unknown` too: the cost of not modelling where ssh stops.
+From round K1 both checks are part of "known_hosts line format" below.
+
+### known_hosts line format (read and observed 2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+From round K1, `verify ssh` uses a known_hosts file only when every line
+has the form below; one line in any other form makes the result `unknown`
+before connecting, the evidence naming the file, the line and the reason
+(`khBadLine` in `internal/sshcheck/knownhostsformat.go`, which replaces the
+NUL and upper-case checks above). pqcheck reads each file once, checks
+those bytes and passes `knownhosts.New` private copies of them in a new
+temporary directory, removed after parsing, because `knownhosts.New` takes
+file names only (golang.org/x/crypto v0.59.0 `ssh/knownhosts/knownhosts.go` (read in the module source), `New` L444-L463). Each form is one OpenSSH
+(commit d01efaa, as above) and x/crypto read the same way, or one where
+x/crypto finds a subset of the lines OpenSSH finds for the host.
+
+Sources for each rule:
+
+| rule | OpenSSH | x/crypto v0.59.0 |
+|---|---|---|
+| Lines end at LF, or at CRLF; a final line without LF is read. | `getline`, then the LF is cut ([hostfile.c L804-L806](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L806)); the CR stays inside the last word, where `b64_pton` or the comment ignores it — Win32-OpenSSH writes its own entries CRLF-terminated and reads them back (measured, CI run 47455607102) | `bufio.Scanner` with `ScanLines`, which drops a CR before LF (`Read` L403-L434) |
+| No byte 0x00-0x1F or 0x7F, comments included, except the CR of a CRLF end. | A NUL ends the C string ([hostfile.c L804-L845](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L804-L845)); `sshkey_read` ends fields at space or tab only ([sshkey.c L1303](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1303), [sshkey.c L1320](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1320)) and `b64_pton` skips other white space, so VT/FF/CR inside a key are read differently from Go | `trimSpace` trims `" \t"` (L576-L578), `nextWord` splits on `"\t "` (L184-L191), `base64.StdEncoding` skips CR and LF |
+| Empty line, or `#` at byte 0: skipped. | [hostfile.c L819-L829](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L829) | `Read` L414-L416 |
+| An indented line is refused. | Leading space/tab skipped ([hostfile.c L819-L821](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L819-L821)) | `trimSpace` (L576-L578); the same, but refused to keep one form |
+| Fields separated by exactly one 0x20. | Host field ends at space or tab ([hostfile.c L838-L848](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L838-L848)); a marker ends at the first space, else tab, in the whole line, so `@cert-authority<TAB>h<SP>k` ends it at the space ([hostfile.c L181-L213](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L181-L213)) | `nextWord` (L184-L191) |
+| Marker exactly `@cert-authority` or `@revoked`. | `check_markers` [hostfile.c L181-L213](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L181-L213) | `parseLine` L193-L205 |
+| Key type: `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, `ssh-rsa` (`khKeyTypes`). Rule: no key type pqcheck cannot offer in a handshake stays on the list (`TestKnownHostsKeyTypesOfferable` ties the table to it); `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-dss`, ML-DSA (`ssh-mldsa-*@golang.org`, Go-only names) and certificate types are refused. | `sshkey_read` [sshkey.c L1288-L1359](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1288-L1359) | `parseLine` L215-L230 with `ssh.ParsePublicKey` (`keys.go` `parsePubKey` L76-L97); offerable = `common.go` `supportedHostKeyAlgos` L163-L175 + `insecureHostKeyAlgos` L197-L199 (+ `init` L255) with pqcheck `verify.go` `offerable`/`plainKeyType` |
+| Key: canonical standard base64 (decode, re-encode, equal); parses; its type equals the key type field; and it re-encodes to the same bytes (`bytes.Equal(key.Marshal(), raw)`), so an mpint with leading zero bytes is refused. | `sshkey_read` | `parseLine` L215-L230; x/crypto accepts the padded mpint on parse (`parseRSA`, `keys.go`) and drops it on `Marshal` |
+| What follows the key after a space is a comment. | `sshkey_read` reads one word ([sshkey.c L1320](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1320)) | `parseLine` keeps one word (L215) |
+| Hashed host field: the whole field starts with `\|` and is `\|1\|` + 28 base64 digits (20 bytes) + `\|` + 28 digits (20 bytes), canonical. | `match_maybe_hashed` compares the whole field to the canonical `host_hash` output ([hostfile.c L768-L785](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L768-L785), [hostfile.c L116-L150](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L116-L150), `extract_salt` [hostfile.c L69-L113](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/hostfile.c#L69-L113)) | `decodeHash` (L512-L531) decodes with `base64.StdEncoding`, which skips CR and accepts non-zero unused bits, then compares HMACs |
+| Plain host field: a comma list with no empty entry and no `!`. | `match_pattern_list` ([match.c L122-L172](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L122-L172)): negation returns -1 for the whole list | `newHostnameMatcher` (L272-L309) skips empty entries; its negation and wildcard rules differ from OpenSSH's (reviewer's M2) |
+| No upper case in a plain host field. | `match_hostname` lowercases patterns ([match.c L194](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L194)) | case-sensitive |
+| Each pattern at most 255 bytes. | A pattern of 1023 bytes or more makes the list match nothing ([match.c L147-L149](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L147-L149)) | no limit |
+| A pattern is `[a-z0-9._*?-]+`, a bare IPv6 address (`[0-9a-f:.]`, no zone, no wildcard), or `[X]:P` with X one of those and P decimal 1-65535, no leading zero, not 22. A `:` outside brackets is refused unless the pattern is an IPv6 address. | ssh looks up `host` for port 22 and `[host]:port` otherwise; a pattern is a glob over that string (`match_pattern` [match.c L57-L113](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/match.c#L57-L113)) | `newHostnameMatcher`: `[` → `net.SplitHostPort`; otherwise `SplitHostPort`, falling back to port 22 (L291-L302), so `host:2222` names port 2222 to x/crypto and a literal string to ssh; `[host]:22` matches in x/crypto and never in ssh |
+| Wildcards: at most two `*` a pattern, and never `**` next to each other, in a bare pattern and in the host part of a bracketed one. | `*` matches any run, also empty (`match_pattern`) | `wildcardMatch` (L78-L107) is a backtracking glob: at every `*` it retries the rest against every suffix of the name, so its cost grows with the star count and the name's length (measured below); a final `*` does not match an empty rest, so x/crypto matches a subset; a bare pattern matches port 22 only (`hostPattern.match` L109-L111) while ssh's glob may also match `[host]:port`, a subset again |
+| Line at most 4096 bytes. | no limit | `bufio.Scanner` fails on a line over 64 KiB |
+
+A sk- key would fail the table even if an algorithm for it could be
+offered. OpenSSH reads a sk key's application field into a C string
+(`sshkey_deserialize_sk`, [sshkey.c L1968-L1975](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshkey.c#L1968-L1975)),
+so the application it hashes when it verifies a signature ends at the
+first NUL. x/crypto keeps the whole length-prefixed field in a Go string
+(`parseSKEd25519`, `keys.go` L936-L955, `application` used at L984). A
+certificate signed over the application `"ssh:\x00x"` verifies for
+x/crypto and not for OpenSSH, which answers `invalid certificate
+signing key` (measured in `TestKnownHostsAgainstRealSSH`, below).
+
+`@revoked` is global in x/crypto and per host in OpenSSH; x/crypto
+revokes more, which errs towards not `protected`. A plain key is kept in
+`db.revoked` keyed by its blob (`parseLine` L239-L247) and `check`
+answers `RevokedError` for it (L352-L355); a certificate's key or
+signature key is refused through `IsRevoked` (L171-L179, used by
+`CertChecker.CheckHostKey`).
+
+Bounds on the match cost: the name known_hosts is searched for is at most
+253 bytes (a DNS name's bound, RFC 1035), and the known_hosts files
+together are at most 8 KiB (`khMaxName`, `khMaxFile`; each file is
+bounded by the same number). A name outside the accepted form, more
+bytes in all, or a name that does not come back unchanged from the
+`host:port` form the matcher parses, is `unknown` before connecting —
+the form rule is under "the name known_hosts is searched for" below —
+and the match itself answers `unknown` when it outlives the verifier's
+time limit (`khCall`). Measured on the macOS host
+(`TestKnownHostsMatchWorstCase`, 2026-12-05): a 7,842-byte file of
+255-byte `*a*a…b` patterns (the split that backtracks most), 15 a line,
+against a 253-byte name — 81 ms and 60 ms for the two calls the
+verifier makes, and 1.36 s and 1.34 s under `go test -race`, against
+the default 10 s limit. The bound stood at 128 KiB until 2026-12-05:
+the same file then took 22.4 s a call under `-race`, past the test's
+8 s bound, and 5.78 s over the two calls on the `windows-latest` CI
+runner without it (run 47456540781).
+
+Measured: the hashed form `ssh-keygen -H` writes. In `golang:1.27`
+(`OpenSSH_10.0p2 Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm`
+(`OpenSSH_9.2p1 Debian-2+deb12u10`), `--network none`:
+
+```
+ssh-keygen -q -t ed25519 -N "" -f k
+printf "[localhost]:2222 %s\n" "$(cut -d" " -f1,2 k.pub)" > kh
+ssh-keygen -H -f kh                      # exit 0
+cut -d" " -f1 kh | awk -F"|" '{print NF, $2, length($3), length($4)}'
+# 4 1 28 28   (both images)
+ssh-keygen -F "[localhost]:2222" -f kh   # exit 0
+```
+
+Measured: `TestKnownHostsAgainstRealSSH` (`internal/sshcheck/knownhostsrealssh_test.go`)
+gives 69 files to the real client and to pqcheck: the 36 files of
+`TestVerifyKnownHostsFormatRefused` (reviewer's K1, the 28 files the probe
+on 4de1f97 flagged, upper case and leading CR), two NUL files and one
+leading-CR file, the two sk CA files (applications `"ssh:\x00x"` and
+`"ssh:"`), eleven files looked up under a `HostKeyAlias` whose form only
+one reader accepts (`[myalias]` plain and hashed, `[localhost]`, `[::1]`,
+`myalias.`, `my alias`, `*`, `0:0:0:0:0:0:0:1`, `my%alias`,
+`fe80::1%lo0`, `*.example.com` — the name reaches ssh in a quoted line of
+a temporary config file, because `-o HostKeyAlias=my alias` does not
+parse and a `*` in the argument can be globbed by a Windows shell), and
+17 guard files, three of them names (`MYALIAS`, `LOCALHOST`, `::1`).
+"Refused" counts a run the server saw a connection from but no
+authentication request; a run with no connection at all fails the test.
+The `@revoked` guard counts among the refused files, so 17 guard files
+leave 16 controls both sides accept. Run on 2026-12-05, `--network none`, the test binary built with
+`go test -c`:
+
+| client | ssh refused | pqcheck `protected` among them | controls accepted by both | `@revoked` control | sk CA `"ssh:\x00x"` | sk CA `"ssh:"` |
+|---|---|---|---|---|---|---|
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 47 | 0 | 16 of 16 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 47 | 0 | 16 of 16 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 47 | 0 | 16 of 16 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8` (`ubuntu-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2` (`C:\Windows\System32\OpenSSH\ssh.exe`, `windows-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.6p1` (`C:\Program Files\Git\usr\bin\ssh.exe`, `windows-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+
+(The three CI rows ran before the eleven name files and three guard
+names were added, so they count 37 refused files out of 55; the Windows
+clients' verdicts on the new name files are unverified until the next CI
+run.)
+
+All non-control files are `unknown` with no connection. ssh accepts six
+of them (one upper-case file with an earlier matching line, the two NUL
+files, the lower-case leading-CR file, the sk CA with application
+`"ssh:"` and the `HostKeyAlias` `*.example.com` — a literal `*` matches a
+`*` pattern): the cost of the rule. The comparison covers
+ed25519 host keys and an ed25519 CA, IPv4, and ports other than 22; the
+other key types and IPv6 patterns rest on the sources above, not on a
+run.
+
+### the name known_hosts is searched for (written 2026-12-05)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+`verify ssh` searches known_hosts for the `ssh -G` `hostname`, or for
+`HostKeyAlias` when the config sets one, both lowercased with A to Z as
+OpenSSH lowercases them (`ssh.c` lowercases the host unless it is an
+address,
+[L1255-L1257](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1255-L1257),
+and always lowercases `HostKeyAlias`,
+[L1387-L1388](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/ssh.c#L1387-L1388);
+`ssh_login` lowercases the host it then uses,
+[sshconnect.c L1603-L1605](https://github.com/openssh/openssh-portable/blob/d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3/sshconnect.c#L1603-L1605)).
+OpenSSH looks the name up literally in `hostkeys_foreach`/`match_hostname`
+(hostfile.c, match.c); x/crypto reads it back from a `host:port` string
+(`knownhosts.go` `Normalize` on the `host:port` text, `check`,
+`IsHostAuthority`), and `certs.go` `CheckHostKey` matches certificate
+principals the same way.
+
+pqcheck looks a name up only in the form both readers accept, so a name
+that could match for one and not the other never connects:
+
+- The port is a decimal number 1-65535 written without a leading zero:
+  `"0"`, `"022"`, `"65536"` and `"ssh"` are `unknown` before any
+  connection.
+- The name is 1 to 253 bytes of `[a-z0-9._-]` that does not end in
+  `"."`, or a bare lower-case IPv6 address in the canonical form
+  `netip.ParseAddr` writes back: `::1` is accepted; `[::1]`,
+  `fe80::1%lo0` and `0:0:0:0:0:0:0:1` are not. The trailing dot is
+  refused because OpenSSH looks `myalias.` up literally — `myalias
+  <key>` never matches while DNS resolves the name to the same machine.
+  The host name is checked even when `HostKeyAlias` is the name looked
+  up, because it is still the name that gets dialed.
+- The name must come back from the `host:port` string the matcher parses
+  unchanged: `net.SplitHostPort` strips one bracket pair, so
+  `HostKeyAlias [myalias]` reads as `myalias` to x/crypto while OpenSSH
+  looks `[myalias]` up literally. The accepted form admits no brackets;
+  the round-trip check stays as defence in depth.
+
+Measured with `TestKnownHostsAgainstRealSSH` on 2026-12-05: ssh refuses
+ten of the eleven name files (all but `*.example.com`) and pqcheck is
+`unknown` on all eleven without connecting; the three guard names are
+accepted and `protected` by both, identically under `OpenSSH_9.2p1`,
+`OpenSSH_10.0p2` and `OpenSSH_10.5p1`.
+
+Measured: `TestKnownHostsRealSSHWrites` (same file) lets the client write
+the entry itself into an empty `UserKnownHostsFile` with
+`StrictHostKeyChecking=accept-new`, against the test's server on
+127.0.0.1, with the comparison's isolation options. Run on 2026-12-04,
+`--network none` for the two images, the test binary built with
+`go test -c`, and on 2026-12-05 in CI run 47455607102 for the Windows
+clients. Each client wrote one line, the rule accepted it and pqcheck
+said `protected` with the file; Win32-OpenSSH ended its line with CRLF
+(the reason the line format accepts CRLF, table above):
+
+| client | `HashKnownHosts=no` | `HashKnownHosts=yes` |
+|---|---|---|
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | `[127.0.0.1]:44057 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEpu…l1Ob\n` | `\|1\|jtEvsMtg9iZz6YmBu5l1cPKbvu0=\|ZxQr4zowkND+GqMXpxn4iGF3gAM= ssh-ed25519 AAAA…l1Ob\n` |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | `[127.0.0.1]:43653 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMnC…uXU\n` | `\|1\|k5RcEEqdiEJwr1I5SMSikY+vQtk=\|W8BStH6i5UKnr1/5Ox4VbMC1HTc= ssh-ed25519 AAAA…uXU\n` |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | `[127.0.0.1]:55213 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOOM…X/f5\n` | `\|1\|D3b9EymvltlnybKCx6vcytD1YL4=\|7rxCw9kNMY9zCzyKrYEuFm9kB7k= ssh-ed25519 AAAA…X/f5\n` |
+| `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2` (System32, CI 47455607102) | `[127.0.0.1]:52934 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILuDE+QFfNgAsWG3bj3utUcQ3OnT5OZGaaWe8Gls5N3z\r\n` | `\|1\|cqE/x6ZL7DCbFxOEx4QozmCLXLY=\|MXlDGDAJkRRbqHRnEdA5xB+1NrI= ssh-ed25519 AAAA…5N3z\r\n` |
+| `OpenSSH_10.6p1, OpenSSL 3.5.9` (Git for Windows, same run) | `[127.0.0.1]:52934 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ55Na8oSdqhUsA5eLJQm+C6T+1mwflWllYqsTAyGPeZ\n` | `\|1\|BsnaCbcx4XHO6gYygwwg4M1C9Pg=\|IJb+paHV9VutztaIdIki5EAS33k= ssh-ed25519 AAAA…GPeZ\n` |
+
+The keys are the test server's, made fresh for each run; `…` shortens
+them here. Win32-OpenSSH ran the whole comparison only after `ProgramData`
+was kept in the test's stripped environment: without it every call,
+`-V` and a bare one included, exits 255 with empty output in ~17 ms
+(measured by the ladder's bisect in CI run 47455200226; the variable is
+in `sshEnv`'s keep list now).
+
+### `ssh-keygen -F` is not the lookup (measured 2026-12-05)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+`ssh-keygen -F name -f file` answers "which lines match this name", and
+the verifier's contract is the other question: "is every line of this
+file a form both parsers read the same" — one line in any other form is
+`unknown` before connecting. `-F` prints only the lines that match the
+name; it reports nothing about the rest, so the line-by-line check stays
+in Go either way, and `-F` would add a process start and a second
+parser's quirks on top of it. What it would add on the matching side is
+also smaller than it looks, measured in `golang:1.27` (`OpenSSH_10.0p2
+Debian-7+deb13u4`) and `buildpack-deps:bookworm-scm` (`OpenSSH_9.2p1
+Debian-2+deb12u10`), `--network none`, both images the same:
+
+| run | exit | out |
+|---|---|---|
+| `-F "[LOCALHOST]:2222" -f kh`, `kh` = `[localhost]:2222 <key>` | 0 | `# Host [LOCALHOST]:2222 found: line 1` + the line — it lowercases the query |
+| `-F localhost -f kh` (same file) | 1 | nothing — a `[host]:port` entry wants the bracketed query |
+| `-F "localhost:2222" -f kh` | 1 | nothing — `host:port` without brackets is not the form |
+| `-F "[localhost]:2222" -f kh3`, `kh3` = `@revoked localhost <key>` | 1 | nothing — the same entry ssh refuses on any port |
+| `-F localhost -f kh3` | 0 | `… found: line 1 REVOKED` |
+| `-F localhost -f khca`, `khca` = `@cert-authority localhost <key>` | 0 | `… found: line 1 CA` |
+| `-F x.example -f kh4`, `kh4` = `x.example !!!not-a-key!!!` | 1 | nothing — it parses the key field enough to skip an unparseable line |
+| `-F "[localhost]:2222" -f kh2 -f kh` (kh2 has `localhost <key>`) | 0 | found — only the last `-f` is read |
+| `-F "[localhost]:2222" -f kh -f kh2` | 1 | nothing — only the last `-f` is read |
+| `-F x -f fifo` on an empty FIFO | 124 | `timeout 5` killed it — it blocks on a pipe the way `knownhosts.New` did before `regfile` |
+| `-F localhost -f kh` on a `ssh-keygen -H` hashed file | 0 | found — hashed entries are searched too |
+
+So: the query is lowercased (the review brief suspected otherwise; the
+run says it is), a name on a non-22 port needs the bracketed form, and a
+`@revoked` line for the plain name is invisible to the bracketed query,
+so a revoked plain key would be missed for every host on a port other
+than 22 — the exact refusal ssh applies. Two known_hosts files need two
+runs since only the last `-f` counts. The key blob still has to be
+compared and the cert chain still walked in Go, and the exit status and
+`# Host … found` output are not a documented interface. On Windows the
+same claims are unmeasured — `ssh-keygen -F` there is Unverified.
+
+### An unexpanded `~` on Windows (2026-12-04)
+
+> Superseded 2026-12-05: `verify ssh` reads no known_hosts file now (see "verify ssh checks the key exchange only"); this section records the removed layer.
+
+
+
+`ssh -G` prints `GlobalKnownHostsFile` with `~` unexpanded ("Host key
+sources pqcheck does not read", above), and the user list too when an
+older client prints it so. On Windows the home ssh expands it with is not
+one pqcheck can look up with certainty: in CI run 47161915989 Git for
+Windows' ssh, started from Git's bash with `HOME=D:/a/…`, expanded `~` to
+`/c/Users/runneradmin` (see "CI run 47161915989" above and "Unverified"),
+and Win32-OpenSSH has its own lookup, not read. From round Y (Y6), with
+`scanGOOS` `windows`, a known_hosts path `~` or `~/…` is `unknown` before
+connecting; POSIX is unchanged. The user list Win32-OpenSSH and Git's ssh
+print by default is already expanded (`C:\Users\runneradmin/.ssh/…`,
+`/c/Users/runneradmin/.ssh/…`, above), so the rule touches only a value a
+config sets with `~`.
 
 ### OpenSSL (read and observed 2026-12-03)
 
@@ -1470,8 +2281,9 @@ A `SystemRoot` that is a network path (two leading slashes or
 backslashes), has a `..` element, or differs, ignoring case and a
 trailing separator, from the REG_SZ value
 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `SystemRoot` is
-`unknown` and manage-bde is not run. When that value cannot be read, the
-environment's `SystemRoot` is used as before (see "Unverified"). Output
+`unknown` and manage-bde is not run. When that value cannot be read (or
+there is no registry reader), the finding is `unknown` and manage-bde is not
+run either (review 1, item 13; `TestBitLockerNoRegistryRunsNothing`). Output
 that holds a NUL byte but has an odd length is not decoded and is
 `unknown`.
 
@@ -1693,6 +2505,50 @@ age; no line text is kept. Any `AGE-SECRET-KEY-1` line is `unprotected`;
 `protected` needs at least one `AGE-SECRET-KEY-PQ-1` line and no other
 kind, no plugin identity and no file it could not judge (unreadable,
 encrypted or PEM). Everything else is `unknown`.
+
+Sources pqcheck does not read (review 1, item 4; read 2026-12-04):
+
+- getsops/sops v3.13.3 (tag object `3be48d73cbca74347b17f2c5b8fba49bd88c09ef`,
+  commit `26e2f4784ca61353082c32dbd987c25eda086dc9`, from
+  `git ls-remote`), `age/keysource.go` L29-L48,
+  https://github.com/getsops/sops/blob/26e2f4784ca61353082c32dbd987c25eda086dc9/age/keysource.go#L29-L48:
+  `SopsAgeKeyEnv = "SOPS_AGE_KEY"` ("a string list of age keys"),
+  `SopsAgeKeyCmdEnv = "SOPS_AGE_KEY_CMD"` ("a command to execute that
+  returns the age keys"), `SopsAgeSshPrivateKeyCmdEnv =
+  "SOPS_AGE_SSH_PRIVATE_KEY_CMD"` and `SopsAgeSshPrivateKeyFileEnv =
+  "SOPS_AGE_SSH_PRIVATE_KEY_FILE"`. L359-L388,
+  https://github.com/getsops/sops/blob/26e2f4784ca61353082c32dbd987c25eda086dc9/age/keysource.go#L359-L388:
+  with a home directory, SOPS stats `filepath.Join(userHomeDir, ".ssh",
+  "id_ed25519")` and `… "id_rsa"` and parses each that exists as an SSH
+  identity. These defaults arrived in v3.10.0 (tag commit
+  `4ed7060298fbcd00cafa359121ca62091b85bb6f`, from `git ls-remote`):
+  `age/keysource.go` L252-L273 there,
+  https://github.com/getsops/sops/blob/4ed7060298fbcd00cafa359121ca62091b85bb6f/age/keysource.go#L252-L273,
+  falls back to `~/.ssh/id_ed25519`, then `~/.ssh/id_rsa`, when
+  `SOPS_AGE_SSH_PRIVATE_KEY_FILE` is unset; the same file at v3.9.4, the
+  last v3.9 tag (commit `e794c79e2fda8b4932cf74aded946868295e291b`),
+  https://github.com/getsops/sops/blob/e794c79e2fda8b4932cf74aded946868295e291b/age/keysource.go,
+  has no `id_ed25519`, `id_rsa` or `UserHomeDir` (read 2026-12-04).
+- FiloSottile/passage 4e4c5ae14be91833791d45608f50868175c1490f,
+  `src/password-store.sh`,
+  https://github.com/FiloSottile/passage/blob/4e4c5ae14be91833791d45608f50868175c1490f/src/password-store.sh:
+  L9 `AGE="${PASSAGE_AGE:-age}"`; L12
+  `PREFIX="${PASSAGE_DIR:-$HOME/.passage/store}"`; `set_age_recipients`
+  uses `-R "$PASSAGE_RECIPIENTS_FILE"` when it is not empty (L58-L61),
+  else one `-r` per word of `PASSAGE_RECIPIENTS` (L63-L68), else walks up
+  from the entry's directory to `$PREFIX` for the first
+  `.age-recipients` (`-f`) and encrypts to it (L70-L82); only without one
+  does it use `-i "$IDENTITIES_FILE"`.
+
+`files.age` therefore checks each of those seven variables only for
+being empty (one table per tool, `unread` in `internal/agecheck/age.go`)
+and never puts a value in a finding; a set one rules out `protected`
+and leaves X25519 `unprotected`. It `Lstat`s `.age-recipients` at the store
+root (`PASSAGE_DIR` under `envFile`'s rules, else `~/.passage/store`) and
+never opens it; one there, a stat error other than not-exist, or a root
+it cannot determine rules out `protected`. Subdirectories of the store
+are not searched, and the SOPS SSH key files are neither stat'ed nor
+judged; both are said in the finding.
 
 ### GnuPG (read and observed 2026-12-03)
 
@@ -2067,6 +2923,17 @@ place that was skipped.
   a25bca518ea51f3aabe9ed5d867bb315830b3e2671ce967fcc3df87b2bfca6a7  pqcheck_windows_arm64.exe
   ```
 
+- Go's module source defaults (observed 2026-12-04 on this Mac, go1.27.4):
+  `env -i PATH="$PATH" HOME=/tmp/pqgohome GOENV=off GOTOOLCHAIN=local go env
+  GOPROXY GOSUMDB GONOSUMDB GOINSECURE GOPRIVATE GONOPROXY` prints
+  `https://proxy.golang.org,direct`, `sum.golang.org` and four empty
+  lines. `go help environment`: `GOPRIVATE, GONOPROXY, GONOSUMDB`
+  "Comma-separated list of glob patterns [...] of module path prefixes
+  that should always be fetched directly or that should not be compared
+  against the checksum database"; https://go.dev/ref/mod#private-modules.
+  `scripts/release-build.sh` exports these six values, so a caller's
+  `GOPROXY=off`, `GOSUMDB=off` or `GONOSUMDB=*` does not reach the build
+  (`TestReleaseBuildPinsModuleSources`).
 - actions/upload-artifact README (commit
   cf430e030ddbb5b0abf93d22962f4752f3646cd9, v7.0.2), "Permission Loss":
   "File permissions are not maintained during zipped artifact upload. All
@@ -2164,6 +3031,38 @@ place that was skipped.
     `DefaultLocale`, `ManifestType`, `ManifestVersion`.
   The three filled manifests validated against these schemas; a copy
   without `InstallerSha256` was rejected.
+- winget manifest schema 1.12.0, which the templates use (read and
+  checked 2026-12-04):
+  - microsoft/winget-pkgs commit 51991f3f7b55c7086315acacdfab4f2dc7b30267,
+    `doc/ValidationFailureGuide.md` L71-L75, `Manifest-Version-Deprecated`:
+    "The recommended schema version is **1.28.0** (1.12.0 is also
+    accepted)"; `doc/manifest/README.md` L10-L21 lists 1.28.0, 1.12.0,
+    1.10.0, 1.9.0, 1.7.0 and marks 1.0.0 to 1.6.0 "(deprecated)".
+    <https://github.com/microsoft/winget-pkgs/blob/51991f3f7b55c7086315acacdfab4f2dc7b30267/doc/ValidationFailureGuide.md#L71-L75>,
+    <https://github.com/microsoft/winget-pkgs/blob/51991f3f7b55c7086315acacdfab4f2dc7b30267/doc/manifest/README.md#L10-L21>.
+  - microsoft/winget-cli commit 794d29b57265de6508aae1fefb41839b7e7a1006,
+    `schemas/JSON/manifests/v1.12.0/manifest.installer.1.12.0.json`
+    L55-L70: `InstallerType` allows `portable`; `portable` is absent from
+    the v1.1.0 installer schema and first appears in v1.2.0. The 1.12.0
+    schemas require the same fields as the 1.28.0 ones listed above.
+    The three manifests `release-packaging.sh` fills for `v0.1.0-rc.1`
+    validated against the three 1.12.0 schemas (Python `jsonschema` in
+    Docker `python:3-slim`); a copy without `InstallerSha256` was rejected
+    ("'InstallerSha256' is a required property").
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.12.0/manifest.installer.1.12.0.json#L55-L70>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.12.0/manifest.defaultLocale.1.12.0.json>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.12.0/manifest.version.1.12.0.json>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.2.0/manifest.installer.1.2.0.json#L67>,
+    <https://github.com/microsoft/winget-cli/blob/794d29b57265de6508aae1fefb41839b7e7a1006/schemas/JSON/manifests/v1.1.0/manifest.installer.1.1.0.json>.
+  - microsoft/winget-cli tag v1.11.510 (commit
+    cf4eb460366da3319c6f4eddd20a907c1fe266dd, from `git ls-remote`),
+    `src/AppInstallerCommonCore/Public/winget/ManifestCommon.h` L45-L51:
+    the newest manifest version it names is `s_ManifestVersionV1_10 =
+    "1.10.0"`. The CI runner's winget is v1.11.510, so its schema header
+    warning (see "Release and CI workflows, third run") is expected with
+    1.12.0 too; not observed. The release workflow's tolerance for exit
+    -1978335192 with that one warning per file stays.
+    <https://github.com/microsoft/winget-cli/blob/cf4eb460366da3319c6f4eddd20a907c1fe266dd/src/AppInstallerCommonCore/Public/winget/ManifestCommon.h#L45-L51>.
 - winget-pkgs puts manifests under the lower-case first letter of the
   identifier, for example `manifests/m/Microsoft/PowerShell/<version>`;
   pqcheck's go to `manifests/a/afsharid/pqcheck/<version>`.
@@ -2173,6 +3072,39 @@ place that was skipped.
   `toolchain` line; the Homebrew binary is therefore not expected to equal
   the release binary. `Library/Homebrew/formula.rb` defines
   `std_go_args(output: bin/name, ldflags: nil, gcflags: nil, tags: nil)`.
+- Homebrew/brew commit 683ae7ad0065337df60ab7cfea3de3244e91dba4 (read
+  2026-12-04):
+  - `Library/Homebrew/ast_constants.rb` L10-L17,
+    `FORMULA_COMPONENT_PRECEDENCE_LIST`: `url`, `mirror`, `version`,
+    `sha256`, in that order; `pqcheck.rb.in` puts `version` between `url`
+    and `sha256`. <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/ast_constants.rb#L10-L17>.
+  - `Library/Homebrew/resource_auditor.rb` L77-L90 runs every `audit_*`
+    method unless `--only`/`--except` leaves it out, and L93-L108
+    `audit_version` reports "`version #{version_text}` is redundant with
+    version scanned from URL" when `Version.detect` on the URL gives the
+    same text; neither depends on `--strict` or on the tap. L97-L101
+    report another problem first only for a core or GitHub Packages
+    formula whose version is not an OCI tag
+    (`github_packages.rb` L81, `^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`);
+    `0.1.0` and `0.1.0-rc.2` are OCI tags.
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/resource_auditor.rb#L77-L108>,
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/github_packages.rb#L81>.
+  - `Library/Homebrew/version.rb` L383 `NUMERIC_WITH_DOTS`, L392
+    `PRERELEASE_SUFFIX` (`alpha`, `beta`, `pre`, `rc`, case-insensitive),
+    L468-L472 a `StemParser` for `.../archive/v2.074.0-rc1.tar.gz`;
+    `Library/Homebrew/test/version_spec.rb` L716-L717 expects `2.074.0-rc1`
+    from that URL. So for `.../archive/refs/tags/v0.1.0.tar.gz` or
+    `v0.1.0-rc.2.tar.gz` the formula's explicit `version` equals the
+    scanned one, and `brew audit` may call it redundant. No workflow runs
+    `brew audit`; `release-packaging.sh` writes the `version` line so the
+    formula's version does not depend on that scan (`TestFormulaVersion`).
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/version.rb#L383-L392>, <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/version.rb#L468-L472>,
+    <https://github.com/Homebrew/brew/blob/683ae7ad0065337df60ab7cfea3de3244e91dba4/Library/Homebrew/test/version_spec.rb#L716-L717>.
+- Release tags: `scripts/release-tag.sh` holds the one rule,
+  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$` (after the
+  hyphen, dot-separated identifiers, none empty); the release workflow's
+  "mode and version" step and `release-packaging.sh` call it
+  (`TestReleaseTagRule`, `TestReleaseWorkflowTagRule`).
 
 ### Release and CI workflows, first run (observed 2026-12-04, commit ffaf289)
 
@@ -2550,9 +3482,331 @@ Per check:
 - Disk encryption: never.
 `verify` never sets `Absent`.
 
+### Go `os/signal` (checked 2026-12-04, `go doc os/signal`, go1.27.4 darwin/arm64)
+
+- SIGPIPE: "If the program has not called Notify to receive SIGPIPE
+  signals ... A write to a broken pipe on file descriptors 1 or 2 (standard
+  output or standard error) will cause the program to exit with a SIGPIPE
+  signal." and "If the program has called Notify to receive SIGPIPE
+  signals, the file descriptor number does not matter. The SIGPIPE signal
+  will be delivered to the Notify channel, and the write will fail with a
+  syscall.EPIPE error." Observed: before `catchSIGPIPE`, a `pqcheck audit`
+  child whose stdout was a closed pipe died with `signal: broken pipe`
+  (`TestClosedStdoutExitCodes`, commit bb4d605).
+- Default: "A SIGHUP, SIGINT, or SIGTERM signal causes the program to
+  exit." Observed: a `fix --apply` child sent each of them while its FAKE
+  ssh waited in confirm died with `signal: interrupt`, `terminated` and
+  `hangup`, the written config left in place (`TestApplySignalDuringConfirm`,
+  commit bb4d605).
+- Windows: "If Notify is called for os.Interrupt, ^C or ^BREAK will cause
+  os.Interrupt to be sent on the channel, and the program will not exit.
+  os.Interrupt is the only signal that can be used on Windows." and "if
+  Notify is called, and Windows sends CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT or
+  CTRL_SHUTDOWN_EVENT to the process, Notify will return syscall.SIGTERM.
+  ... the process will still get terminated unless it exits. But receiving
+  syscall.SIGTERM will give the process an opportunity to clean up before
+  termination." pqcheck therefore catches `os.Interrupt` and
+  `syscall.SIGTERM` on Windows, and `SIGHUP` too elsewhere.
+- Caught versus ignored across exec: `runtime/signal_unix.go`,
+  `clearSignalHandlers`, "clears all signal handlers that are not ignored
+  back to the default. This is called by the child after a fork". A
+  signal set to `SIG_IGN` with `signal.Ignore` therefore stays ignored in
+  the ssh pqcheck starts; one caught with `signal.Notify` is reset. pqcheck
+  uses Notify for SIGPIPE.
+
+### Sticky bit on a directory (read and run 2026-12-04)
+
+The Open Group Base Specifications Issue 8 (IEEE Std 1003.1-2024):
+`sys/stat.h` gives `S_ISVTX` "On directories, restricted deletion flag"
+(https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_stat.h.html).
+XBD 4.5 "Directory Protection"
+(https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html)
+limits, in a writable directory with `S_ISVTX` set, removing or renaming
+a file to a process whose effective user ID owns the file or the
+directory, or that has appropriate privileges; `rename()` lists the
+`[EPERM]`/`[EACCES]` error for it
+(https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).
+Neither restricts creating a new name. Run in Docker (`--network none`,
+`buildpack-deps:bookworm-scm`, Linux), as root then as `nobody`:
+
+```sh
+docker run --rm --network none buildpack-deps:bookworm-scm sh -c 'mkdir -m 1777 /d; echo a > /d/config; stat -c "%a %U %n" /d /d/config; su nobody -s /bin/sh -c "echo b > /d/record.json && echo created: \$(stat -c \"%U %n\" /d/record.json); mv /d/config /d/x; echo mv exit \$?; rm -f /d/config; echo rm exit \$?"'
+```
+
+```text
+1777 root /d
+644 root /d/config
+created: nobody /d/record.json
+mv: cannot move '/d/config' to '/d/x': Operation not permitted
+mv exit 1
+rm: cannot remove '/d/config': Operation not permitted
+rm exit 1
+```
+
+So a `.ssh` or `pqcheck-backup` with mode 1777 still lets another user
+create a missing config, backup or undo record there; `fix` refuses it
+(README, "`fix`").
+
+### `ReplaceFileW` (read 2026-12-04)
+
+Microsoft, "ReplaceFileW function (winbase.h)",
+https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew
+(`ms.date` 2018-12-05, `updated_at` 2025-07-01; accessed 2026-12-04).
+`internal/sshcheck/replace_windows.go` calls it with a backup name and
+`dwReplaceFlags` 0.
+
+- Replaced file: "This file is opened with the GENERIC_READ, DELETE, and
+  SYNCHRONIZE access rights. The sharing mode is FILE_SHARE_READ |
+  FILE_SHARE_WRITE | FILE_SHARE_DELETE." "The caller must have write
+  access to the file to be replaced."
+- Flags: `REPLACEFILE_WRITE_THROUGH` "This value is not supported."
+  `REPLACEFILE_IGNORE_MERGE_ERRORS` and `REPLACEFILE_IGNORE_ACL_ERRORS`:
+  with them and without `WRITE_DAC` access "the function succeeds but the
+  ACLs are not preserved". pqcheck sets neither.
+- `ERROR_UNABLE_TO_MOVE_REPLACEMENT` (1176): "If lpBackupFileName was
+  specified, the replaced and replacement files retain their original file
+  names. Otherwise, the replaced file no longer exists". So pqcheck always
+  passes a backup name.
+- `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` (1177): "The file to be replaced
+  still exists with a different name. If lpBackupFileName is specified, it
+  will be the name of the replaced file." pqcheck links it back to the
+  config's name (`putBackOld`).
+- `ERROR_UNABLE_TO_REMOVE_REPLACED` (1175): "The replaced and replacement
+  files retain their original file names." Any other error: "the replaced
+  and replacement files will retain their original file names".
+- Preserved from the original: "Creation time", "Short file name",
+  "Object identifier", "DACLs", "Security resource attributes",
+  "Encryption", "Compression", "Named streams not already in the
+  replacement file". The owner is not in the list.
+- "The resulting file has the same file ID as the replacement file." "The
+  backup file, replaced file, and replacement file must all reside on the
+  same volume." The page does not say the replacement is atomic.
+
+The `in_place/symlink` and `in_place/hard_link` subtests of
+`TestFixFakeSwapBeforeReplace` and `TestFixFakeUndoSwapBeforeReplace`
+(CI job 144532355144, above) are now `windows/symlink` and
+`windows/hard_link`: they run the `ReplaceFileW` write style, on Windows
+the real call and elsewhere the stand-in of `replace_other.go`. The
+`this_system` subtests are unchanged; on Windows they now run the same
+style as `windows`.
+
+### GitHub Actions environments and plans (read 2026-12-04)
+
+Primary sources: `docs.github.com` (backing `github/docs` commit
+`c6821311120f69980bf7a6964d116d7bb11eb68d`), `cli.github.com`, and `cli/cli`
+tag `v2.106.1` (commit `9171e63e7e6028db976bd064d9f65ce62c93d2ff`).
+
+- Public vs. private repository plan gating for personal accounts (and
+  organizations where noted):
+  - "Environments, environment secrets, and deployment protection rules are
+    available in public repositories for all current GitHub plans." "For access
+    to environments, environment secrets, and deployment branches in private or
+    internal repositories, you must use GitHub Pro, GitHub Team, or GitHub
+    Enterprise."
+    https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/gated-features/environments.md#L1)
+  - "Users with GitHub Free plans can only configure environments for public
+    repositories. If you convert a repository from public to private, any
+    configured protection rules or environment secrets will be ignored, and you
+    will not be able to configure any environments." "Creation of an
+    environment in a private repository is available to organizations with
+    GitHub Team and users with GitHub Pro."
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments.md#L32-L48)
+  - Environment secrets: "If you are using GitHub Free, environment secrets are
+    only available in public repositories. For access to environment secrets in
+    private or internal repositories, you must use GitHub Pro, GitHub Team, or
+    GitHub Enterprise."
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#environment-secrets
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L108)
+  - Deployment branches and tags: "Deployment branches and tags are available
+    for all public repositories. For users on GitHub Pro or GitHub Team plans,
+    deployment branches and tags are also available for private repositories."
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L69)
+  - Required reviewers (and its `Prevent self-review` sub-option), wait timers,
+    allowing administrators to bypass protection rules, and custom deployment
+    protection rules are documented as public-only on GitHub Free, GitHub Pro,
+    and GitHub Team:
+    - "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, required
+      reviewers are only available for public repositories." (L35)
+    - "You also have the option to prevent self-reviews for deployments to
+      protected environments." (L28, under Required reviewers)
+    - "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, wait
+      timers are only available for public repositories." (L46)
+    - "Allowing administrators to bypass protection rules is only available for
+      public repositories for users on GitHub Free, GitHub Pro, and GitHub Team
+      plans." (L82)
+    - "Custom deployment protection rules are only available for public
+      repositories for users on GitHub Free, GitHub Pro, and GitHub Team
+      plans." (L97)
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L24-L99)
+- Deployment branch and tag pattern matching:
+  - "The deployment branch or tag rule is matched against the `GITHUB_REF` of
+    the workflow run." "Wildcard characters will not match `/`, to match
+    branches or tags that begin with `release/` and contain an additional
+    single slash, use `release/*/*`. For more information about syntax options
+    for deployment branches, see the Ruby `File.fnmatch` documentation."
+    "Name patterns must be configured for branches or tags individually."
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/workflows-and-actions/deployments-and-environments.md#L62-L64
+    and
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/actions/branch-and-tag-deployment-rules-configuration.md#L1-L2)
+- Auto-creation of a referenced environment:
+  - "Running a workflow that references an environment that does not exist will
+    create an environment with the referenced name. If the environment is
+    created from running implicit page builds (for example, from a branch or
+    folder source), the source branch will be added as a protection rule to the
+    environment. Otherwise, the newly created environment will not have any
+    protection rules or secrets configured. Anyone that can edit workflows in
+    the repository can create environments via a workflow file, but only
+    repository admins can configure the environment."
+    "To configure an environment in a personal account repository, you must be
+    the repository owner. To configure an environment in an organization
+    repository, you must have `admin` access."
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments.md#L95
+    and
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/actions/permissions-statement-environment.md#L1)
+- Secrets access and precedence with `environment:`:
+  - A workflow can access up to 100 repository secrets (read when the workflow
+    run is queued) and, for jobs referencing an environment, up to 100
+    environment secrets (read when the job referencing the environment starts).
+  - "If a secret with the same name exists at multiple levels, the secret at
+    the lowest level takes precedence. For example, if an organization-level
+    secret has the same name as a repository-level secret, then the
+    repository-level secret takes precedence. Similarly, if an organization,
+    repository, and environment all have a secret with the same name, the
+    environment-level secret takes precedence."
+    https://docs.github.com/en/actions/reference/security/secrets
+    (source:
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/content/actions/reference/security/secrets.md#L25-L41
+    and
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/data/reusables/codespaces/secret-precedence.md#L1)
+- REST API endpoints and `gh secret set --env` (read 2026-12-04):
+  - `PUT /repos/{owner}/{repo}/environments/{environment_name}` accepts
+    `wait_timer`, `prevent_self_review` (`boolean`), `reviewers` (array of
+    `{type: "User"|"Team", id: integer}` or `null`), and
+    `deployment_branch_policy` (`{protected_branches, custom_branch_policies}`
+    with opposite booleans, or `null`). Requires `repo` scope (classic PAT /
+    OAuth) or `"Administration"` repository permissions (`access: write`).
+    https://docs.github.com/en/rest/deployments/environments#create-or-update-an-environment
+  - `POST /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies`
+    requires `deployment_branch_policy.custom_branch_policies: true` on the
+    environment; accepts `name` (`string`, required; wildcards do not match
+    `/`) and `type` (`"branch"` or `"tag"`). Requires `repo` scope (classic PAT
+    / OAuth) or `"Administration"` repository permissions (`access: write`).
+    https://docs.github.com/en/rest/deployments/branch-policies#create-a-deployment-branch-policy
+  - `gh secret set <secret-name> --env <environment>` sets a deployment
+    environment secret. `cli/cli` tag `v2.106.1` (commit
+    `9171e63e7e6028db976bd064d9f65ce62c93d2ff`), `pkg/cmd/secret/set/set.go`
+    L190:
+    ``cmd.Flags().StringVarP(&opts.EnvName, "env", "e", "", "Set deployment `environment` secret")``
+    https://cli.github.com/manual/gh_secret_set
+    (source:
+    https://github.com/cli/cli/blob/9171e63e7e6028db976bd064d9f65ce62c93d2ff/pkg/cmd/secret/set/set.go#L190).
+    The backing REST endpoint
+    `PUT /repos/{owner}/{repo}/environments/{environment_name}/secrets/{secret_name}`
+    requires collaborator access plus `repo` scope (classic PAT / OAuth) or
+    `"Environments"` repository permissions (`access: write`).
+    https://docs.github.com/en/rest/actions/secrets#create-or-update-an-environment-secret
+  - Fine-grained PAT permission mappings above verified in `github/docs` commit
+    `c6821311120f69980bf7a6964d116d7bb11eb68d`,
+    `src/github-apps/data/fpt-2026-03-10/fine-grained-pat-permissions.json`
+    (`administration`: `put /repos/{owner}/{repo}/environments/{environment_name}`
+    and
+    `post /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies`
+    with `access: write`; `environments`:
+    `put /repos/{owner}/{repo}/environments/{environment_name}/secrets/{secret_name}`
+    with `access: write`):
+    https://github.com/github/docs/blob/c6821311120f69980bf7a6964d116d7bb11eb68d/src/github-apps/data/fpt-2026-03-10/fine-grained-pat-permissions.json
+
+### Release workflow inputs (read 2026-12-04)
+
+- `gh release create -p, --prerelease`: "Mark the release as a
+  prerelease". `cli/cli` tag `v2.106.1`,
+  `pkg/cmd/release/create/create.go` L213:
+  ``cmd.Flags().BoolVarP(&opts.Prerelease, "prerelease", "p", false, "Mark the release as a prerelease")``
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/release/create/create.go#L213
+  and https://cli.github.com/manual/gh_release_create
+- `gh release view --json` offers the fields `isDraft` and `isPrerelease`
+  (`cli/cli` tag `v2.106.1`, `pkg/cmd/release/shared/fetch.go` L31-L32;
+  they hold the API's `draft` and `prerelease`, L50-L51):
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/release/shared/fetch.go#L25-L51
+- actions/checkout v4.4.0 (commit
+  11d5960a326750d5838078e36cf38b85af677262), `action.yml` L52-L54 and
+  L74-L76: `persist-credentials` "Whether to configure the token or SSH
+  key with the local git config", `default: true`; `fetch-depth` "Number
+  of commits to fetch. 0 indicates all history for all branches and
+  tags.", `default: 1`. README L9: "The auth token is persisted in the
+  local git config. [...] Set `persist-credentials: false` to opt-out."
+  `src/git-source-provider.ts` L172-L178: with `fetchDepth <= 0` it fetches
+  `refHelper.getRefSpecForAllHistory`, which is (`src/ref-helper.ts` L69-L70)
+  `['+refs/heads/*:refs/remotes/origin/*', tagsRefSpec]`, so `origin/main`
+  exists in such a checkout whatever ref triggered the run.
+  https://github.com/actions/checkout/blob/11d5960a326750d5838078e36cf38b85af677262/action.yml#L52-L76
+  https://github.com/actions/checkout/blob/11d5960a326750d5838078e36cf38b85af677262/src/ref-helper.ts#L69-L70
+- actions/setup-go v5.6.0 (commit
+  40f1582b2485089dde7abd97c1529aa768e1baff), `action.yml` L15-L17:
+  `cache`, "Used to specify whether caching is needed.", `default: true`.
+  https://github.com/actions/setup-go/blob/40f1582b2485089dde7abd97c1529aa768e1baff/action.yml#L15-L17
+- `gh secret delete <secret-name>` with `-e, --env` "Delete a secret for
+  an environment"; without it, the repository secret (`cli/cli` tag
+  `v2.106.1`, `pkg/cmd/secret/delete/delete.go` L40, L83).
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/secret/delete/delete.go#L40-L84
+- `gh api`: `-X, --method` (default `GET`), `-f, --raw-field`, `-F,
+  --field`, `--input <file>` ("use "-" to read from standard input")
+  (`cli/cli` tag `v2.106.1`, `pkg/cmd/api/api.go` L299-L307).
+  https://github.com/cli/cli/blob/v2.106.1/pkg/cmd/api/api.go#L299-L307
+
 ## Unverified
 
 Check each before relying on it.
+
+- For a host name with several addresses, ssh tries them in the order
+  `getaddrinfo` returns and handshakes with the first that connects; Go's
+  dialer has its own order and fallback. pqcheck's one handshake may reach
+  another address than ssh does; not observed.
+
+- Git for Windows' mount table: the config scan (`localPath`) reads a
+  config path below `/etc/ssh/` as `<root>\etc\ssh\...` (before review 1
+  the same held for known_hosts paths, `knownHostsPath` — deleted).
+  An edited `/etc/fstab` that mounts
+  `/etc` (or `/etc/ssh`) elsewhere would make ssh read another file than
+  pqcheck does; not checked on Windows, and pqcheck does not read the
+  mount table. Which directories besides `/`, `/tmp` and the drives the
+  default installation mounts was not read either.
+
+- An environment's deployment tag rule `v*`: whether it matches a tag
+  push of `v0.1.0`. GitHub says the rule "is matched against the
+  `GITHUB_REF`" (for a tag `refs/tags/v0.1.0`) and that wildcards do not
+  match `/` (section "GitHub Actions environments and plans"); its own
+  examples use tag names. Not observed; RELEASING.md asks for a candidate
+  tag first.
+- A job with `environment: release` in a private repository on GitHub
+  Free, where environments cannot be configured: not observed whether the
+  job runs (without environment secrets) or fails at once. Also not
+  observed: whether a job that is skipped by its `if:` creates the
+  environment it names (the docs speak of "running a workflow that
+  references an environment").
+- On a tag push, whether `GITHUB_SHA` is the tag object or the commit for
+  an annotated tag: not looked up. `scripts/release-ancestor.sh` resolves
+  its argument with `^{commit}`, so both work.
+
+- `ReplaceFileW` on a config with the read-only attribute, and on one
+  another process holds open without `FILE_SHARE_DELETE`: expected to
+  fail (the page asks for write access and opens the file with delete
+  sharing), not yet run. pqcheck refuses a read-only config before the
+  call, and `TestFixFakeReadOnlyWindows` and
+  `TestFixFakeTargetOpenWindows` expect "not written"; they run on the
+  Windows CI job only.
+- Whether `ReplaceFileW` can leave the config half written when the
+  machine loses power: not documented either way.
 
 - Win32-OpenSSH accepts `-F none` and gives its built-in default on the
   Windows Server 2025 image (run 47161915989, above); other Windows builds
@@ -2589,10 +3843,14 @@ Check each before relying on it.
   deny entries or an owner other than the user; job 144475595049 shows
   one explicit ACL only.
 - `audit` looks at each ssh config path with `os.Stat` and opens only a
-  regular file or the null device (`regfile.Open`, `openConfig`), so a FIFO, device or directory
-  gives `unknown` without being opened; a FIFO put at the path between
-  that `os.Stat` and the open is still opened, and that open blocks. The
-  window is not closed and not tested.
+  regular file or the null device (`regfile.Open`, `openConfig`), so a
+  FIFO, device or directory gives `unknown` without being opened. On
+  unix `regfile_unix.go` opens with `O_NONBLOCK`
+  (`internal/regfile/regfile_unix_test.go` `TestSwappedToFIFO`), and the
+  unchanged check re-reads through `openConfig` too
+  (`TestUnchangedRefusesFIFO`), so a FIFO swapped in after the stat is
+  refused, not blocked on. On non-unix builds there is no `O_NONBLOCK`
+  (`regfile_other.go`) and that window stays open, untested.
 - Windows, outside the test hooks: whether `pinFile` refuses a file
   replaced by a real concurrent process (the swaps of job 144532355144,
   above, are made by the test hooks `beforeReplace` and `pinOpen` at fixed
@@ -2630,8 +3888,10 @@ Check each before relying on it.
 - age: which kind of key a plugin identity (`AGE-PLUGIN-…`) holds; the
   v1.3.0 notes say hybrid identities can be converted for
   `age-plugin-pq`, so a plugin line may be post-quantum or not, and
-  pqcheck reports it `unknown`. rage's file handling and identities kept
-  in `SOPS_AGE_KEY`, `SOPS_AGE_KEY_CMD` or other places were not read.
+  pqcheck reports it `unknown`. rage's file handling was not read. The
+  SSH keys SOPS tries (`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`) are not
+  looked at, so an X25519-only SOPS setup through them is not seen;
+  whether they should block `protected` is open for the owner.
 - GnuPG: the RFC 9980 algorithms (IDs 35-40) were not observed in a
   listing (2.5.22 predates `--allow-9980`); GnuPG 2.3, 2.6 and later,
   Gpg4win and GPG Suite (macOS) were not observed and get `unknown`. Whether
@@ -2692,8 +3952,7 @@ Check each before relying on it.
   BitLocker"); other Windows versions and images are not observed, and no
   Microsoft primary document was read. A value that is missing, of another
   type or unreadable has not been seen on a real system; then
-  `disk.bitlocker` falls back to the environment's `SystemRoot`, which
-  whoever starts pqcheck can set.
+  `disk.bitlocker` is `unknown` and does not run manage-bde.
 - `manage-bde -status` on an encrypted volume: the strings `Protection On`
   and `Fully Encrypted` have not been observed (only `Protection Off` and
   `Fully Decrypted`, run 47197062702), nor the byte encoding pqcheck
@@ -2742,8 +4001,11 @@ Check each before relying on it.
   the refusal itself was seen only on this Mac and in Docker. No CI step
   gives it a key with a passphrase.
 - Why `winget validate` v1.11.510 warns about the 1.28.0 schema header.
-  One guess, without evidence: the client knows an older newest schema
-  than 1.28.0. The manifests keep `ManifestVersion: 1.28.0`.
+  Its `ManifestCommon.h` names 1.10.0 as the newest manifest version
+  (see "Packaging"), which fits, but the warning's source line was not
+  read. The manifests now use `ManifestVersion: 1.12.0`, still newer than
+  1.10.0; whether v1.11.510 warns the same way about 1.12.0 has not been
+  observed.
 - Why Windows PowerShell 5.1 started from pwsh did not find
   `Get-FileHash`. The likely cause, not confirmed: the child inherits
   PowerShell 7's `PSModulePath` and loads the wrong
@@ -2780,3 +4042,19 @@ Check each before relying on it.
 - The SHA-256 of GitHub's source tarball for a tag is known only once the
   repository is public; the Homebrew formula for a real release is filled
   then (docs/RELEASING.md).
+- Runtime behavior of a GitHub Actions job referencing `environment:` in a
+  private repository on a plan without private-repository environments (such as
+  GitHub Free): `docs.github.com` (read 2026-12-04) states that GitHub Free
+  users can only configure environments for public repositories and that
+  converting a public repository to private causes configured protection rules
+  and environment secrets to be ignored, but does not explicitly state whether
+  a workflow job with `environment:` in a GitHub Free private repository runs
+  (ignoring environment features) or fails with an error.
+- Whether a tag deployment policy (`type: tag`) with a pattern such as `v*` is
+  matched against the short tag name or the full `refs/tags/...` ref:
+  `docs.github.com` (read 2026-12-04) states that rules are matched against
+  `GITHUB_REF`, while its examples (`releases/*`) omit the `refs/heads/` or
+  `refs/tags/` prefix; exact tag-pattern matching was not tested against live
+  GitHub.
+- The owning account's GitHub plan is unknown; on 2026-12-04,
+  `gh api user --jq .plan` returned `null` with the token in use.

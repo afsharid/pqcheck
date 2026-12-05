@@ -3,6 +3,7 @@ package diskcheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -38,13 +39,17 @@ func bitLocker(ctx context.Context, s machine.System) finding.Finding {
 		return f
 	}
 	// The environment can be changed by whoever starts pqcheck; the
-	// registry value is the machine's own. When it can be read and
-	// differs, manage-bde is not run from the environment's directory.
-	if s.RegRead != nil {
-		if reg, err := s.RegRead(regCurrentVersion, "SystemRoot"); err == nil && !sameDir(reg, root) {
-			f.Detail = fmt.Sprintf("SystemRoot %q differs from the registry's %q, so pqcheck does not run manage-bde.", root, reg)
-			return f
-		}
+	// registry value is the machine's own. manage-bde runs only from the
+	// directory the registry names: when the value cannot be read, or
+	// differs, it is not run.
+	reg, err := regSystemRoot(s)
+	if err != nil {
+		f.Detail = fmt.Sprintf("The registry could not be read (%s %s: %v), so pqcheck cannot check SystemRoot %q and does not run manage-bde.", regCurrentVersion, "SystemRoot", err, root)
+		return f
+	}
+	if !sameDir(reg, root) {
+		f.Detail = fmt.Sprintf("SystemRoot %q differs from the registry's %q, so pqcheck does not run manage-bde.", root, reg)
+		return f
 	}
 	bin := strings.TrimRight(root, `\/`) + `\System32\manage-bde.exe`
 	f.Client = bin
@@ -70,6 +75,16 @@ func bitLocker(ctx context.Context, s machine.System) finding.Finding {
 		f.Detail = fmt.Sprintf("`manage-bde -status %s` printed %q (%s). manage-bde needs an administrator, and pqcheck reads its English output only.", drive, clip([]byte(text)), exitText(err))
 	}
 	return f
+}
+
+var errNoRegistry = errors.New("no registry reader")
+
+// regSystemRoot reads the machine's SystemRoot from the registry.
+func regSystemRoot(s machine.System) (string, error) {
+	if s.RegRead == nil {
+		return "", errNoRegistry
+	}
+	return s.RegRead(regCurrentVersion, "SystemRoot")
 }
 
 // regCurrentVersion holds the machine's SystemRoot value (docs/FACTS.md,

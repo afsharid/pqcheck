@@ -1,0 +1,3 @@
+# The release key fingerprint SHA256:ysIwyk... in README.md is that of the
+# public key in release/allowed_signers, not a secret.
+a0ec1e93fc9befd03f4ee6131f33d6e12f58b067:README.md:generic-api-key:67

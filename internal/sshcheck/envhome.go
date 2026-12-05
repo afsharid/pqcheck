@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -34,12 +35,15 @@ func homeMismatch(paths []string) string {
 	if scanGOOS == "windows" {
 		vars, unset = "HOME and USERPROFILE", "HOME and USERPROFILE are not set"
 	}
-	var homes []string
+	var homes, all []string
 	for _, p := range paths {
 		if p == "" {
 			continue
 		}
 		h := filepath.Dir(filepath.Dir(p))
+		if !slices.ContainsFunc(all, func(o string) bool { return sameDir(o, h) }) {
+			all = append(all, h)
+		}
 		if env == "" || !filepath.IsAbs(env) || !sameDir(env, h) {
 			homes = append(homes, h)
 		}
@@ -67,7 +71,12 @@ func homeMismatch(paths []string) string {
 	if len(homes) == 1 {
 		target = homes[0]
 	}
-	return msg + "; ssh takes its home from the account database, not from " + vars + ". " +
-		"pqcheck shows, writes and restores nothing while the two differ. " +
-		"To let pqcheck change that file, run it again with HOME set to " + target + "; to leave the file alone, do nothing."
+	msg += "; ssh takes its home from the account database, not from " + vars + ". " +
+		"pqcheck shows, writes and restores nothing while the two differ. "
+	if len(all) > 1 {
+		// No one HOME fits every client: only --ssh is a way out.
+		return msg + "The clients report more than one home (" + strings.Join(all, ", ") + "), and HOME can name only one: " +
+			"run pqcheck fix (and --apply, --undo) with --ssh <path> for one client, with HOME set to the home that client reports; to leave the files alone, do nothing."
+	}
+	return msg + "To let pqcheck change that file, run it again with HOME set to " + target + "; to leave the file alone, do nothing."
 }

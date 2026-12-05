@@ -2,30 +2,32 @@ package sshcheck
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
+	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/report"
 )
 
 const (
 	verifyID = "ssh.verify"
 	// clientVersion names pqcheck honestly in the server's log.
 	clientVersion = "SSH-2.0-pqcheck"
+	// hostIdentityNote marks every verify ssh finding: pqcheck measures
+	// the key exchange only; it reads no known_hosts file and checks no
+	// host key authenticity.
+	hostIdentityNote = "not checked; pqcheck reads no known_hosts file and checks no host key authenticity"
 )
 
 // libsshCurve25519 is accepted by golang.org/x/crypto/ssh (kex.go line 456 in
@@ -82,7 +84,7 @@ func verifyTitle(host string) string { return "SSH key exchange with " + host }
 // `ssh -G` and then runs VerifyClient. Without an ssh client the user's
 // order is unknown, so it returns unknown and connects nowhere.
 func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
-	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown}
+	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown, HostIdentity: hostIdentityNote}
 	path := v.SSH
 	var err error
 	if path == "" {
@@ -96,7 +98,8 @@ func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
 	}
 	f.Client = path
 	f.Version, _ = Version(ctx, path)
-	fmt.Fprintf(v.Log, "reading the ssh configuration for %s with %s -G (no connection)\n", host, path)
+	// The host, the path and ssh -G's HostName are escaped for the terminal.
+	fmt.Fprintf(v.Log, "reading the ssh configuration for %s with %s -G (no SSH connection)\n", report.Escape(host), report.Escape(path))
 	c, err := Resolve(ctx, path, host, v.Options)
 	if err != nil {
 		f.Detail = unknownDetail(err) + "; pqcheck connected nowhere"
@@ -107,175 +110,94 @@ func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
 	return r
 }
 
-// khState is the result of the known_hosts check.
-type khState int
-
-const (
-	khUnchecked khState = iota // no entry, no file, or no key of this type
-	khMatch
-	khConflict // a different key of the same type, or a revoked key
-	khRefused  // OpenSSH would refuse the key under the user's config
-)
-
-type hostCheck struct {
-	state khState
-	note  string
-}
-
-// knownHosts holds the user's known_hosts files, read only.
-type knownHosts struct {
-	cb   ssh.HostKeyCallback
-	note string // why cb is nil
-	name string // the name looked up, as OpenSSH does
-}
-
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[1:])
-		}
-	}
-	return p
-}
-
-func loadKnownHosts(c Client, hostname, port string) knownHosts {
-	kh := knownHosts{name: net.JoinHostPort(hostname, port)}
-	if c.HostKeyAlias != "" {
-		// OpenSSH looks the alias up without the port.
-		kh.name = net.JoinHostPort(c.HostKeyAlias, "22")
-	}
-	var files []string
-	for _, p := range append(slices.Clone(c.UserKnownHosts), c.GlobalKnownHosts...) {
-		if strings.Contains(p, "%") || strings.EqualFold(p, "none") {
-			continue
-		}
-		p = expandHome(p)
-		if _, err := os.Stat(p); err == nil {
-			files = append(files, p)
-		}
-	}
-	if len(files) == 0 {
-		kh.note = "no known_hosts file found"
-		return kh
-	}
-	cb, err := knownhosts.New(files...)
-	if err != nil {
-		kh.note = "known_hosts could not be read: " + err.Error()
-		return kh
-	}
-	kh.cb = cb
-	return kh
-}
-
-// knownTypes returns the key types known_hosts holds for the host. It asks
-// with a throwaway key, which matches nothing.
-func (kh knownHosts) knownTypes() []string {
-	if kh.cb == nil {
-		return nil
-	}
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil
-	}
-	probe, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		return nil
-	}
-	var ke *knownhosts.KeyError
-	if err := kh.cb(kh.name, &net.TCPAddr{IP: net.IPv4zero}, probe); errors.As(err, &ke) {
-		var out []string
-		for _, k := range ke.Want {
-			if !slices.Contains(out, k.Key.Type()) {
-				out = append(out, k.Key.Type())
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func (kh knownHosts) check(remote net.Addr, key ssh.PublicKey) hostCheck {
-	if kh.cb == nil {
-		return hostCheck{khUnchecked, "host key not checked: " + kh.note}
-	}
-	err := kh.cb(kh.name, remote, key)
-	var ke *knownhosts.KeyError
-	var re *knownhosts.RevokedError
+// badHostName says why a host name `ssh -G` printed is not one pqcheck
+// connects to: empty, over the 253-byte DNS limit (RFC 1035), holding
+// white space, a control, invisible or bidirectional character or a
+// non-ASCII byte (anything outside 0x21–0x7e), or a bracket —
+// net.JoinHostPort adds the brackets of an IPv6 address itself, so a name
+// that already holds one is not a host name. What is left must be a
+// canonical dotted IPv4 address, a bare IPv6 address (a zone of
+// [A-Za-z0-9._-] stays) or an ASCII DNS name of 1–63-byte labels of
+// [A-Za-z0-9_-] that neither start nor end with '-', at most one trailing
+// dot, and a last label that is not all digits and does not start with
+// 0x — the last rule keeps the inet_aton forms (0177.0.0.1, 127.1,
+// 2130706433, 0x7f000001) OpenSSH reads as an IPv4 address while Go's
+// dialer asks DNS, which could connect a different machine (RFC 3986
+// §3.2.2). Else "".
+func badHostName(h string) string {
 	switch {
-	case err == nil:
-		return hostCheck{khMatch, "host key matches known_hosts"}
-	case errors.As(err, &re):
-		return hostCheck{khConflict, "WARNING: this host key is marked @revoked in known_hosts"}
-	case errors.As(err, &ke) && len(ke.Want) == 0:
-		return hostCheck{khUnchecked, "host key not checked: " + knownhosts.Normalize(kh.name) + " is not in known_hosts"}
-	case errors.As(err, &ke):
-		var types []string
-		for _, w := range ke.Want {
-			if w.Key.Type() == key.Type() {
-				return hostCheck{khConflict, "WARNING: known_hosts holds a different " + key.Type() +
-					" key for this host (" + w.Filename + fmt.Sprintf(" line %d", w.Line) + "); the server may not be the one you know"}
-			}
-			types = append(types, w.Key.Type())
-		}
-		return hostCheck{khUnchecked, "host key not checked: no " + key.Type() + " key in known_hosts (it has " + strings.Join(types, ", ") + ")"}
-	default:
-		return hostCheck{khUnchecked, "host key not checked: " + err.Error()}
+	case h == "":
+		return "is empty"
+	case len(h) > 253:
+		return fmt.Sprintf("is %d bytes; a DNS name is at most 253 (RFC 1035)", len(h))
 	}
-}
-
-// applyHostKeyRules applies the host key settings from `ssh -G` that would
-// make OpenSSH refuse a key pqcheck accepted, or that pqcheck cannot check.
-func applyHostKeyRules(c Client, key ssh.PublicKey, hc hostCheck) hostCheck {
-	keys := []ssh.PublicKey{key}
-	if cert, ok := key.(*ssh.Certificate); ok {
-		keys = []ssh.PublicKey{cert.Key, cert.SignatureKey}
-		if c.CASignatureAlgorithms != nil && cert.Signature != nil &&
-			!slices.Contains(c.CASignatureAlgorithms, cert.Signature.Format) {
-			return hostCheck{khRefused, hc.note + fmt.Sprintf("; host certificate signed with %s, which CASignatureAlgorithms does not list", cert.Signature.Format)}
+	for _, r := range h {
+		if r <= 0x20 || r >= 0x7f {
+			return "holds white space, a control, invisible or bidirectional character, or a non-ASCII byte"
 		}
 	}
-	if c.RequiredRSASize > 0 {
-		for _, k := range keys {
-			cp, ok := k.(ssh.CryptoPublicKey)
-			if !ok {
-				continue
-			}
-			if rk, ok := cp.CryptoPublicKey().(*rsa.PublicKey); ok && rk.N.BitLen() < c.RequiredRSASize {
-				return hostCheck{khRefused, hc.note + fmt.Sprintf("; RSA key of %d bits is below RequiredRSASize %d", rk.N.BitLen(), c.RequiredRSASize)}
+	if strings.ContainsAny(h, "[]") {
+		return "holds a bracket"
+	}
+	if strings.Contains(h, ":") {
+		addr, err := netip.ParseAddr(h)
+		if err != nil || !addr.Is6() {
+			return "is not a bare IPv6 address"
+		}
+		for _, c := range []byte(addr.Zone()) {
+			if !hostLabelByte(c) && c != '.' {
+				return fmt.Sprintf("has a zone %q holding a byte outside [A-Za-z0-9._-]", addr.Zone())
 			}
 		}
+		return ""
 	}
-	if hc.state == khMatch && c.RevokedHostKeys != "" && !strings.EqualFold(c.RevokedHostKeys, "none") {
-		return hostCheck{khUnchecked, hc.note + "; RevokedHostKeys is set; pqcheck does not read it"}
+	if addr, err := netip.ParseAddr(h); err == nil && addr.Is4() {
+		return ""
 	}
-	return hc
+	trimmed := strings.TrimSuffix(h, ".")
+	if trimmed == "" {
+		return "is a bare dot"
+	}
+	labels := strings.Split(trimmed, ".")
+	last := labels[len(labels)-1]
+	if digits(last) {
+		return fmt.Sprintf("ends in the all-digit label %q, which OpenSSH may read as a non-canonical IPv4 address while Go's dialer does not", last)
+	}
+	if len(last) >= 2 && last[0] == '0' && (last[1] == 'x' || last[1] == 'X') {
+		return fmt.Sprintf("ends in the hex-form label %q, which OpenSSH may read as a non-canonical IPv4 address while Go's dialer does not", last)
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 {
+			return fmt.Sprintf("has a label of %d bytes; a DNS label is 1 to 63 (RFC 1035)", len(l))
+		}
+		if l[0] == '-' || l[len(l)-1] == '-' {
+			return fmt.Sprintf("has a label %q starting or ending with '-'", l)
+		}
+		for _, c := range []byte(l) {
+			if !hostLabelByte(c) {
+				return fmt.Sprintf("has label %q holding a byte outside [A-Za-z0-9_-]", l)
+			}
+		}
+	}
+	return ""
 }
 
-// keyTypeOf maps a host key algorithm to the key type known_hosts stores.
-func keyTypeOf(algo string) string {
-	switch algo {
-	case ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
-		return ssh.KeyAlgoRSA
-	}
-	return algo
+// hostLabelByte reports whether c is in [A-Za-z0-9_-].
+func hostLabelByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
 }
 
-// hostKeyOrder keeps the client's host key order minus names x/crypto does
-// not implement, with the types known_hosts holds for this host first, as
-// OpenSSH does. An empty result means the x/crypto default.
-func hostKeyOrder(names, known []string) []string {
-	var first, rest []string
-	for _, n := range names {
-		if !slices.Contains(ssh.SupportedAlgorithms().HostKeys, n) && !slices.Contains(ssh.InsecureAlgorithms().HostKeys, n) {
-			continue
-		}
-		if slices.Contains(known, keyTypeOf(n)) {
-			first = append(first, n)
-		} else {
-			rest = append(rest, n)
+// digits reports whether s is all ASCII digits.
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if c < '0' || c > '9' {
+			return false
 		}
 	}
-	return append(first, rest...)
+	return true
 }
 
 // VerifyClient makes one connection to the server named by c. It offers
@@ -284,21 +206,46 @@ func hostKeyOrder(names, known []string) []string {
 // judges the negotiated algorithm X against the skipped names P that come
 // before it in the client's order.
 func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) finding.Finding {
+	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown, HostIdentity: hostIdentityNote}
+	if len(c.DuplicateKeys) > 0 {
+		f.Evidence = fmt.Sprintf("the `ssh -G` output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
+		f.Detail = f.Evidence + "; pqcheck connected nowhere"
+		return f
+	}
+	if why := badHostName(c.Hostname); why != "" {
+		f.Evidence = fmt.Sprintf("the host name %q %s", c.Hostname, why)
+		f.Detail = f.Evidence + "; pqcheck dials only a name it would write itself, so it connected nowhere"
+		return f
+	}
+	if c.Port == "" {
+		f.Evidence = "the `ssh -G` output had no port value"
+		f.Detail = f.Evidence + "; it connected nowhere"
+		return f
+	}
 	port := c.Port
-	if port == "" {
-		port = "22"
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		why := fmt.Sprintf("the port %q is not a number from 1 to 65535 without a leading zero", port)
+		f.Evidence = why
+		f.Detail = why + "; it connected nowhere"
+		return f
+	}
+	if c.Proxy != "" {
+		f.Evidence = fmt.Sprintf("your config sets %q for this host", c.Proxy)
+		f.Detail = f.Evidence + "; it routes the connection through a command or host pqcheck cannot run, so pqcheck connected nowhere"
+		return f
+	}
+	if c.BindAddress != "" && !strings.EqualFold(c.BindAddress, "none") {
+		f.Evidence = "your config sets BindAddress for this host"
+		f.Detail = f.Evidence + "; ssh connects from that address and pqcheck does not, so pqcheck connected nowhere"
+		return f
+	}
+	if c.BindInterface != "" && !strings.EqualFold(c.BindInterface, "none") {
+		f.Evidence = "your config sets BindInterface for this host"
+		f.Detail = f.Evidence + "; ssh connects from that interface and pqcheck does not, so pqcheck connected nowhere"
+		return f
 	}
 	hostname := c.Hostname
-	if hostname == "" {
-		hostname = host
-	}
 	addr := net.JoinHostPort(hostname, port)
-
-	f := finding.Finding{ID: verifyID, Title: verifyTitle(host), Status: finding.Unknown}
-	note := "one connection, no authentication was attempted"
-	if c.Proxy != "" {
-		note += fmt.Sprintf("; your config sets %q for this host, but pqcheck connected directly to %s, so the result covers that server and not any jump host", c.Proxy, addr)
-	}
 
 	var offer []string
 	for _, k := range c.Kex {
@@ -311,8 +258,24 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 
-	kh := loadKnownHosts(c, hostname, port)
-	hostKeys := hostKeyOrder(c.HostKeys, kh.knownTypes())
+	network, ok := dialNetwork(c.AddressFamily)
+	if !ok {
+		f.Detail = fmt.Sprintf("AddressFamily is %q, which pqcheck does not know; it connected nowhere", c.AddressFamily)
+		return f
+	}
+
+	var hostKeys []string
+	for _, n := range c.HostKeys {
+		if offerable(n) {
+			hostKeys = append(hostKeys, n)
+		}
+	}
+	if len(c.HostKeys) > 0 && len(hostKeys) == 0 {
+		// An empty list would mean the x/crypto default, which this
+		// client never offers.
+		f.Detail = "pqcheck cannot run any host key algorithm your client offers (HostKeyAlgorithms " + strings.Join(c.HostKeys, ",") + "); it connected nowhere"
+		return f
+	}
 
 	timeout := v.Timeout
 	if timeout == 0 {
@@ -320,13 +283,14 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
 	dial := v.Dial
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
 
-	fmt.Fprintf(v.Log, "connecting to %s\n", addr)
-	raw, err := dial(ctx, "tcp", addr)
+	fmt.Fprintf(v.Log, "connecting to %s\n", report.Escape(addr))
+	raw, err := dial(ctx, network, addr)
 	if err != nil {
 		f.Detail = fmt.Sprintf("could not connect to %s: %v", addr, err)
 		return f
@@ -338,16 +302,13 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	conn := &sniffConn{Conn: raw}
 
 	var seen ssh.PublicKey
-	var hc hostCheck
 	cfg := &ssh.ClientConfig{
 		User:              "pqcheck",
 		ClientVersion:     clientVersion,
 		Config:            ssh.Config{KeyExchanges: offer},
 		HostKeyAlgorithms: hostKeys,
-		HostKeyCallback: func(_ string, remote net.Addr, key ssh.PublicKey) error {
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			seen = key
-			hc = kh.check(remote, key)
-			hc = applyHostKeyRules(c, key, hc)
 			return errStop
 		},
 	}
@@ -364,37 +325,73 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 		return f
 	}
 
-	x := negotiated(conn.sent.list(), conn.received.list())
+	sent := conn.sent.list()
+	x := negotiated(sent, conn.received.list())
 	idx := slices.Index(c.Kex, x)
-	if x == "" || idx < 0 {
-		f.Detail = "the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order; " + note
+	sentIdx := slices.Index(sent, x)
+	if x == "" || idx < 0 || sentIdx < 0 {
+		f.Detail = "the exchange completed but pqcheck could not tell which algorithm was negotiated, or it is not in your client's order; one connection, no authentication was attempted"
 		return f
 	}
 	var skipped []string
 	for _, k := range c.Kex[:idx] {
-		if !v.runs(k) {
+		if !slices.Contains(sent[:sentIdx], k) {
 			skipped = append(skipped, k)
 		}
 	}
 
-	f.Evidence = fmt.Sprintf("negotiated %s; host key %s %s; %s", x, seen.Type(), ssh.FingerprintSHA256(seen), hc.note)
+	f.Evidence = "negotiated " + x
 	if len(skipped) > 0 {
 		f.Evidence += "; your client prefers " + strings.Join(skipped, ", ") + " before it, which pqcheck cannot offer"
 	}
-	f.Status, f.Detail = judge(x, skipped, hc)
-	f.Detail = strings.ReplaceAll(f.Detail, "<host>", host) + "; " + note
+	gssapi := gssapiKEXSet(c.GSSAPIKeyExchange)
+	if gssapi {
+		f.Evidence += "; your config sets GSSAPIKeyExchange, under which ssh may run a classical gss-* exchange pqcheck cannot offer"
+	}
+	controlPath := controlPathSet(c.ControlPath)
+	if controlPath {
+		f.Evidence += "; your config sets ControlPath, under which ssh reuses an existing master connection without a new key exchange"
+	}
+	f.Status, f.Detail = judge(x, skipped, gssapi, controlPath)
+	f.Detail += "; one connection, no authentication was attempted"
 	return f
 }
 
+// dialNetwork maps AddressFamily as ssh -G prints it to the network ssh
+// connects over: any address family when it is absent or "any", IPv4 only
+// for "inet", IPv6 only for "inet6" (ssh_config(5)). ok is false for any
+// other value.
+func dialNetwork(family string) (network string, ok bool) {
+	switch strings.ToLower(family) {
+	case "", "any":
+		return "tcp", true
+	case "inet":
+		return "tcp4", true
+	case "inet6":
+		return "tcp6", true
+	}
+	return "", false
+}
+
+// offerable reports whether x/crypto implements the host key algorithm.
+func offerable(n string) bool {
+	return slices.Contains(ssh.SupportedAlgorithms().HostKeys, n) || slices.Contains(ssh.InsecureAlgorithms().HostKeys, n)
+}
+
+// gssapiKEXSet reports whether the gssapikeyexchange value `ssh -G`
+// printed enables the gss-* key exchanges: anything but "no" counts.
+func gssapiKEXSet(v string) bool { return v != "" && !strings.EqualFold(v, "no") }
+
+// controlPathSet reports whether the controlpath value `ssh -G` printed
+// sets a multiplexing path: anything but "" and "none" counts — pqcheck
+// never opens or stats the path itself.
+func controlPathSet(v string) bool { return v != "" && !strings.EqualFold(v, "none") }
+
 // judge applies the evidence rule to the negotiated algorithm x, the
-// skipped names before it and the known_hosts result.
-func judge(x string, skipped []string, hc hostCheck) (finding.Status, string) {
-	if hc.state == khRefused {
-		return finding.Unknown, "OpenSSH would refuse this host key under your config: " + hc.note
-	}
-	if hc.state == khConflict {
-		return finding.Unknown, "the server's host key does not match what known_hosts records, so pqcheck cannot say whose exchange this was"
-	}
+// skipped names before it, gssapi (the config enables the gss-* key
+// exchanges) and controlPath (the config sets a multiplexing path under
+// which ssh may reuse a master connection without a new key exchange).
+func judge(x string, skipped []string, gssapi, controlPath bool) (finding.Status, string) {
 	if len(skipped) > 0 {
 		if KindOf(x) == Classical && !slices.ContainsFunc(skipped, func(s string) bool { return KindOf(s) != Classical }) {
 			return finding.Unprotected, "every algorithm your client might negotiate first here is classical"
@@ -404,10 +401,17 @@ func judge(x string, skipped []string, hc hostCheck) (finding.Status, string) {
 	}
 	switch KindOf(x) {
 	case Hybrid:
-		if hc.state != khMatch {
-			return finding.Unknown, "the hybrid exchange completed, but the peer identity was not checked against known_hosts"
+		var why []string
+		if gssapi {
+			why = append(why, "GSSAPIKeyExchange is set, and ssh may then run a classical gss-* exchange pqcheck does not see")
 		}
-		return finding.Protected, "the hybrid exchange completed with the server known_hosts records"
+		if controlPath {
+			why = append(why, "ControlPath is set, and with an open ControlMaster session ssh reuses that master connection without a new key exchange; close it with: ssh -O exit <host>")
+		}
+		if len(why) > 0 {
+			return finding.Unknown, "the hybrid exchange completed, but " + strings.Join(why, "; also, ")
+		}
+		return finding.Protected, "the hybrid exchange completed with the target; the server's host identity was not checked"
 	case Classical:
 		return finding.Unprotected, "your client's order negotiates a classical exchange with this server"
 	}

@@ -85,3 +85,25 @@ func TestAuditIncludedFIFO(t *testing.T) {
 		t.Fatalf("got %+v", f)
 	}
 }
+
+// Round B-06: unchanged() re-reads each scanned file to prove ssh saw
+// the same bytes the scan did. A FIFO swapped in for a scanned file must
+// be refused like any non-regular file, not block on ReadFile.
+func TestUnchangedRefusesFIFO(t *testing.T) {
+	fifo := mkfifo(t)
+	fi, err := os.Stat(fifo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := &scanner{scanned: []scannedFile{{path: fifo, info: fi}}}
+	done := make(chan error, 1)
+	go func() { done <- sc.unchanged() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("unchanged() returned nil for a FIFO in place of a scanned file")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("unchanged() blocked reading the FIFO")
+	}
+}

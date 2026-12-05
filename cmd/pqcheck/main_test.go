@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -150,6 +152,24 @@ func TestVerifySSHArgs(t *testing.T) {
 	}
 }
 
+// Every verify ssh finding names how the host identity was treated, as an
+// `identity:` line in text output and a `host_identity` field in JSON.
+func TestVerifySSHStatesHostIdentity(t *testing.T) {
+	old := verifySSH
+	t.Cleanup(func() { verifySSH = old })
+	verifySSH = func(_ context.Context, _, _ string, _ io.Writer) finding.Finding {
+		return finding.Finding{ID: "ssh.verify", Status: finding.Unknown, HostIdentity: "not checked; pqcheck reads no known_hosts file and checks no host key authenticity"}
+	}
+	code, out, _ := runArgs("verify", "ssh", "github.com")
+	if code != 4 || !strings.Contains(out, "  identity: ") {
+		t.Errorf("text output: exit %d, %q", code, out)
+	}
+	code, out, _ = runArgs("verify", "ssh", "--json", "github.com")
+	if code != 4 || !strings.Contains(out, `"host_identity"`) {
+		t.Errorf("JSON output: exit %d, %q", code, out)
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
@@ -231,8 +251,10 @@ func stubFix(t *testing.T, code int) (*string, *string) {
 // The fix exit codes in --help are the contract; this pins them and the
 // flags that pick the mode.
 func TestFixArgsAndExitCodes(t *testing.T) {
-	for _, want := range []string{"fix exit codes: 0 done or nothing to change, 1 some config not changed,", "2 usage error or output that\ncould not be written, 3 a file operation failed part way"} {
-		if !strings.Contains(usage, want) {
+	// Compared with white space collapsed: the text may wrap anywhere.
+	flat := strings.Join(strings.Fields(usage), " ")
+	for _, want := range []string{"fix exit codes: 0 done or nothing to change, 1 some config not changed,", "2 usage error or output that could not be written, 3 a file operation failed part way"} {
+		if !strings.Contains(flat, want) {
 			t.Fatalf("usage no longer states %q", want)
 		}
 	}
@@ -280,5 +302,100 @@ func TestFixArgsAndExitCodes(t *testing.T) {
 				t.Errorf("%v, unwritable output, fix returned %d: exit %d, want %d", args, c.base, code, c.want)
 			}
 		}
+	}
+}
+
+// Item 11 of review 1: --help and README give the same undo command after
+// --apply --ssh, and the same way out when the clients report several
+// homes.
+func TestUndoSSHDocumented(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	norm := func(s string) string { return strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ") }
+	for _, want := range []string{
+		"After fix --apply --ssh <path>, undo with pqcheck fix --undo --ssh <path>.",
+		"When the clients report more than one home, fix, --apply and --undo refuse; run them with --ssh <path> for one client, with HOME set to its home.",
+	} {
+		if !strings.Contains(norm(usage), want) {
+			t.Errorf("--help lacks %q", want)
+		}
+		if !strings.Contains(norm(string(readme)), want) {
+			t.Errorf("README lacks %q", want)
+		}
+	}
+}
+
+// Item 10 of review 1: "help" asks for help only as the command or right
+// after it. Elsewhere it is an argument: verify ssh and verify tls take it
+// as the host name. Flags -h, -help and --help ask for help anywhere before
+// "--". The stubs connect nowhere.
+func TestHelpWordOnlyAfterCommand(t *testing.T) {
+	oldSSH, oldTLS := verifySSH, verifyTLS
+	t.Cleanup(func() { verifySSH, verifyTLS = oldSSH, oldTLS })
+	var host string
+	verifySSH = func(_ context.Context, h, _ string, _ io.Writer) finding.Finding {
+		host = "ssh " + h
+		return finding.Finding{ID: "ssh.verify", Status: finding.Unknown}
+	}
+	verifyTLS = func(_ context.Context, h string, _ io.Writer) finding.Finding {
+		host = "tls " + h
+		return finding.Finding{ID: "tls.verify", Status: finding.Unknown}
+	}
+	ran, _ := stubFix(t, 0)
+	stubAudit(t, finding.Finding{Status: finding.Protected, Evidence: "e"})
+
+	for _, c := range []struct {
+		args []string
+		host string
+	}{
+		{[]string{"verify", "ssh", "help"}, "ssh help"},
+		{[]string{"verify", "ssh", "--json", "help"}, "ssh help"},
+		{[]string{"verify", "tls", "help"}, "tls help"},
+		{[]string{"verify", "tls", "help", "--json"}, "tls help"},
+	} {
+		host = ""
+		code, out, errOut := runArgs(c.args...)
+		if host != c.host || code != 4 || strings.Contains(out, "Exit codes of audit and verify:") {
+			t.Errorf("%v: verified %q (want %q), exit %d (want 4), help printed %v, stderr %q", c.args, host, c.host, code, strings.Contains(out, "Exit codes"), errOut)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"help"}, {"audit", "help"}, {"verify", "help"}, {"fix", "help"}, {"version", "help"},
+		{"verify", "ssh", "-help"}, {"verify", "ssh", "host", "--help"}, {"verify", "tls", "-h", "host"},
+		{"fix", "--apply", "-h"}, {"audit", "--json", "--help"},
+	} {
+		host, *ran = "", ""
+		code, out, _ := runArgs(args...)
+		if code != 0 || !strings.Contains(out, "Exit codes of audit and verify:") || host != "" || *ran != "" {
+			t.Errorf("%v: exit %d, verified %q, fix ran %q; want the help", args, code, host, *ran)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"audit", "--json", "help"}, {"fix", "--apply", "help"}, {"fix", "--undo", "help"}, {"version", "--json", "help"},
+	} {
+		host, *ran = "", ""
+		code, out, _ := runArgs(args...)
+		if code != 2 || strings.Contains(out, "Exit codes of audit and verify:") || *ran != "" {
+			t.Errorf("%v: exit %d, fix ran %q, help printed %v; want a usage error (2)", args, code, *ran, strings.Contains(out, "Exit codes"))
+		}
+	}
+}
+
+// The help rule of item 10 is stated in --help and README.
+func TestHelpWordDocumented(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	if want := "help is an argument: pqcheck verify ssh help contacts a host named help."; !strings.Contains(flat(usage), want) {
+		t.Errorf("--help lacks %q", want)
+	}
+	if want := "`pqcheck verify ssh help` and `pqcheck verify tls help` contact a host named `help`."; !strings.Contains(flat(string(readme)), want) {
+		t.Errorf("README lacks %q", want)
 	}
 }

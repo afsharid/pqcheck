@@ -18,9 +18,15 @@ On Windows, where `make` is absent: `go vet ./... && go test ./... && go build .
 
 Every check returns a `finding.Finding` with one of four statuses.
 
-- `protected`: the check observed post-quantum protection in use. `Evidence`
-  holds the observed value: a negotiated group, a key header, an observed state
-  that leaves no classical-only path.
+- `protected`: the check observed post-quantum protection in use within its
+  stated scope. `Evidence` holds the observed value: a negotiated group, a key
+  header, an observed state that leaves no classical-only path. `verify tls`
+  verifies the server certificate against the system roots; `verify ssh`
+  verifies the key exchange negotiated with the target address under the
+  client's `KexAlgorithms` order and makes no claim about `known_hosts` or host
+  key authenticity (every `verify ssh` finding states this in its
+  `HostIdentity` field: the `identity` line in text output and `host_identity`
+  in JSON).
 - `capable`: the check observed that the software can use, or is set to offer,
   post-quantum protection, and observed no use of it. `Evidence` holds the
   observed value: an effective config line, a listed algorithm.

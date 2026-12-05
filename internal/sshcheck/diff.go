@@ -3,6 +3,8 @@ package sshcheck
 import (
 	"fmt"
 	"strings"
+
+	"github.com/afsharid/pqcheck/internal/report"
 )
 
 // unifiedDiff returns a unified diff of old and new with three lines of
@@ -32,6 +34,10 @@ func unifiedDiff(name string, old []byte, existed bool, new []byte) string {
 	bEnd := min(len(b)-s+ctx, len(b))
 
 	var w strings.Builder
+	// The path and the lines can hold control characters (a home's name,
+	// a comment): both are escaped for the terminal, a TAB in a line
+	// excepted. The file pqcheck writes keeps its own bytes.
+	name = report.Escape(name)
 	from := "a/" + strings.TrimPrefix(name, "/")
 	if !existed {
 		from = "/dev/null"
@@ -39,7 +45,7 @@ func unifiedDiff(name string, old []byte, existed bool, new []byte) string {
 	fmt.Fprintf(&w, "--- %s\n+++ b/%s\n", from, strings.TrimPrefix(name, "/"))
 	fmt.Fprintf(&w, "@@ -%s +%s @@\n", hunkRange(start, aEnd-start), hunkRange(start, bEnd-start))
 	line := func(mark string, l configLine) {
-		w.WriteString(mark + l.text + "\n")
+		w.WriteString(mark + escapeLine(l.text) + "\n")
 		if l.end == "" {
 			w.WriteString("\\ No newline at end of file\n")
 		}
@@ -67,4 +73,13 @@ func hunkRange(start, n int) string {
 		return fmt.Sprintf("%d", start+1)
 	}
 	return fmt.Sprintf("%d,%d", start+1, n)
+}
+
+// escapeLine is report.Escape for a config line, which keeps its TABs.
+func escapeLine(s string) string {
+	parts := strings.Split(s, "\t")
+	for i, p := range parts {
+		parts[i] = report.Escape(p)
+	}
+	return strings.Join(parts, "\t")
 }

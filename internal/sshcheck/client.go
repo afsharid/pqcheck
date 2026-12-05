@@ -12,8 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -36,18 +37,21 @@ type Options struct {
 // Client is what one OpenSSH client reports about its effective
 // configuration for one host, read with `ssh -G`.
 type Client struct {
-	Hostname         string
-	Port             string
-	Kex              []string // kexalgorithms, in order
-	HostKeys         []string // hostkeyalgorithms, in order
-	HostKeyAlias     string
-	UserKnownHosts   []string
-	GlobalKnownHosts []string
-	Proxy            string // proxyjump or proxycommand, if set
-	// Host key rules OpenSSH applies that pqcheck checks too.
-	RevokedHostKeys       string   // revokedhostkeys, "none" or a path
-	RequiredRSASize       int      // requiredrsasize, 0 if absent
-	CASignatureAlgorithms []string // casignaturealgorithms, nil if absent
+	Hostname          string
+	Port              string
+	Kex               []string // kexalgorithms, in order
+	HostKeys          []string // hostkeyalgorithms, in order
+	Proxy             string   // proxyjump or proxycommand, if set
+	AddressFamily     string   // addressfamily, "" if absent
+	GSSAPIKeyExchange string   // gssapikeyexchange, a Debian patch; "" if absent
+	BindAddress       string   // bindaddress, "" if absent
+	BindInterface     string   // bindinterface, "" if absent
+	// DuplicateKeys names each `ssh -G` key pqcheck reads once that the
+	// output repeated, and both of proxyjump and proxycommand when both
+	// appear.
+	DuplicateKeys []string
+	// ControlPath is the controlpath value, untrimmed.
+	ControlPath string
 }
 
 var (
@@ -75,18 +79,61 @@ func guardedEnv() []string {
 	return append(env, "SHELL="+noShell, "COMSPEC="+noShell)
 }
 
+const (
+	// maxSSHOutput bounds each of stdout and stderr kept from one ssh run.
+	// Past it the client is killed and runSSH returns errSSHOutputTooLarge,
+	// so cut output is never parsed.
+	maxSSHOutput = 1 << 20
+	// sshWaitDelay bounds the wait for ssh's pipes once the client exited
+	// or was killed: a child of ssh that keeps them open (a ProxyCommand,
+	// say) does not hold pqcheck.
+	sshWaitDelay = 2 * time.Second
+)
+
+var errSSHOutputTooLarge = errors.New("ssh output larger than the limit")
+
 // runSSH runs one ssh client directly, without a shell, with the guarded
-// environment and stdin closed. Tests replace it.
+// environment and stdin closed, and with the bounds above. Tests replace
+// it.
 var runSSH = func(ctx context.Context, path string, args ...string) (stdout, stderr []byte, err error) {
-	var o, e bytes.Buffer
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	o := &cappedBuf{max: maxSSHOutput, full: cancel}
+	e := &cappedBuf{max: maxSSHOutput, full: cancel}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = guardedEnv()
-	cmd.Stdout, cmd.Stderr = &o, &e
+	cmd.Stdout, cmd.Stderr = o, e
+	cmd.WaitDelay = sshWaitDelay
 	err = cmd.Run()
-	if err != nil && (bytes.Contains(e.Bytes(), []byte(noShell)) || bytes.Contains(bytes.ToLower(e.Bytes()), []byte("match exec"))) {
+	if o.over || e.over {
+		return o.buf.Bytes(), e.buf.Bytes(), fmt.Errorf("%s: %w (%d bytes)", path, errSSHOutputTooLarge, maxSSHOutput)
+	}
+	if err != nil && (bytes.Contains(e.buf.Bytes(), []byte(noShell)) || bytes.Contains(bytes.ToLower(e.buf.Bytes()), []byte("match exec"))) {
 		err = errMatchExec
 	}
-	return o.Bytes(), e.Bytes(), err
+	return o.buf.Bytes(), e.buf.Bytes(), err
+}
+
+// cappedBuf keeps the first max bytes written to it. A write past max
+// marks it over and calls full, which stops the client; the rest is
+// dropped so the client never blocks on a full pipe.
+type cappedBuf struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+	full func()
+}
+
+func (c *cappedBuf) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); len(p) > room {
+		c.buf.Write(p[:max(room, 0)])
+		if !c.over {
+			c.over = true
+			c.full()
+		}
+		return len(p), nil
+	}
+	return c.buf.Write(p)
 }
 
 // Version returns the first line of `ssh -V`, which OpenSSH prints on stderr.
@@ -167,23 +214,50 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 		}
 	}
 	c := ParseG(string(o))
+	if len(c.DuplicateKeys) > 0 {
+		return c, fmt.Errorf("ssh -G output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
+	}
 	if len(c.Kex) == 0 {
 		return c, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
 	return c, nil
 }
 
-// ParseG parses `ssh -G` output. It accepts LF and CRLF line endings.
+// ParseG parses `ssh -G` output. A value is the text after the key and
+// one space, exactly as printed: it is not trimmed, so a value that is
+// only white space stays white space and fails the later checks. Only a
+// single CR at the end of a line is dropped, for the CRLF line endings of
+// Windows' own ssh.
+// singularKeys are the `ssh -G` keys pqcheck reads at most once; a
+// repeat means the output is not one client's answer. proxyjump and
+// proxycommand are mutually exclusive in dump_client_config, so both
+// appearing is treated as a repeat too.
+var singularKeys = map[string]bool{
+	"hostname": true, "port": true, "kexalgorithms": true,
+	"hostkeyalgorithms": true, "addressfamily": true,
+	"gssapikeyexchange": true, "bindaddress": true, "bindinterface": true,
+	"proxyjump": true, "proxycommand": true, "controlpath": true,
+}
+
 func ParseG(out string) Client {
 	var c Client
 	seen := map[string]bool{}
+	dupe := func(key string) {
+		if !slices.Contains(c.DuplicateKeys, key) {
+			c.DuplicateKeys = append(c.DuplicateKeys, key)
+		}
+	}
 	for _, line := range strings.Split(out, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		line = strings.TrimSuffix(line, "\r")
+		key, value, ok := strings.Cut(line, " ")
 		if !ok {
 			continue
 		}
-		key, value = strings.ToLower(key), strings.TrimSpace(value)
+		key = strings.ToLower(key)
 		if seen[key] {
+			if singularKeys[key] {
+				dupe(key)
+			}
 			continue
 		}
 		seen[key] = true
@@ -196,19 +270,25 @@ func ParseG(out string) Client {
 			c.Kex = splitList(value)
 		case "hostkeyalgorithms":
 			c.HostKeys = splitList(value)
-		case "hostkeyalias":
-			c.HostKeyAlias = value
-		case "userknownhostsfile":
-			c.UserKnownHosts = strings.Fields(value)
-		case "globalknownhostsfile":
-			c.GlobalKnownHosts = strings.Fields(value)
-		case "revokedhostkeys":
-			c.RevokedHostKeys = value
-		case "requiredrsasize":
-			c.RequiredRSASize, _ = strconv.Atoi(value)
-		case "casignaturealgorithms":
-			c.CASignatureAlgorithms = splitList(value)
+		case "addressfamily":
+			c.AddressFamily = value
+		case "gssapikeyexchange":
+			c.GSSAPIKeyExchange = value
+		case "bindaddress":
+			c.BindAddress = value
+		case "bindinterface":
+			c.BindInterface = value
+		case "controlpath":
+			c.ControlPath = value
 		case "proxyjump", "proxycommand":
+			other := "proxyjump"
+			if key == "proxyjump" {
+				other = "proxycommand"
+			}
+			if seen[other] {
+				dupe(key)
+				dupe(other)
+			}
 			if value != "" && !strings.EqualFold(value, "none") && c.Proxy == "" {
 				c.Proxy = key + " " + value
 			}
@@ -416,11 +496,10 @@ func scanLine(raw string) ([]string, error) { return (&scanner{}).line(raw) }
 // the result is unknown. A false alarm costs an unknown; a miss runs a
 // command.
 func (sc *scanner) line(raw string) ([]string, error) {
-	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
+	norm, ok := configNorm(raw)
+	if !ok {
 		return nil, nil
 	}
-	norm := strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
-	norm = strings.TrimLeft(norm, " \t\r=")
 	if strings.HasPrefix(norm, "match") && strings.Contains(norm[len("match"):], "exec") {
 		return nil, errMatchExec
 	}
@@ -440,6 +519,17 @@ func (sc *scanner) line(raw string) ([]string, error) {
 		return plainInclude(raw, scanGOOS)
 	}
 	return nil, nil
+}
+
+// configNorm returns raw as scanner.line compares it: every quote and
+// backslash deleted, lowercased, the leading space, tab, CR and '='
+// trimmed. ok is false for a comment line.
+func configNorm(raw string) (norm string, ok bool) {
+	if strings.HasPrefix(strings.TrimLeft(raw, " \t\r"), "#") {
+		return "", false
+	}
+	norm = strings.ToLower(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
+	return strings.TrimLeft(norm, " \t\r="), true
 }
 
 // probeCheck applies audit's rule to the text after a "host" or "match"

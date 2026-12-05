@@ -106,7 +106,7 @@ func envHomeCase(t *testing.T, fx Fixer, out *strings.Builder, a string, env fun
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("setup apply exit %d\n%s", code, out)
 	}
-	if recs, _ := filepath.Glob(filepath.Join(a, ".ssh", backupDir, "config.*.json")); len(recs) != 1 {
+	if recs, _ := records(t, filepath.Join(a, ".ssh", backupDir)); len(recs) != 1 {
 		t.Fatalf("setup: want one undo record, have %v", recs)
 	}
 	env()

@@ -21,9 +21,9 @@ make install-e2e
 gitleaks git --no-banner .
 ```
 
-- `make release-repro` builds the six binaries and `SHA256SUMS` twice, from
-  two different directories with separate caches, and compares them byte
-  for byte.
+- `make release-repro` builds the six binaries, copies the two install
+  scripts and writes `SHA256SUMS` twice, from two different directories
+  with separate caches, and compares them byte for byte.
 - `make release-repro-negative` builds two different versions and passes
   only when the comparison reports a difference, which shows the comparison
   can fail.
@@ -42,11 +42,8 @@ mkdir -m 700 "$HOME/pqcheck-release"
 ssh-keygen -t ed25519 -N '' -C pqcheck-release -f "$HOME/pqcheck-release/key"
 ```
 
-Store the private key as the repository secret the workflow reads:
-
-```sh
-gh secret set RELEASE_SIGNING_KEY --repo afsharid/pqcheck < "$HOME/pqcheck-release/key"
-```
+The workflow reads the private key as the secret `RELEASE_SIGNING_KEY` of
+the environment `release`; "The environment release" below stores it there.
 
 Write the public key to `release/allowed_signers` and commit that file
 through a pull request like any other change:
@@ -61,6 +58,41 @@ git commit -m 'release: add the release signing key'
 Without the secret or without `release/allowed_signers`, a tag run stops
 with an error before it makes a draft.
 
+## The environment release
+
+**Owner approval required. Not run by the workflow or by any script.**
+
+Only the job `sign` of the release workflow names the environment
+`release`, and only its signing step reads `RELEASE_SIGNING_KEY`. These
+commands create the environment, allow it for `v*` tags only, store the key
+as its secret and remove a repository-level secret of the same name, which
+every job of every workflow could otherwise read.
+
+On GitHub Free, environments and environment secrets work in public
+repositories only; a private repository needs GitHub Pro (docs/FACTS.md,
+"GitHub Actions environments and plans"). Run them after "Make the
+repository public", or on GitHub Pro.
+
+```sh
+printf '%s\n' '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' |
+  gh api --method PUT repos/afsharid/pqcheck/environments/release --input -
+gh api --method POST repos/afsharid/pqcheck/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+gh secret set RELEASE_SIGNING_KEY --env release --repo afsharid/pqcheck < "$HOME/pqcheck-release/key"
+gh secret delete RELEASE_SIGNING_KEY --repo afsharid/pqcheck
+```
+
+Not verified (docs/FACTS.md, "Unverified"):
+
+- whether the tag rule `v*` matches the tag `v0.1.0`: GitHub matches the
+  rule against `GITHUB_REF`, which for a tag is `refs/tags/v0.1.0`, and
+  `*` does not match `/`. Push a candidate tag first ("A release candidate
+  first"); if the sign job is refused by the environment's rule, the
+  pattern has to change;
+- how the sign job behaves in a private repository on GitHub Free, where
+  environments cannot be configured: it may run without the environment's
+  secret and stop at "the RELEASE_SIGNING_KEY secret is not set", or fail
+  before its first step. Either way no draft is made.
+
 ## Tag and draft
 
 ```sh
@@ -72,15 +104,20 @@ git push origin v0.1.0
 
 The tag must look like `v1.2.3` or `v1.2.3-rc.1`. The release workflow then:
 
-1. builds the six binaries and `SHA256SUMS`, checks that a second build is
-   identical and that a different version is not;
-2. signs `SHA256SUMS` and checks the signature;
+1. builds the six binaries and writes `SHA256SUMS` for them and for
+   `install.sh` and `install.ps1`, checks that a second build is identical
+   and that a different version is not;
+2. in the job `sign`, which runs in the environment `release` and builds
+   nothing, checks that the tagged commit is on `main`, checks the build's
+   digests, signs `SHA256SUMS` and checks the signature;
 3. on macOS, Linux and Windows, installs the build with `install.sh` or
    `install.ps1`, with Homebrew from a local tap on macOS and with winget
    from local manifests on Windows, and runs `pqcheck version` and
    `pqcheck audit`; on Windows it also rebuilds and compares `SHA256SUMS`;
 4. makes a draft release with the binaries, `SHA256SUMS`,
-   `SHA256SUMS.sig`, `install.sh` and `install.ps1`.
+   `SHA256SUMS.sig`, `install.sh` and `install.ps1`. A tag with a hyphen,
+   such as `v0.1.0-rc.1`, makes the draft a prerelease
+   (`scripts/release-flags.sh` adds `--prerelease`).
 
 Follow the run:
 
@@ -92,7 +129,8 @@ gh release view v0.1.0 --repo afsharid/pqcheck
 ## Check the draft by rebuilding it
 
 Download the draft's files and rebuild the tag from a clean export. The two
-`SHA256SUMS` files must be identical.
+`SHA256SUMS` files must be identical; they cover the six binaries and both
+install scripts, eight lines.
 
 ```sh
 mkdir -p /tmp/pqcheck-v0.1.0/draft /tmp/pqcheck-v0.1.0/src
@@ -109,6 +147,26 @@ shasum -a 256 -c SHA256SUMS
 `release-build.sh` takes the Go release from the `toolchain` line in
 `go.mod` and downloads it when needed, so the rebuild uses the same Go as
 the workflow.
+
+## A release candidate first
+
+A candidate tag runs the whole flow without making a release that could be
+taken for the real one. Its draft is marked as a prerelease and is never
+published.
+
+```sh
+git switch main
+git pull --ff-only
+git tag -a v0.1.0-rc.1 -m 'pqcheck v0.1.0-rc.1'
+git push origin v0.1.0-rc.1
+gh run list --repo afsharid/pqcheck --workflow release.yml --limit 3
+gh release view v0.1.0-rc.1 --repo afsharid/pqcheck --json isDraft,isPrerelease
+```
+
+Both `isDraft` and `isPrerelease` must be `true`. Then rebuild, compare
+and verify the candidate as "Check the draft by rebuilding it" shows, with
+`v0.1.0-rc.1` in place of `v0.1.0`. Leave the candidate's draft
+unpublished; the release itself gets its own tag without a hyphen.
 
 ## Make the repository public
 
@@ -131,10 +189,9 @@ gh release edit v0.1.0 --repo afsharid/pqcheck --draft=false
 Afterwards, run the install command from README, "Install", on a machine
 of each system, then `pqcheck audit`.
 
-Once the repository is public and the release is published, remove from
-README, "Install", the paragraph that starts "No release of pqcheck is
-published yet", in a normal pull request. Keep the rest of that section;
-its download commands now work.
+README, "Install", gives download commands for the latest published
+release; they fail until the repository is public and a release is
+published, so take the two steps above one after the other.
 
 ## Homebrew and winget
 

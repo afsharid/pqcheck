@@ -464,3 +464,97 @@ func TestAuditFakeSSHSecondRun(t *testing.T) {
 		}
 	}
 }
+
+// Z3 of round Z, moved from knownhostsmsysdrive_test.go when the
+// known_hosts reader it guarded was removed. Git for Windows' ssh prints
+// a drive path as /c/...; one with a "..", "." or empty element or a
+// backslash was once mapped as it was: /c/../lib/revoked became
+// c:/../lib/revoked, which Windows takes for an absolute path. Neither
+// the coverage scanner nor anything else maps such a path now.
+func TestMSYSDriveUncleanNotMapped(t *testing.T) {
+	old := scanGOOS
+	scanGOOS = "windows"
+	defer func() { scanGOOS = old }()
+	for _, p := range []string{
+		"/c/../lib/revoked",
+		"/c/dir/../x",
+		"/c/./x",
+		"/c//x",
+		`/c/dir\x`,
+		"/c/..",
+	} {
+		if got, ok := (&scanner{}).localPath(p); ok {
+			t.Errorf("localPath(%q) = %q, true; want no mapping", p, got)
+		}
+	}
+	// Guards: a clean drive path maps as before.
+	for p, want := range map[string]string{
+		"/c/Users/me/.ssh/known_hosts": "c:/Users/me/.ssh/known_hosts",
+		"/c":                           "c:/",
+	} {
+		if got, ok := (&scanner{}).localPath(p); !ok || got != want {
+			t.Errorf("localPath(%q) = %q, %v; want %q, true", p, got, ok, want)
+		}
+	}
+}
+
+// The MSYS path rules hold on every logged absolute path, not only drive
+// forms: an unclean element or a backslash in what MSYS ssh logs maps
+// nowhere, and the __PROGRAMDATA__ marker matches only at a path
+// boundary. msysRoot takes the client's path with Windows separators, so
+// these rules run the same on a POSIX host.
+func TestLocalPathMSYSBoundaryAndClean(t *testing.T) {
+	old := scanGOOS
+	scanGOOS = "windows"
+	t.Cleanup(func() { scanGOOS = old })
+	t.Setenv("ProgramData", `C:\ProgramData`)
+	git := &scanner{sshPath: `C:\Program Files\Git\usr\bin\ssh.exe`}
+	gitF := &scanner{sshPath: "C:/Program Files/Git/usr/bin/ssh.exe"}
+	builtin := &scanner{sshPath: `C:\Windows\System32\OpenSSH\ssh.exe`}
+	for _, c := range []struct {
+		sc   *scanner
+		in   string
+		want string
+		ok   bool
+	}{
+		{builtin, `__PROGRAMDATA__x`, "", false},
+		{builtin, `__PROGRAMDATA__x\ssh`, "", false},
+		{builtin, `__PROGRAMDATA__`, `C:\ProgramData`, true},
+		{gitF, `/etc/ssh/../../tmp/evil`, "", false},
+		{gitF, `/./tmp/evil`, "", false},
+		{gitF, `/etc/ssh/../../c/Users/x`, "", false},
+		{gitF, `//c/Users/x`, "", false},
+		{gitF, `/etc/../../../etc/ssh/ssh_config`, "", false},
+		{gitF, `/etc/ssh\ssh_config`, "", false},
+		{git, `/etc/ssh/ssh_config`, filepath.Join("C:/Program Files/Git", filepath.FromSlash("/etc/ssh/ssh_config")), true},
+		{git, `/c/Users/x`, "c:/Users/x", true},
+	} {
+		if got, ok := c.sc.localPath(c.in); ok != c.ok || (ok && got != c.want) {
+			t.Errorf("localPath(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// Round B-06: a scanned file grown past maxConfigSize while ssh read it
+// is a changed file: unchanged() reports the bound the first read used.
+func TestUnchangedPastMaxConfigSize(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "cfg")
+	if err := os.WriteFile(p, []byte("Host *\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc := &scanner{}
+	if err := sc.file(p, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(make([]byte, maxConfigSize+1)); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := sc.unchanged(); err == nil {
+		t.Fatal("unchanged() returned nil for a file grown past maxConfigSize")
+	}
+}

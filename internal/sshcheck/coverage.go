@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -51,7 +53,15 @@ func parseReadReport(stderr string) readReport {
 	var r readReport
 	readSeen := false
 	for _, line := range strings.Split(stderr, "\n") {
-		line = strings.TrimRight(line, "\r")
+		// ssh ends each line it logs on stderr with "\r\n" on every
+		// system (log.c do_log; docs/FACTS.md "A CR at the end of a config
+		// file name"). Outside Windows a file name may end in a CR, which
+		// comes before that one and stays; a Windows file name holds none.
+		if scanGOOS == "windows" {
+			line = strings.TrimRight(line, "\r")
+		} else {
+			line = strings.TrimSuffix(line, "\r")
+		}
 		if isReleaseLine(line) && !readSeen {
 			r.understood = true
 		}
@@ -126,12 +136,17 @@ func (sc *scanner) wasScanned(fi os.FileInfo) bool {
 // something the scan did not.
 func (sc *scanner) unchanged() error {
 	for _, s := range sc.scanned {
-		fi, err := os.Stat(s.path)
-		if err != nil || !os.SameFile(fi, s.info) {
+		f, fi, err := openConfig(s.path)
+		if err != nil {
 			return fmt.Errorf("%w: %s was replaced while pqcheck read it", errCoverage, s.path)
 		}
-		data, err := os.ReadFile(s.path)
-		if err != nil || sha256.Sum256(data) != s.sum {
+		if !os.SameFile(fi, s.info) {
+			f.Close()
+			return fmt.Errorf("%w: %s was replaced while pqcheck read it", errCoverage, s.path)
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+		f.Close()
+		if rerr != nil || len(data) > maxConfigSize || sha256.Sum256(data) != s.sum {
 			return fmt.Errorf("%w: %s changed while pqcheck read it", errCoverage, s.path)
 		}
 	}
@@ -198,7 +213,8 @@ func (sc *scanner) localPath(p string) (string, bool) {
 	}
 	const pd = "__PROGRAMDATA__"
 	switch {
-	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd):
+	case len(p) >= len(pd) && strings.EqualFold(p[:len(pd)], pd) &&
+		(len(p) == len(pd) || p[len(pd)] == '/' || p[len(pd)] == '\\'):
 		root := os.Getenv("ProgramData")
 		if !localDir(scanGOOS, root) {
 			return "", false
@@ -206,7 +222,10 @@ func (sc *scanner) localPath(p string) (string, bool) {
 		return root + p[len(pd):], true
 	case isDrivePath(p):
 		return p, true
-	case len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/'):
+	case isMSYSDrive(p):
+		if !cleanMSYSDrive(p) {
+			return "", false
+		}
 		return p[1:2] + ":/" + strings.TrimPrefix(p[2:], "/"), true
 	case p == "/tmp" || strings.HasPrefix(p, "/tmp/"):
 		// Git for Windows mounts the user's %TEMP% at /tmp, not <root>\tmp
@@ -214,6 +233,9 @@ func (sc *scanner) localPath(p string) (string, bool) {
 		// pqcheck does not read the mount table, so it maps no such path.
 		return "", false
 	case strings.HasPrefix(p, "/"):
+		if !cleanMSYSDrive(p) {
+			return "", false
+		}
 		root := msysRoot(sc.sshPath)
 		if root == "" {
 			return "", false
@@ -223,13 +245,31 @@ func (sc *scanner) localPath(p string) (string, bool) {
 	return "", false
 }
 
+// isMSYSDrive reports whether p is MSYS's form of a drive path: "/c" or
+// "/c/...".
+func isMSYSDrive(p string) bool {
+	return len(p) >= 2 && p[0] == '/' && isASCIILetter(p[1]) && (len(p) == 2 || p[2] == '/')
+}
+
+// cleanMSYSDrive reports whether the MSYS drive path p has no ".", ".."
+// or empty element and no backslash: /c/../x would map to c:/../x, a path
+// pqcheck does not take for the one ssh reads (Z3 of round Z).
+func cleanMSYSDrive(p string) bool {
+	return !strings.Contains(p, `\`) && path.Clean(p) == p
+}
+
 func isASCIILetter(c byte) bool {
 	c |= 0x20
 	return c >= 'a' && c <= 'z'
 }
 
 // msysRoot returns <root> for a client at <root>\usr\bin\ssh.exe, else "".
+// Under scanGOOS "windows" the client path's separators are normalized so
+// the rule runs the same on a POSIX host.
 func msysRoot(sshPath string) string {
+	if scanGOOS == "windows" {
+		sshPath = strings.ReplaceAll(sshPath, `\`, "/")
+	}
 	bin := filepath.Dir(sshPath)
 	usr := filepath.Dir(bin)
 	if !strings.EqualFold(filepath.Base(bin), "bin") || !strings.EqualFold(filepath.Base(usr), "usr") {

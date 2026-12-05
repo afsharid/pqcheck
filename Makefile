@@ -8,13 +8,23 @@ fmt:
 vet:
 	go vet ./...
 
+# The real-ssh key exchange comparison runs on its own with -v: without
+# -v go test prints only "ok" for a package, and a skipped comparison
+# would look like a pass. Its SKIPPED or summary line is printed;
+# -count=1 keeps a cached line from standing in for a run.
+REALSSH = ^TestKEXRealSSH$$
+
 test:
-	go test ./...
+	go test -skip '$(REALSSH)' ./...
+	@out="$$(go test -count=1 -v -run '$(REALSSH)' ./internal/sshcheck/ 2>&1)"; code=$$?; \
+	if [ $$code -ne 0 ]; then printf '%s\n' "$$out"; exit $$code; fi; \
+	printf '%s\n' "$$out" | grep -E '_test\.go:[0-9]+: (SKIPPED|real-ssh)' || \
+	{ printf '%s\n' "$$out"; echo "the real-ssh KEX comparison printed no SKIPPED or summary line"; exit 1; }
 
 build:
 	go build -o bin/pqcheck ./cmd/pqcheck
 
-# Not part of check. release-repro builds the six release binaries twice
+# Not part of check. release-repro builds the release files twice
 # (a few minutes); release-repro-negative must see a difference;
 # install-e2e needs Docker.
 .PHONY: release-repro release-repro-negative install-e2e

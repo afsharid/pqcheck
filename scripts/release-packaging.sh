@@ -38,13 +38,7 @@ srcsum=$5
 out=$6
 root=$(cd "$(dirname "$0")/.." && pwd)
 
-case $tag in
-v[0-9]*.[0-9]*.[0-9]*) ;;
-*) die "version must look like v1.2.3: $tag" ;;
-esac
-case ${tag#v} in
-*[!0-9A-Za-z.-]* | .* | *. | *..*) die "version holds a character a package version cannot: $tag" ;;
-esac
+sh "$root/scripts/release-tag.sh" "$tag" || die "version must look like v1.2.3 or v1.2.3-rc.1: $tag"
 ver=${tag#v}
 
 # url <what> <value> <file allowed>

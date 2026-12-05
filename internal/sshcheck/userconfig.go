@@ -129,23 +129,32 @@ func clientHome(ctx context.Context, sshPath string) (string, error) {
 // "A A2" when it has that form, else as one path when it has no space or
 // tab; any other value is an error.
 func defaultKnownHosts(out string) (string, error) {
+	var value string
+	seen := false
 	for _, line := range strings.Split(out, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		key, v, ok := strings.Cut(strings.TrimSpace(line), " ")
 		if !ok || !strings.EqualFold(key, "userknownhostsfile") {
 			continue
 		}
-		value = strings.TrimSpace(value)
-		if n := len(value) - 2; n > 0 && n%2 == 0 {
-			if a := value[:n/2]; value == a+" "+a+"2" {
-				return a, nil
-			}
+		if seen {
+			return "", errors.New("ssh -G output lists userknownhostsfile more than once")
 		}
-		if value == "" || strings.ContainsAny(value, " \t") {
-			return "", fmt.Errorf("userknownhostsfile %q is not in a form pqcheck reads", value)
-		}
-		return value, nil
+		seen = true
+		value = v
 	}
-	return "", errors.New("no userknownhostsfile line")
+	if !seen {
+		return "", errors.New("no userknownhostsfile line")
+	}
+	value = strings.TrimSpace(value)
+	if n := len(value) - 2; n > 0 && n%2 == 0 {
+		if a := value[:n/2]; value == a+" "+a+"2" {
+			return a, nil
+		}
+	}
+	if value == "" || strings.ContainsAny(value, " \t") {
+		return "", fmt.Errorf("userknownhostsfile %q is not in a form pqcheck reads", value)
+	}
+	return value, nil
 }
 
 func userConfigFrom(sc *scanner, rep readReport, homeOf func() (string, HowFound, error)) (UserConfigPath, error) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/afsharid/pqcheck/internal/agecheck"
 	"github.com/afsharid/pqcheck/internal/browsercheck"
@@ -42,10 +43,19 @@ Usage:
       puts the hybrid key exchanges first. Writes nothing without --apply.
       --apply backs the file up, writes it and audits again; --undo restores
       the latest backup's content byte for byte and its permission bits.
+      After fix --apply --ssh <path>, undo with pqcheck fix --undo --ssh
+      <path>. When the clients report more than one home, fix, --apply and
+      --undo refuse; run them with --ssh <path> for one client, with HOME
+      set to its home. On POSIX, fix, --apply and --undo refuse while
+      ~/.ssh or ~/.ssh/pqcheck-backup is writable by group or others; run
+      chmod go-w <dir> first.
   pqcheck version
       Prints the pqcheck version, the Go release it was built with and the
       system and architecture. Also --version. Writes no file and opens no
       network connection.
+  pqcheck help, or -h, -help or --help anywhere before --, or help right
+      after a command (pqcheck verify help), prints this text. Elsewhere
+      help is an argument: pqcheck verify ssh help contacts a host named help.
 
 Statuses: protected means pqcheck observed post-quantum protection in use
 (a negotiated hybrid group, a key header, or a state that leaves no
@@ -122,15 +132,23 @@ are skipped when the home is empty or relative.
 Each audit finding without an automatic fix links a guide under docs/guides.
 verify findings carry no fix and link no guide.
 
-verify ssh: reads the order, host name, port and known_hosts files of the
-first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints the host and
-then "connecting to host:port" before it connects, and makes one connection.
-It offers your order minus the algorithms pqcheck cannot run
-(sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops right
-after the server's host key signature verifies: it sends no user name, key,
-password or agent request. A hybrid result is protected only when nothing
-pqcheck skipped comes before it and the host key matches your known_hosts.
-It connects directly, even when your config sets ProxyJump or ProxyCommand.
+verify ssh: reads the key exchange order, host name, port and host key
+algorithms of the first ssh on PATH (or --ssh <path>) with ` + "`ssh -G <host>`" + `, prints
+the host and then "connecting to host:port" before it connects, and makes
+one connection. It offers your order minus the algorithms pqcheck cannot
+run (sntrup761x25519-sha512, mlkem768nistp256-sha256 and others) and stops
+inside the host key callback, after the library verified the server's
+signature over the exchange hash and before NEWKEYS and authentication:
+it sends no user name, key, password or agent request. A hybrid result is
+protected only when nothing pqcheck skipped comes before it. It makes no
+claim about known_hosts or host key authenticity; the finding's identity
+line says so.
+A set ControlPath keeps a hybrid result unknown: with an open
+ControlMaster session ssh reuses that connection without a new key
+exchange — close it with ssh -O exit <host>.
+It connects nowhere when your config sets ProxyJump or ProxyCommand, a
+BindAddress or BindInterface, or the host name or port is not one pqcheck
+would dial itself.
 
 verify tls: prints "connecting to host:port", makes one TCP connection and one
 TLS handshake with Go's crypto/tls, verifies the certificate against your
@@ -159,16 +177,21 @@ a system directory that is not your profile or whose form pqcheck cannot
 place (a device or volume path, C:x). It keeps a backup with the same
 permission bits in .ssh/pqcheck-backup and checks the file again right
 before it replaces it (still the file it read, with the same content), which narrows the window for a concurrent edit but
-does not close it. On POSIX it writes through a rename; on Windows it
-rewrites the file in place, which keeps its ACL but is not atomic: a write
-that fails part way is exit 3 unless the old bytes were written back and
-read back the same. It rolls back unless every such client then reads the file and reports capable.
+does not close it. It writes a complete temporary file first, then renames
+it over the config on POSIX, or replaces the config with ReplaceFileW on
+Windows, which keeps its DACL; if ReplaceFileW fails, the file is not
+written (exit 1, or 3 when pqcheck could not put the old file back at its
+name). A Windows config with the read-only attribute is not written. It rolls back unless every such client then reads the file and reports capable.
 Its goal is capable: ssh set to offer a hybrid exchange first. To prove what
 a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs
 or extended attributes. It leaves untouched a file whose content changed
 since --apply, or that was replaced after --undo read it; a file swapped in
-between with the bytes --apply wrote is not told apart.
+between with the bytes --apply wrote is not told apart. A file that already
+has its content from before --apply, or that --apply created and is gone,
+is already undone (exit 0); a changed file that is gone is not created
+again. An undo record pqcheck cannot use is named, kept, and the one before
+it is tried; each refusal names the backup to copy by hand.
 It checks the directories before it reads the undo record and restores only
 the file it checked. With --ssh it looks only in the home that client
 reports; if it reports none, --undo restores nothing and exits 1 (run it
@@ -176,10 +199,19 @@ without --ssh, which looks in each client's home, and in your account's
 home only when no client reports one).
 Only SSH is changed; other items have no automatic fix. fix opens no network
 connection.
+fix --apply prints its result only after the file is final. From its first
+backup until the clients confirmed the change or it was rolled back,
+SIGINT, SIGTERM and SIGHUP (Windows: Ctrl-C, Ctrl-Break, and closing the
+console as SIGTERM) roll the write back, stop before any further file and
+exit 1, or 3 if the rollback failed; a second signal does not stop the
+rollback.
 fix exit codes: 0 done or nothing to change, 1 some config not changed,
-refused or rolled back, or no backup to undo, 2 usage error or output that
-could not be written, 3 a file operation failed part way (the message names
-the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
+refused or rolled back, or no backup or no usable undo record to undo, 2
+usage error or output that could not be written, 3 a file operation failed
+part way (the message names the file). Output that could not be written turns 0 into 2; 1 and 3 stay.
+After a signal, 1 means the write was rolled back and 3 that the rollback
+failed. A closed stdout is output that could not be written, for every
+command; it does not end pqcheck with SIGPIPE.
 
 pqcheck scans your ssh config for "Match exec" before ssh -G runs and
 refuses it (unknown). Windows' own OpenSSH ignores the SHELL guard, so a
@@ -257,7 +289,7 @@ func fix(args []string, stdout, stderr io.Writer) int {
 		code = fx.Show(ctx)
 	}
 	if ow.err != nil {
-		fmt.Fprintln(stderr, "pqcheck: writing output:", ow.err)
+		writeFailed(stderr, ow.err)
 		if code == 0 {
 			return report.ExitUsage
 		}
@@ -281,16 +313,23 @@ func (e *errWriter) Write(p []byte) (int, error) {
 }
 
 func main() {
+	catchSIGPIPE()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// wantsHelp reports whether args ask for help before any "--".
+// wantsHelp reports whether args, the arguments after a command, ask for
+// help: "help" as the first of them, or -h, -help or --help anywhere
+// before "--". Elsewhere "help" is an argument, such as the host of
+// verify ssh or verify tls.
 func wantsHelp(args []string) bool {
+	if len(args) > 0 && args[0] == "help" {
+		return true
+	}
 	for _, a := range args {
 		switch a {
 		case "--":
 			return false
-		case "-h", "-help", "--help", "help":
+		case "-h", "-help", "--help":
 			return true
 		}
 	}
@@ -305,9 +344,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "audit", "verify", "fix", "version":
+		// "verify help" asks for help; "verify ssh help" names a host.
 		if wantsHelp(args[1:]) {
-			fmt.Fprint(stdout, usage)
-			return 0
+			return printUsage(stdout, stderr)
 		}
 	}
 	switch args[0] {
@@ -320,12 +359,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version", "-version", "--version":
 		return printVersion(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
-		fmt.Fprint(stdout, usage)
-		return 0
+		return printUsage(stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pqcheck: unknown command %q\n\n%s", args[0], usage)
 		return report.ExitUsage
 	}
+}
+
+// printUsage prints the help on stdout: 0, or 2 when it could not be written.
+func printUsage(stdout, stderr io.Writer) int {
+	if _, err := fmt.Fprint(stdout, usage); err != nil {
+		writeFailed(stderr, err)
+		return report.ExitUsage
+	}
+	return 0
 }
 
 func audit(args []string, stdout, stderr io.Writer) int {
@@ -382,7 +429,8 @@ func verifyTLSCmd(args []string, stdout, stderr io.Writer) int {
 		return report.ExitUsage
 	}
 	if _, _, err := tlscheck.ParseTarget(pos[0]); err != nil {
-		fmt.Fprintln(stderr, "pqcheck verify tls:", err)
+		// net.SplitHostPort names the argument as it is.
+		fmt.Fprintln(stderr, "pqcheck verify tls:", report.Escape(err.Error()))
 		return report.ExitUsage
 	}
 
@@ -398,7 +446,7 @@ func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int
 		format = report.JSON
 	}
 	if err := report.Render(stdout, findings, format); err != nil {
-		fmt.Fprintln(stderr, "pqcheck: writing output:", err)
+		writeFailed(stderr, err)
 		return report.ExitUsage
 	}
 	return report.ExitCode(findings)
@@ -406,8 +454,78 @@ func emit(findings []finding.Finding, asJSON bool, stdout, stderr io.Writer) int
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("pqcheck "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// The flag package writes an unknown flag's name as it is.
+	fs.SetOutput(&escWriter{w: stderr})
 	return fs
+}
+
+// escWriter passes what is written through report.Escape, keeping the
+// newlines and TABs of the flag package's usage text. A character split
+// across two writes stays whole: an incomplete UTF-8 sequence at the end
+// of a write (one to three bytes) is held back and written with the next
+// write. flush writes a held tail; parse calls it when fs.Parse returns,
+// the last point at which the flag package writes.
+type escWriter struct {
+	w    io.Writer
+	tail []byte
+}
+
+func (e *escWriter) Write(p []byte) (int, error) {
+	b := append(append([]byte(nil), e.tail...), p...)
+	keep := incompleteTail(b)
+	if err := e.put(b[:len(b)-keep]); err != nil {
+		return 0, err
+	}
+	e.tail = b[len(b)-keep:]
+	return len(p), nil
+}
+
+// flush writes a held tail; Escape shows its bytes as \xHH.
+func (e *escWriter) flush() error {
+	if len(e.tail) == 0 {
+		return nil
+	}
+	if err := e.put(e.tail); err != nil {
+		return err
+	}
+	e.tail = nil
+	return nil
+}
+
+func (e *escWriter) put(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	lines := strings.Split(string(b), "\n")
+	for i, l := range lines {
+		cells := strings.Split(l, "\t")
+		for j, c := range cells {
+			cells[j] = report.Escape(c)
+		}
+		lines[i] = strings.Join(cells, "\t")
+	}
+	_, err := io.WriteString(e.w, strings.Join(lines, "\n"))
+	return err
+}
+
+// incompleteTail returns the length of the UTF-8 sequence that starts in
+// the last three bytes of b and needs more bytes, or 0. A sequence that
+// cannot become valid is not held: Escape shows it at once.
+func incompleteTail(b []byte) int {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax+1; i-- {
+		if utf8.RuneStart(b[i]) {
+			if utf8.FullRune(b[i:]) {
+				return 0
+			}
+			return len(b) - i
+		}
+	}
+	return 0
+}
+
+// writeFailed reports an output write error, escaped: it can name a path.
+func writeFailed(stderr io.Writer, err error) {
+	fmt.Fprintln(stderr, "pqcheck: writing output:", report.Escape(err.Error()))
 }
 
 // parse accepts flags before, between and after positional arguments and
@@ -415,7 +533,11 @@ func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
-		if err := fs.Parse(args); err != nil {
+		err := fs.Parse(args)
+		if e, ok := fs.Output().(*escWriter); ok {
+			_ = e.flush()
+		}
+		if err != nil {
 			return nil, err
 		}
 		args = fs.Args()
