@@ -1531,13 +1531,25 @@ normalizes those names itself before pqcheck sees them: measured
 and `bad-.example.com` print verbatim — the rule covers `VerifyClient`
 as an API and the odd forms -G does pass through. One more divergence in
 what a name resolves to: ssh's `getaddrinfo` follows the system
-resolver, while a pqcheck built `CGO_ENABLED=0` or with `netgo` uses
-Go's pure-Go resolver — `/etc/resolv.conf`, `/etc/hosts` and a fixed
-nsswitch subset (files, then DNS), never the system's nsswitch plugins
-or mDNS — and a cgo build keeps the platform resolver but still prefers
-its own for `.local` and `search`-less names (Go `net` package docs).
-Which binary the user runs decides what the host name resolves to, and
-the check cannot tell them apart.
+resolver, and which resolver pqcheck uses depends on the platform and
+the build (`$GOROOT/src/net/conf.go` at go1.27.4, and `go doc net`). On
+Linux and the BSDs a `CGO_ENABLED=0` or `netgo` build uses Go's pure-Go
+resolver — `/etc/resolv.conf`, `/etc/hosts` and a fixed nsswitch subset
+(files, then DNS), never the system's nsswitch plugins or mDNS. A Unix
+cgo build still prefers that pure-Go resolver for an ordinary name, and
+turns to the libc resolver — which sees what ssh sees — when
+nsswitch.conf lists an `mdns*` source and the name ends `.local`, lists
+`myhostname` or a source Go does not know (NIS, LDAP, others), puts
+non-standard criteria on a `files` or `dns` source, when `LOCALDOMAIN`
+(even empty), `RES_OPTIONS` or `HOSTALIASES` is set in the environment,
+when resolv.conf is unreadable or holds an option Go does not know, or
+when the name holds `\` or `%`. macOS and Windows are the other way:
+their "cgo" resolver needs no cgo — Darwin always provides the routines,
+through syscalls rather than cgo itself, and Windows' resolver never
+used cgo — so even a `CGO_ENABLED=0` pqcheck uses the system resolver
+there; only the `netgo` build tag or `GODEBUG=netdns=go` forces the Go
+resolver. Which binary the user runs decides what the host name resolves
+to, and the check cannot tell them apart.
 
 Second round (same day): three more rules hold the section's claims.
 "Skipped" means a name the client prefers that did not reach the sent
