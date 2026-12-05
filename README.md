@@ -190,7 +190,8 @@ it sets absent; the disk checks, the browser check and `verify` never do.
 
 `--json` prints an array with one object per finding: `id`, `title`,
 `status`, `evidence` (always present, empty when nothing was observed) and,
-when set, `version`, `client`, `detail`, `fix` and `absent`.
+when set, `version`, `client`, `detail`, `fix`, `host_identity` and
+`absent`.
 
 Text output shows control characters (C0, DEL, C1), the bidirectional
 controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the
@@ -434,19 +435,22 @@ What it proves and what it does not:
 
 ```console
 $ pqcheck verify ssh github.com
-reading the ssh configuration for github.com with /usr/bin/ssh -G (no connection)
+reading the ssh configuration for github.com with /usr/bin/ssh -G (no SSH connection)
 connecting to github.com:22
 [unprotected] SSH key exchange with github.com
   evidence: negotiated ecdh-sha2-nistp256
+  client:   /usr/bin/ssh
+  version:  OpenSSH_9.9p2, LibreSSL 3.3.6
+  detail:   your client's order negotiates a classical exchange with this server; one connection, no authentication was attempted
   identity: not checked; pqcheck reads no known_hosts file and checks no host key authenticity
-  ...
 ```
 
 How it works:
 
 1. It runs `ssh -v -G <host>` with the first `ssh` on PATH, or the one given
    with `--ssh`, to read the key exchange order, host name, port and host
-   key algorithms. This opens no connection. Without an
+   key algorithms. This opens no SSH connection (OpenSSH may perform DNS
+   lookups if CanonicalizeHostname is enabled). Without an
    `ssh` client the result is `unknown` and nothing is contacted. The same
    scan as `audit` runs first (see below), and the same file check after:
    when a file ssh read was not scanned and cannot be, the result is

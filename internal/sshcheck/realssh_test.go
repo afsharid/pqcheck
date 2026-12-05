@@ -134,10 +134,11 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 
 			var real string
 			var args []string
+			var r sshRun
 			if c.connect {
 				loopbackOnly(t, "127.0.0.1")
 				args = kexSSHArgs(cfg, kh, global)
-				r := runKHSSH(t, s, cl, args, home)
+				r = runKEXSSH(t, s, cl, args, home)
 				real = realKex(r.out)
 				for until := time.Now().Add(2 * time.Second); s.accepted.Load() == 0 && time.Now().Before(until); {
 					time.Sleep(10 * time.Millisecond)
@@ -175,7 +176,7 @@ func testKEXRealSSH(t *testing.T, cl sshClient) {
 
 			got := pqcheckKEX(t, f)
 			if got != real {
-				t.Errorf("ssh negotiated %q, pqcheck %q (evidence %q)\n%s", real, got, f.Evidence, sshDiag(cl, args, sshRun{}))
+				t.Errorf("ssh negotiated %q, pqcheck %q (evidence %q)\n%s", real, got, f.Evidence, sshDiag(cl, args, r))
 			}
 			c2, err := Resolve(context.Background(), cl.bin, "target", Options{ConfigFile: cfg})
 			if err != nil {
@@ -382,9 +383,9 @@ type sshRun struct {
 	err    error
 }
 
-// runKHSSH runs client cl with args from home against server s and
+// runKEXSSH runs client cl with args from home against server s and
 // returns what the run did.
-func runKHSSH(t *testing.T, s *testServer, cl sshClient, args []string, home string) sshRun {
+func runKEXSSH(t *testing.T, s *testServer, cl sshClient, args []string, home string) sshRun {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -438,7 +439,7 @@ func sshDiag(cl sshClient, args []string, r sshRun) string {
 func sshLadder(t *testing.T, s *testServer, cl sshClient, args []string, home string) string {
 	t.Helper()
 	var b strings.Builder
-	r := runKHSSH(t, s, cl, append([]string{"-vvv"}, args...), home)
+	r := runKEXSSH(t, s, cl, append([]string{"-vvv"}, args...), home)
 	fmt.Fprintf(&b, "ladder -vvv: %s in %v, authenticated %v, output (last 4 KiB):\n%s",
 		runErr(r.err), r.dur, r.authed, tail(r.out, 4096))
 	run := func(env []string, dir string, a ...string) ([]byte, error) {

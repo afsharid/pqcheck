@@ -52,9 +52,6 @@ type Client struct {
 	DuplicateKeys []string
 	// ControlPath is the controlpath value, untrimmed.
 	ControlPath string
-	// sshPath is the client Resolve ran; on Windows it maps the MSYS paths
-	// of Git for Windows' ssh (scanner.localPath).
-	sshPath string
 }
 
 var (
@@ -217,7 +214,6 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 		}
 	}
 	c := ParseG(string(o))
-	c.sshPath = path
 	if len(c.DuplicateKeys) > 0 {
 		return c, fmt.Errorf("ssh -G output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
 	}

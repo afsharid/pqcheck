@@ -99,7 +99,7 @@ func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
 	f.Client = path
 	f.Version, _ = Version(ctx, path)
 	// The host, the path and ssh -G's HostName are escaped for the terminal.
-	fmt.Fprintf(v.Log, "reading the ssh configuration for %s with %s -G (no connection)\n", report.Escape(host), report.Escape(path))
+	fmt.Fprintf(v.Log, "reading the ssh configuration for %s with %s -G (no SSH connection)\n", report.Escape(host), report.Escape(path))
 	c, err := Resolve(ctx, path, host, v.Options)
 	if err != nil {
 		f.Detail = unknownDetail(err) + "; pqcheck connected nowhere"
