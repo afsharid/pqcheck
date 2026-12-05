@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -114,7 +115,15 @@ func (v Verifier) Verify(ctx context.Context, host string) finding.Finding {
 // white space, a control, invisible or bidirectional character or a
 // non-ASCII byte (anything outside 0x21–0x7e), or a bracket —
 // net.JoinHostPort adds the brackets of an IPv6 address itself, so a name
-// that already holds one is not a host name. Else "".
+// that already holds one is not a host name. What is left must be a
+// canonical dotted IPv4 address, a bare IPv6 address (a zone of
+// [A-Za-z0-9._-] stays) or an ASCII DNS name of 1–63-byte labels of
+// [A-Za-z0-9_-] that neither start nor end with '-', at most one trailing
+// dot, and a last label that is not all digits and does not start with
+// 0x — the last rule keeps the inet_aton forms (0177.0.0.1, 127.1,
+// 2130706433, 0x7f000001) OpenSSH reads as an IPv4 address while Go's
+// dialer asks DNS, which could connect a different machine (RFC 3986
+// §3.2.2). Else "".
 func badHostName(h string) string {
 	switch {
 	case h == "":
@@ -130,7 +139,65 @@ func badHostName(h string) string {
 	if strings.ContainsAny(h, "[]") {
 		return "holds a bracket"
 	}
+	if strings.Contains(h, ":") {
+		addr, err := netip.ParseAddr(h)
+		if err != nil || !addr.Is6() {
+			return "is not a bare IPv6 address"
+		}
+		for _, c := range []byte(addr.Zone()) {
+			if !hostLabelByte(c) && c != '.' {
+				return fmt.Sprintf("has a zone %q holding a byte outside [A-Za-z0-9._-]", addr.Zone())
+			}
+		}
+		return ""
+	}
+	if addr, err := netip.ParseAddr(h); err == nil && addr.Is4() {
+		return ""
+	}
+	trimmed := strings.TrimSuffix(h, ".")
+	if trimmed == "" {
+		return "is a bare dot"
+	}
+	labels := strings.Split(trimmed, ".")
+	last := labels[len(labels)-1]
+	if digits(last) {
+		return fmt.Sprintf("ends in the all-digit label %q, which OpenSSH may read as a non-canonical IPv4 address while Go's dialer does not", last)
+	}
+	if len(last) >= 2 && last[0] == '0' && (last[1] == 'x' || last[1] == 'X') {
+		return fmt.Sprintf("ends in the hex-form label %q, which OpenSSH may read as a non-canonical IPv4 address while Go's dialer does not", last)
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 {
+			return fmt.Sprintf("has a label of %d bytes; a DNS label is 1 to 63 (RFC 1035)", len(l))
+		}
+		if l[0] == '-' || l[len(l)-1] == '-' {
+			return fmt.Sprintf("has a label %q starting or ending with '-'", l)
+		}
+		for _, c := range []byte(l) {
+			if !hostLabelByte(c) {
+				return fmt.Sprintf("has label %q holding a byte outside [A-Za-z0-9_-]", l)
+			}
+		}
+	}
 	return ""
+}
+
+// hostLabelByte reports whether c is in [A-Za-z0-9_-].
+func hostLabelByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+}
+
+// digits reports whether s is all ASCII digits.
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // VerifyClient makes one connection to the server named by c. It offers
@@ -153,7 +220,7 @@ func (v Verifier) VerifyClient(ctx context.Context, host string, c Client) findi
 	port := c.Port
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
 		why := fmt.Sprintf("the port %q is not a number from 1 to 65535 without a leading zero", port)
-		f.Evidence = why + ", so the host key was not checked"
+		f.Evidence = why
 		f.Detail = why + "; it connected nowhere"
 		return f
 	}
