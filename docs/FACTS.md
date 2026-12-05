@@ -1764,24 +1764,29 @@ ssh-keygen -F "[localhost]:2222" -f kh   # exit 0
 ```
 
 Measured: `TestKnownHostsAgainstRealSSH` (`internal/sshcheck/knownhostsrealssh_test.go`)
-gives 55 files to the real client and to pqcheck: the 36 files of
+gives 58 files to the real client and to pqcheck: the 36 files of
 `TestVerifyKnownHostsFormatRefused` (reviewer's K1, the 28 files the probe
 on 4de1f97 flagged, upper case and leading CR), two NUL files and one
 leading-CR file, the two sk CA files (applications `"ssh:\x00x"` and
-`"ssh:"`), and 14 guard files. "Refused" counts a run the server saw a
-connection from but no authentication request; a run with no connection
-at all fails the test. The `@revoked` guard counts among the refused
-files, so 14 guard files leave 13 controls both sides accept. Run on
-2026-12-05, `--network none`, the test binary built with `go test -c`:
+`"ssh:"`), three files looked up under a `HostKeyAlias` in brackets
+(`[myalias]`, `[localhost]`), and 14 guard files. "Refused" counts a run
+the server saw a connection from but no authentication request; a run
+with no connection at all fails the test. The `@revoked` guard counts
+among the refused files, so 14 guard files leave 13 controls both sides
+accept. Run on 2026-12-05, `--network none`, the test binary built with
+`go test -c`:
 
 | client | ssh refused | pqcheck `protected` among them | controls accepted by both | `@revoked` control | sk CA `"ssh:\x00x"` | sk CA `"ssh:"` |
 |---|---|---|---|---|---|---|
-| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
-| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
-| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.0p2 Debian-7+deb13u4` (`golang:1.27`) | 40 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_9.2p1 Debian-2+deb12u10` (`buildpack-deps:bookworm-scm`) | 40 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+| `OpenSSH_10.5p1, LibreSSL 3.3.6` (macOS host, temporary files only) | 40 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8` (`ubuntu-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2` (`C:\Windows\System32\OpenSSH\ssh.exe`, `windows-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
 | `OpenSSH_10.6p1` (`C:\Program Files\Git\usr\bin\ssh.exe`, `windows-latest`, CI run 47456540781) | 37 | 0 | 13 of 13 | refused by both | refused; pqcheck `unknown` | accepted; pqcheck `unknown` |
+
+(The three CI rows ran before the three HKA files were added, so they
+count 37 refused files out of 55.)
 
 All non-control files are `unknown` with no connection. ssh accepts five
 of them (one upper-case file with an earlier matching line, the two NUL

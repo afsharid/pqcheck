@@ -520,9 +520,12 @@ Limits:
   name exactly as `ssh-keygen -H` writes it or a comma list of
   lower-case names, IPv4 or IPv6 addresses and `*`/`?` wildcards, each
   pattern at most 255 bytes with at most two `*` and no `**` next to
-  each other, optionally as `[host]:port` with a port other than 22. A
-  file over 8 KiB or a host name over 253 bytes is `unknown` before
-  any connection too. Files ssh reads but pqcheck refuses, and so report
+  each other, optionally as `[host]:port` with a port other than 22.
+  `unknown` before any connection too: a looked-up name that does not
+  come back unchanged from the host:port form the matcher parses, such
+  as `HostKeyAlias [myalias]` (OpenSSH looks it up literally), more
+  than 8 KiB of known_hosts files in all, or a name over 253 bytes.
+  Files ssh reads but pqcheck refuses, and so report
   `unknown`: tabs or runs of spaces between fields,
   indented lines, a NUL or other control byte (even in a comment), a
   UTF-8 BOM, upper case or `!` negation in a host field, `host:port`
