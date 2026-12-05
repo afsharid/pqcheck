@@ -670,8 +670,8 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
    does not close it: an edit between that last read and the write is lost.
    - POSIX: the new content goes to a temporary file in `.ssh`, then a
      rename, so an interrupted write leaves the old file whole. The result
-     is a new file: extended attributes, a POSIX ACL and other hard links
-     of the old file are not carried over.
+     is a new file: extended attributes, a POSIX ACL, the group and other
+     hard links of the old file are not carried over.
    - Windows: the new content goes to a temporary file in `.ssh`, which
      replaces the config through `ReplaceFileW` with no flags, so the
      config keeps its DACL, creation time, short name and named streams
@@ -742,7 +742,7 @@ any symlink before it, so `<home>/work/../.ssh/config` with `work` a link
 is another file and the record is refused; Windows removes `..` and the
 element before it as text, so there it is `<home>\.ssh\config`. It
 restores the latest backup's content byte for byte and its permission
-bits, and removes the backup. It does not restore an ACL, owner or
+bits, and removes the backup. It does not restore an ACL, owner, group or
 extended attribute: on POSIX the file `--apply` wrote is a new file and
 had already lost them; on Windows the file is replaced through
 `ReplaceFileW` both ways and keeps its DACL; a file `--apply` created is removed, with a `.ssh` it

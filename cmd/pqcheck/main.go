@@ -188,7 +188,8 @@ name). A Windows config with the read-only attribute is not written. It rolls ba
 Its goal is capable: ssh set to offer a hybrid exchange first. To prove what
 a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs
-or extended attributes. It leaves untouched a file whose content changed
+or extended attributes, and on POSIX not the file's group. It leaves
+untouched a file whose content changed
 since --apply, or that was replaced after --undo read it; a file swapped in
 between with the bytes --apply wrote is not told apart. A file that already
 has its content from before --apply, or that --apply created and is gone,

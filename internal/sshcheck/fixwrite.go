@@ -392,8 +392,8 @@ func dropTemp(tmp string) string {
 
 // renameOver replaces path through a temporary file in the same directory
 // and a rename, so a failed write leaves the old file whole. The new file
-// is a new inode: the old one's xattrs, POSIX ACL and hard links stay
-// behind.
+// is a new inode: the old one's xattrs, POSIX ACL, group and hard links
+// stay behind.
 func renameOver(path, want string, id os.FileInfo, data []byte, perm os.FileMode) (string, error) {
 	tmp, err := writeTemp(filepath.Dir(path), data, perm)
 	if err != nil {
