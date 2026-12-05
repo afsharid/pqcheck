@@ -1724,16 +1724,21 @@ signing key` (measured in `TestKnownHostsAgainstRealSSH`, below).
 
 `@revoked` is global in x/crypto and per host in OpenSSH; x/crypto
 revokes more, which errs towards not `protected`. A plain key is kept in
-`db.revoked` keyed by its blob (`parseLine` L238-L246) and `check`
+`db.revoked` keyed by its blob (`parseLine` L239-L247) and `check`
 answers `RevokedError` for it (L352-L355); a certificate's key or
 signature key is refused through `IsRevoked` (L171-L179, used by
 `CertChecker.CheckHostKey`).
 
 Bounds on the match cost: the name known_hosts is searched for is at most
 253 bytes (a DNS name's bound, RFC 1035), a file at most 8 KiB
-(`khMaxName`, `khMaxFile`). A longer name or file is `unknown` before
-connecting, and the match itself answers `unknown` when it outlives the
-verifier's time limit (`khCall`). Measured on the macOS host
+(`khMaxName`, `khMaxFile`). The name must also come back from the
+`host:port` string the matcher parses unchanged: `net.SplitHostPort`
+strips one bracket pair, so `HostKeyAlias [myalias]` reads as `myalias`
+to x/crypto (`knownhosts.go` `check` L365, `IsHostAuthority` L156) while
+OpenSSH looks `[myalias]` up literally. A longer name or file, or a name
+that does not come back unchanged, is `unknown` before connecting, and
+the match itself answers `unknown` when it outlives the verifier's time
+limit (`khCall`). Measured on the macOS host
 (`TestKnownHostsMatchWorstCase`, 2026-12-05): a 7,842-byte file of
 255-byte `*a*a…b` patterns (the split that backtracks most), 15 a line,
 against a 253-byte name — 81 ms and 60 ms for the two calls the

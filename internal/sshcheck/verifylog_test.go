@@ -52,14 +52,14 @@ func TestVerifyLogEscapesHostPathAndHostName(t *testing.T) {
 		dials++
 		return nil, errors.New("no network in this test")
 	}}
-	c := Client{Hostname: "h\x1b[31m\u202eh", Port: "22", Kex: []string{hybrid},
+	c := Client{Hostname: "h\x1bc\u202eh", Port: "22", Kex: []string{hybrid},
 		UserKnownHosts: []string{filepath.Join(t.TempDir(), "missing")}}
 	f := v.VerifyClient(context.Background(), "alias", c)
 	got := log.String()
 	if dials != 1 || f.Status != finding.Unknown {
 		t.Fatalf("dials %d, finding %+v", dials, f)
 	}
-	if rawControl(got) || !strings.HasPrefix(got, `connecting to h\x1b[31m\u202eh:22`) {
+	if rawControl(got) || !strings.HasPrefix(got, `connecting to h\x1bc\u202eh:22`) {
 		t.Errorf("HostName: log %q", got)
 	}
 }

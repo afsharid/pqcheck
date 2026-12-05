@@ -328,6 +328,22 @@ func loadKnownHosts(c Client, hostname, port string) knownHosts {
 		host = asciiLower(c.HostKeyAlias)
 		kh.name = net.JoinHostPort(host, "22")
 	}
+	// The matcher reads the name back from this host:port form with
+	// net.SplitHostPort, which strips one bracket pair: "[myalias]"
+	// comes back "myalias" (x/crypto knownhosts.go check L365,
+	// IsHostAuthority L156). OpenSSH looks the name up literally, so a
+	// name that does not come back unchanged is searched for under a
+	// different name and the file is not used.
+	wantPort := port
+	if c.HostKeyAlias != "" {
+		wantPort = "22"
+	}
+	if h, p, err := net.SplitHostPort(kh.name); err != nil || h != host || p != wantPort {
+		why := fmt.Sprintf("the name known_hosts is searched for, %q, does not come back from the host:port form the matcher parses unchanged", host)
+		kh.seen = why + ", so the host key was not checked"
+		kh.fail = why + "; OpenSSH looks the name up literally, so the two would search for different names"
+		return kh
+	}
 	if len(host) > khMaxName {
 		why := fmt.Sprintf("the name known_hosts is searched for is %d bytes; a DNS name is at most %d (RFC 1035)", len(host), khMaxName)
 		kh.seen = why + ", so the host key was not checked"
