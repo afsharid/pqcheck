@@ -147,12 +147,13 @@ func namedHostSummary(scope string, checked, classical, includes, wildcards, omi
 
 // namedScan is what inspectNamedHosts observed: the checked host names
 // (sorted, at most maxHosts, negated first), each one's effective key
-// exchange order per client, and the categories the check could not
-// cover. notChecked is why the names could not be checked at all — the
-// allowlist refusal.
+// exchange order per client, how many hosts were fully resolved, and
+// the categories the check could not cover. notChecked is why the
+// names could not be checked at all — the allowlist refusal.
 type namedScan struct {
 	hosts      []string
 	orders     map[string]map[string][]string // host -> client -> kex order
+	completed  int
 	omitted    int
 	wildcards  int
 	includes   int
@@ -164,7 +165,9 @@ type namedScan struct {
 // maxHosts, negated first) and one `ssh -G <name>` per name per client,
 // each resolved with the same options fix resolves it with. A name
 // ssh -G cannot answer fails the whole scan with the message fix and
-// audit print.
+// audit print — and so does a deadline, as an error: fix refuses on it
+// as it always did, audit reports the hosts unchecked with the count
+// completed holds.
 func inspectNamedHosts(ctx context.Context, clients []string, data []byte, configFile string) (namedScan, error) {
 	var s namedScan
 	if cerr := checkConfigLines(data); cerr != nil {
@@ -179,23 +182,23 @@ func inspectNamedHosts(ctx context.Context, clients []string, data []byte, confi
 		// exec.CommandContext kills ssh and reports signal: killed or
 		// an exit status, so the deadline must be asked of the context,
 		// not of the error. i hosts are done; the K of "timed out
-		// after K of N hosts" is i.
+		// after K of N hosts" is completed, i.
+		s.completed = i
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			s.notChecked = fmt.Sprintf("timed out after %d of %d hosts", i, len(s.hosts))
-			return s, nil
+			if len(clients) == 0 {
+				return s, ctx.Err()
+			}
+			return s, fmt.Errorf("cannot read the settings of host %s with %s: %w", h, clients[0], ctx.Err())
 		}
 		s.orders[h] = map[string][]string{}
 		for _, c := range clients {
 			r, err := Resolve(ctx, c, h, Options{ConfigFile: configFile}, noCanonicalize...)
 			if err != nil {
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					s.notChecked = fmt.Sprintf("timed out after %d of %d hosts", i, len(s.hosts))
-					return s, nil
-				}
 				return s, fmt.Errorf("cannot read the settings of host %s with %s: %w", h, c, err)
 			}
 			s.orders[h][c] = r.Kex
 		}
+		s.completed = i + 1
 	}
 	return s, nil
 }
@@ -247,6 +250,11 @@ func checkNamedHosts(ctx context.Context, c string, opts Options, rep readReport
 	}
 	scan, err := inspectNamedHosts(ctx, []string{c}, data, opts.ConfigFile)
 	if err != nil {
+		// A deadline is the named-host budget, not a broken host: the
+		// summary says how far the check got, fix refuses on the error.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fail(fmt.Sprintf("timed out after %d of %d hosts", scan.completed, len(scan.hosts)))
+		}
 		return fail(err.Error())
 	}
 	if scan.notChecked != "" {

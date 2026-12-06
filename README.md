@@ -988,11 +988,11 @@ The release itself is protected differently:
   run, changes neither the status nor the exit code. Named hosts in
   system configs (`ssh_config`), `Include` files, wildcard patterns and
   names past the limit are not checked; `verify ssh <host>` tests one
-  host. And `verify ssh` hands `<host>` to `ssh -G` as given — a
-  `user@` prefix, an `ssh://` form or any other token means whatever the
-  installed ssh reads it as, and the `hostname` ssh prints is checked
-  before pqcheck connects; the strict `host[:port]` argument rule above
-  is `verify tls`'s.
+  host. A `Host` or `Match` token holding a user prefix or URI
+  (`user@host`, `ssh://host`) is passed to `ssh -G` as written, so ssh
+  resolves the stripped host name and may count it alongside the bare
+  name; a token `ssh -G` rejects as a destination (`@foo`, `a;b`)
+  leaves the file's named hosts not checked.
 - `fix` changes the user's own SSH configuration only. Browsers, VPNs,
   disk encryption and messaging apps are reported, not changed.
 - Data already recorded before a fix stays readable to whoever recorded it
