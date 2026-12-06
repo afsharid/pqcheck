@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -84,7 +85,14 @@ func TestTextEscapesInvisibleFormat(t *testing.T) {
 func TestTextEscapesEveryField(t *testing.T) {
 	const evil = "x\x1b[2J\u202e\n[protected] forged"
 	f := finding.Finding{ID: "x", Status: finding.Unknown,
-		Title: evil, Evidence: evil, Client: evil, Version: evil, Detail: evil, HostIdentity: evil, Fix: evil}
+		Title: evil, Evidence: evil, Client: evil, Version: evil, Detail: evil, HostIdentity: evil, Fix: evil,
+		NamedHosts: &finding.NamedHosts{
+			Checked: true,
+			Classical: []finding.NamedHost{
+				{Host: evil, FirstPreference: evil, Reason: evil},
+			},
+			Summary: evil,
+		}}
 	var b bytes.Buffer
 	if err := Render(&b, []finding.Finding{f}, Text); err != nil {
 		t.Fatal(err)
@@ -94,8 +102,8 @@ func TestTextEscapesEveryField(t *testing.T) {
 		t.Errorf("raw ESC or U+202E in text output:\n%q", out)
 	}
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 7 {
-		t.Errorf("%d lines, want 7 (title and six fields):\n%s", len(lines), out)
+	if len(lines) != 9 {
+		t.Errorf("%d lines, want 9 (title, six fields, one host line, the named-hosts line):\n%s", len(lines), out)
 	}
 	for _, l := range lines {
 		if strings.HasPrefix(l, "[protected]") {
@@ -111,7 +119,14 @@ func TestTextEscapesEveryField(t *testing.T) {
 // the finding held.
 func TestJSONWithControlsStaysValid(t *testing.T) {
 	const v = "a\x1b[31m\x7f\u009b\u202e\n\u2028b"
-	f := finding.Finding{ID: "x", Title: v, Status: finding.Unknown, Evidence: v, Client: v, Version: v, Detail: v, HostIdentity: v, Fix: v}
+	f := finding.Finding{ID: "x", Title: v, Status: finding.Unknown, Evidence: v, Client: v, Version: v, Detail: v, HostIdentity: v, Fix: v,
+		NamedHosts: &finding.NamedHosts{
+			Checked:         true,
+			Hybrid:          1,
+			StayedClassical: 1,
+			Classical:       []finding.NamedHost{{Host: v, FirstPreference: v, Reason: v}},
+			Summary:         v,
+		}}
 	var b bytes.Buffer
 	if err := Render(&b, []finding.Finding{f}, JSON); err != nil {
 		t.Fatal(err)
@@ -120,7 +135,7 @@ func TestJSONWithControlsStaysValid(t *testing.T) {
 		t.Errorf("raw ESC in JSON: %q", b.String())
 	}
 	var got []finding.Finding
-	if err := json.Unmarshal(b.Bytes(), &got); err != nil || len(got) != 1 || got[0] != f {
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], f) {
 		t.Errorf("JSON %q decodes to %+v, %v; want the finding unchanged", b.String(), got, err)
 	}
 }

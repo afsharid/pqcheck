@@ -76,23 +76,55 @@ func Classify(kex []string) finding.Finding {
 // whole config that names an algorithm it does not know (docs/FACTS.md).
 const sharedWarning = "; every ssh client that reads that file must list these names, or it stops reading the config (`pqcheck fix` checks the clients it finds)"
 
-// Audit returns one finding per ssh client found. `ssh -V` and `ssh -G`
-// resolve configuration only; they open no connection and run no command
-// from the configuration.
-func Audit(ctx context.Context, opts Options) []finding.Finding {
+// AuditStart returns one finding per ssh client found — the default
+// audit only — plus finish, which runs the named-host check under its
+// own context once the caller's other audits have run: it fills every
+// capable or unprotected finding's named hosts and narrows a capable
+// detail, in place, so the findings keep their place in the output.
+// `ssh -V` and `ssh -G` resolve configuration only; they open no
+// connection and run no command from the configuration.
+func AuditStart(ctx context.Context, opts Options) ([]finding.Finding, func(context.Context)) {
 	clients := opts.Clients
 	if clients == nil {
 		clients = Clients()
 	}
 	if len(clients) == 0 {
 		return []finding.Finding{{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(errNoSSH),
-			Absent: opts.Clients == nil && clientsAbsent()}}
+			Absent: opts.Clients == nil && clientsAbsent()}}, func(context.Context) {}
 	}
-	var out []finding.Finding
+	fs := make([]finding.Finding, 0, len(clients))
+	type slot struct {
+		i        int
+		c        string
+		rep      readReport
+		defaults []string
+	}
+	var named []slot
 	for _, path := range clients {
-		out = append(out, auditClient(ctx, path, opts))
+		f, rep, defaults := auditDefault(ctx, path, opts)
+		if f.Status == finding.Capable || f.Status == finding.Unprotected {
+			named = append(named, slot{len(fs), path, rep, defaults})
+		}
+		fs = append(fs, f)
 	}
-	return out
+	finish := func(namedCtx context.Context) {
+		for _, s := range named {
+			f := &fs[s.i]
+			f.NamedHosts = checkNamedHosts(namedCtx, s.c, opts, s.rep, s.defaults)
+			if f.Status == finding.Capable {
+				narrowCapable(f)
+			}
+		}
+	}
+	return fs, finish
+}
+
+// Audit runs the default audit and the named-host check under ctx: it is
+// AuditStart plus its finish in one call.
+func Audit(ctx context.Context, opts Options) []finding.Finding {
+	fs, finish := AuditStart(ctx, opts)
+	finish(ctx)
+	return fs
 }
 
 // auditDefault audits the client's default key exchange order: the two
@@ -125,27 +157,21 @@ func auditDefault(ctx context.Context, path string, opts Options) (finding.Findi
 	return f, rep, defaults
 }
 
-func auditClient(ctx context.Context, path string, opts Options) finding.Finding {
-	f, rep, defaults := auditDefault(ctx, path, opts)
-	if f.Status == finding.Capable || f.Status == finding.Unprotected {
-		f.NamedHosts = checkNamedHosts(ctx, path, opts, rep, defaults)
-		if f.Status == finding.Capable {
-			// The capable sentence claims the default only; named
-			// hosts narrow it when they stayed classical or could
-			// not be checked, or when part of the config went
-			// unchecked.
-			switch {
-			case !f.NamedHosts.Checked:
-				f.Detail = capablePrefix + ", while named hosts in the user config were not checked" + capableSuffix
-			case f.NamedHosts.StayedClassical > 0:
-				f.Detail = capablePrefix + ", while " + namedHostCount(f.NamedHosts.StayedClassical) +
-					" in the user config stayed classical" + capableSuffix
-			case f.NamedHosts.UncheckedIncludes > 0 || f.NamedHosts.UncheckedWildcards > 0 || f.NamedHosts.UncheckedPastLimit > 0:
-				f.Detail = capablePrefix + ", while some entries in the user config were not checked" + capableSuffix
-			}
-		}
+// narrowCapable narrows a capable finding's sentence by what its named-
+// host check found: the capable sentence claims the default only, and
+// named hosts narrow it when they stayed classical or could not be
+// checked, or when part of the config went unchecked.
+func narrowCapable(f *finding.Finding) {
+	nh := f.NamedHosts
+	switch {
+	case !nh.Checked:
+		f.Detail = capablePrefix + ", while named hosts in the user config were not checked" + capableSuffix
+	case nh.StayedClassical > 0:
+		f.Detail = capablePrefix + ", while " + namedHostCount(nh.StayedClassical) +
+			" in the user config stayed classical" + capableSuffix
+	case nh.UncheckedIncludes > 0 || nh.UncheckedWildcards > 0 || nh.UncheckedPastLimit > 0:
+		f.Detail = capablePrefix + ", while some entries in the user config were not checked" + capableSuffix
 	}
-	return f
 }
 
 const (

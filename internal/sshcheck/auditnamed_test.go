@@ -331,6 +331,36 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 	}
 }
 
+// REAL ssh. Every client resolves 32 literal named hosts — the named-
+// host check's own 30-second budget — all under one context shared by
+// the clients, and each client's wall time is logged.
+func TestAuditRealSSH32NamedHosts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			dir := t.TempDir()
+			var cfg strings.Builder
+			for i := 1; i <= maxHosts; i++ {
+				fmt.Fprintf(&cfg, "Host h%02d.example\n    KexAlgorithms ecdh-sha2-nistp256\n", i)
+			}
+			cfg.WriteString("Host *\n    KexAlgorithms curve25519-sha256\n")
+			path := writeFile(t, filepath.Join(dir, ".ssh", "config"), cfg.String())
+			start := time.Now()
+			f := Audit(ctx, Options{ConfigFile: path, Clients: []string{c}})[0]
+			t.Logf("audit with %d named hosts on %s took %s", maxHosts, c, time.Since(start))
+			if f.Status != finding.Unprotected {
+				t.Fatalf("status %s: %+v", f.Status, f)
+			}
+			nh := f.NamedHosts
+			if nh == nil || !nh.Checked || nh.StayedClassical != maxHosts ||
+				len(nh.Classical) != maxHosts || nh.Hybrid != 0 {
+				t.Fatalf("named hosts: %+v", nh)
+			}
+		})
+	}
+}
+
 // FAKE ssh. A capable default plus a named host with its own classical
 // KexAlgorithms: the finding stays capable, names the host, narrows the
 // detail, and ran exactly -V, the two default -G probes and one -G for
@@ -409,6 +439,60 @@ func TestAuditFakeSSHNamedHostHybrid(t *testing.T) {
 	}
 	if want := "the client is set to offer a hybrid post-quantum exchange first"; !strings.HasPrefix(f.Detail, want) {
 		t.Fatalf("detail changed: %q", f.Detail)
+	}
+}
+
+// FAKE ssh. A host resolved after a classical one whose first
+// preference is not in the table makes the whole check not checked:
+// the reported value carries no counts and no classical list, and text
+// and JSON say the same thing — the reason, never a partial result.
+func TestAuditFakeSSHNamedHostMidFailureLeavesNoPartial(t *testing.T) {
+	list := append(slices.Clone(withHybrid), "future-kex@example.com")
+	home, _ := namedHome(t, &fakeClient{list: list, deflt: hybridFirst})
+	writeCfg(t, home,
+		"Host a.example\n    KexAlgorithms curve25519-sha256\n"+
+			"Host b.example\n    KexAlgorithms future-kex@example.com\n"+
+			"Host c.example\n    KexAlgorithms ecdh-sha2-nistp256\n")
+	f := auditOne(t, Options{Clients: []string{"/fake/bin/ssh"}})
+	if f.Status != finding.Capable {
+		t.Fatalf("status %s: %+v", f.Status, f)
+	}
+	nh := f.NamedHosts
+	if nh == nil || nh.Checked || nh.NotChecked == "" ||
+		len(nh.Classical) != 0 || nh.Hybrid != 0 || nh.StayedClassical != 0 {
+		t.Fatalf("named hosts: %+v", nh)
+	}
+	if !strings.Contains(nh.NotChecked, "b.example") {
+		t.Fatalf("not_checked %q does not name the host", nh.NotChecked)
+	}
+	var text, js bytes.Buffer
+	if err := report.Render(&text, []finding.Finding{f}, report.Text); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text.String(), "  host ") {
+		t.Fatalf("an unchecked check printed a host line:\n%s", text.String())
+	}
+	if !strings.Contains(text.String(), "  named hosts: not checked (") {
+		t.Fatalf("text lacks the not-checked line:\n%s", text.String())
+	}
+	if err := report.Render(&js, []finding.Finding{f}, report.JSON); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []struct {
+		NamedHosts map[string]json.RawMessage `json:"named_hosts"`
+	}
+	if err := json.Unmarshal(js.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, js.String())
+	}
+	if len(decoded) != 1 || decoded[0].NamedHosts == nil {
+		t.Fatalf("named_hosts missing:\n%s", js.String())
+	}
+	for k := range decoded[0].NamedHosts {
+		switch k {
+		case "checked", "not_checked", "summary":
+		default:
+			t.Fatalf("unchecked named_hosts carries %q:\n%s", k, js.String())
+		}
 	}
 }
 

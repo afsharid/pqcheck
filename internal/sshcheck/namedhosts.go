@@ -174,11 +174,24 @@ func inspectNamedHosts(ctx context.Context, clients []string, data []byte, confi
 	s.hosts, s.omitted, s.wildcards, s.includes = hostScope(data)
 	slices.Sort(s.hosts)
 	s.orders = map[string]map[string][]string{}
-	for _, h := range s.hosts {
+	for i, h := range s.hosts {
+		// A deadline mid-scan is a timeout, not a resolve failure:
+		// exec.CommandContext kills ssh and reports signal: killed or
+		// an exit status, so the deadline must be asked of the context,
+		// not of the error. i hosts are done; the K of "timed out
+		// after K of N hosts" is i.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			s.notChecked = fmt.Sprintf("timed out after %d of %d hosts", i, len(s.hosts))
+			return s, nil
+		}
 		s.orders[h] = map[string][]string{}
 		for _, c := range clients {
 			r, err := Resolve(ctx, c, h, Options{ConfigFile: configFile}, noCanonicalize...)
 			if err != nil {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					s.notChecked = fmt.Sprintf("timed out after %d of %d hosts", i, len(s.hosts))
+					return s, nil
+				}
 				return s, fmt.Errorf("cannot read the settings of host %s with %s: %w", h, c, err)
 			}
 			s.orders[h][c] = r.Kex
@@ -202,11 +215,15 @@ func inspectNamedHosts(ctx context.Context, clients []string, data []byte, confi
 // same answer fix gives a missing file.
 func checkNamedHosts(ctx context.Context, c string, opts Options, rep readReport, defaults []string) *finding.NamedHosts {
 	nh := &finding.NamedHosts{Checked: true, Limit: maxHosts}
+	// fail reports the named hosts unchecked with a clean value: no
+	// counts and no classical list survive a check that did not run to
+	// the end, so text and JSON can never show a partial result.
 	fail := func(reason string) *finding.NamedHosts {
-		nh.Checked = false
-		nh.NotChecked = reason
-		nh.Summary = "not checked (" + reason + ")"
-		return nh
+		return &finding.NamedHosts{
+			Checked:    false,
+			NotChecked: reason,
+			Summary:    "not checked (" + reason + ")",
+		}
 	}
 	userCfg := opts.ConfigFile
 	if userCfg == "" {

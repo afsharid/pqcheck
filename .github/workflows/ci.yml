@@ -329,3 +329,41 @@ jobs:
           ./pqcheck-ci.exe fix --undo --ssh "$git_ssh"
           cmp orig-config "$home_u/.ssh/config"
           echo "Windows Git ssh round trip ok"
+      # The named-host check on Windows, on the account's own config: one
+      # host with its own classical KexAlgorithms and one without. audit
+      # resolves each with ssh -G after the other checks and reports the
+      # classical one in named_hosts.classical for every client it read.
+      - name: named hosts in the Windows user config
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:USERPROFILE '.ssh'
+          $cfg = Join-Path $dir 'config'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Content $cfg -Encoding ascii -NoNewline -Value "Host ci-named.example`n    KexAlgorithms ecdh-sha2-nistp256`nHost ci-plain.example`n"
+          Get-Content $cfg | Write-Output
+          try {
+            ./pqcheck-ci.exe audit --json > audit-named.json
+            $code = $LASTEXITCODE
+            Write-Output "exit code: $code"
+            if ($code -notin 0, 1, 4) { exit 1 }
+            $d = Get-Content audit-named.json -Raw | ConvertFrom-Json
+            $ssh = @($d | Where-Object { $_.id -eq 'ssh.kex' })
+            if ($ssh.Count -eq 0) { Write-Output "no ssh.kex finding"; exit 1 }
+            foreach ($f in $ssh) {
+              $nh = $f.named_hosts
+              if (-not $nh -or -not $nh.checked) {
+                Write-Output "named hosts not checked for $($f.client): $($nh | ConvertTo-Json -Compress)"
+                exit 1
+              }
+              $named = @($nh.classical | Where-Object { $_.host -eq 'ci-named.example' })
+              if ($named.Count -eq 0) {
+                Write-Output "ci-named.example missing from named_hosts.classical for $($f.client): $($nh | ConvertTo-Json -Compress)"
+                exit 1
+              }
+              Write-Output "$($f.client): stayed_classical=$($nh.stayed_classical) hybrid=$($nh.hybrid)"
+            }
+            Write-Output "named hosts on Windows ok"
+          } finally {
+            Remove-Item $cfg -Force -ErrorAction SilentlyContinue
+          }
