@@ -163,7 +163,11 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   skips one leading empty token, so `=KexAlgorithms` names the same
   keyword and `"KexAlgorithms"` is read unquoted — while a text-level
   edit keyed on the first word sees neither. `strdelim` also splits a
-  `Host` argument on `=` (`Host * =!ad` negates `ad`), and `Match`
+  `Host` argument on `=` — `Host * =!ad` stops at the `=`: the empty
+  token ends the argument loop, `!ad` is never read, and the block
+  applies to `ad` too (verified 2026-12-06 on OpenSSH_10.5p1:
+  `ssh -F c -o CanonicalizeHostname=no -G ad` prints the block's
+  `kexalgorithms`) — and `Match`
   `host`/`originalhost` take comma lists inside quotes. pqcheck edits a
   file only when every line is blank, a `#` comment, or `keyword
   (whitespace|=) value` with the keyword ASCII letters and digits only,
