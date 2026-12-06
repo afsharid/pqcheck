@@ -1,6 +1,8 @@
 // Package finding defines the result every check returns.
 package finding
 
+import "encoding/json"
+
 // Status is the verdict of one check.
 type Status string
 
@@ -43,4 +45,49 @@ type Finding struct {
 	// no Signal, ...). An absent item is not counted in the exit code. An
 	// item that exists but could not be observed is never Absent.
 	Absent bool `json:"absent,omitempty"`
+	// NamedHosts is the outcome of audit's check of the named hosts of the
+	// user SSH config the client read (ssh.kex only). A pointer keeps
+	// Finding comparable with ==.
+	NamedHosts *NamedHosts `json:"named_hosts,omitempty"`
+}
+
+// NamedHost is one named host of the user SSH config that stayed
+// classical: its name, its effective first key exchange preference and
+// why it stayed classical.
+type NamedHost struct {
+	Host            string `json:"host"`
+	FirstPreference string `json:"first_preference"`
+	Reason          string `json:"reason"`
+}
+
+// NamedHosts reports how the named hosts of the user SSH config audited:
+// how many resolve to a hybrid exchange first, how many stayed classical
+// and which categories the check could not cover (Include files, wildcard
+// patterns, names past Limit). When Checked is false only checked,
+// not_checked and summary marshal: a check that did not run reports no
+// counts, so it can never read as "0 hybrid, 0 stayed classical".
+type NamedHosts struct {
+	Checked            bool        `json:"checked"`
+	NotChecked         string      `json:"not_checked,omitempty"`
+	Hybrid             int         `json:"hybrid"`
+	StayedClassical    int         `json:"stayed_classical"`
+	Classical          []NamedHost `json:"classical,omitempty"`
+	UncheckedIncludes  int         `json:"unchecked_includes"`
+	UncheckedWildcards int         `json:"unchecked_wildcards"`
+	UncheckedPastLimit int         `json:"unchecked_past_limit"`
+	Limit              int         `json:"limit"`
+	Summary            string      `json:"summary"`
+}
+
+// MarshalJSON keeps an unchecked result to its three fields.
+func (n NamedHosts) MarshalJSON() ([]byte, error) {
+	if !n.Checked {
+		return json.Marshal(struct {
+			Checked    bool   `json:"checked"`
+			NotChecked string `json:"not_checked"`
+			Summary    string `json:"summary"`
+		}{Checked: false, NotChecked: n.NotChecked, Summary: n.Summary})
+	}
+	type alias NamedHosts
+	return json.Marshal(alias(n))
 }
