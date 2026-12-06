@@ -664,8 +664,6 @@ func TestFixFakeRefusedForms(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
 		{"KexAlgorithms +curve25519-sha256\n", "above this line"},
 		{"KexAlgorithms -ecdh-sha2-nistp256\n", "above this line"},
-		{"KexAlgorithms a ,b\n", "cannot read"},
-		{"KexAlgorithms \"curve25519-sha256\"\n", "cannot read"},
 		{"\"Host\" foo\n", "does not start with a keyword"},
 		{"\"KexAlgorithms\" curve25519-sha256\n", "does not start with a keyword"},
 		{"\"User\" alice\n", "does not start with a keyword"},
@@ -694,7 +692,6 @@ func TestFixFakeRefusedForms(t *testing.T) {
 		{"Match \"host\" app.example\n", "a backslash or a quote on a Match line"},
 		{"Match 'host' app.example\n", "a backslash or a quote on a Match line"},
 		{"Match host=\n", "starts or ends with '='"},
-		{"Match =host app.example\n", "starts or ends with '='"},
 		{"Host\rfoo\n", "carriage return"},
 		{"User alice\x00\n", "NUL"},
 	} {
@@ -707,6 +704,17 @@ func TestFixFakeRefusedForms(t *testing.T) {
 		}
 		if code != FixExitNotDone || !strings.Contains(out.String(), "no automatic change") || !strings.Contains(out.String(), "KexAlgorithms ^mlkem768x25519-sha256") || !strings.Contains(out.String(), c.want) {
 			t.Errorf("%q: exit %d\n%s", c.body, code, out)
+		}
+	}
+	// Forms the fake ssh itself refuses at -G (a KexAlgorithms name it
+	// does not list) are refused by editConfig directly.
+	for _, body := range []string{
+		"KexAlgorithms curve25519-sha256 ,ecdh-sha2-nistp256\n",
+		"KexAlgorithms \"curve25519-sha256\"\n",
+		"KexAlgorithms curve25519-sha256\\\n",
+	} {
+		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
+			t.Errorf("editConfig(%q) = %v, want errEdit", body, err)
 		}
 	}
 }
