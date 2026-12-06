@@ -236,12 +236,17 @@ func TestFixRealSSHRefusedForms(t *testing.T) {
 				// quotes from the criterion name and rejects the line, so
 				// "ssh -G accepts it" does not hold on every client.
 				// editConfig still refuses it (a quote on a Match line).
-				"negated star block": "Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
-				"negation first":     "Host !pqcheck-excluded.example *\n    KexAlgorithms curve25519-sha256\n",
-				"kex +":              "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms +curve25519-sha256\n",
-				"kex -":              "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms -ecdh-sha2-nistp256\n",
-				"bare CR":            kex + "Host\rfoo\n",
-				"NUL byte":           kex + "User alice\x00\n",
+				"negated star block":        "Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
+				"negation first":            "Host !pqcheck-excluded.example *\n    KexAlgorithms curve25519-sha256\n",
+				"kex +":                     "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms +curve25519-sha256\n",
+				"kex -":                     "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms -ecdh-sha2-nistp256\n",
+				"quoted kex value":          "KexAlgorithms \"curve25519-sha256\"\n",
+				"single-quoted kex value":   "KexAlgorithms 'curve25519-sha256'\n",
+				"Match backslash":           kex + "Match host app\\example\n    User a\n",
+				"Match arg starting with =": kex + "Match host =app.example\n    User a\n",
+				"mixed star with host":      "Host * pqcheck-other.example\n    KexAlgorithms curve25519-sha256\n",
+				"bare CR":                   kex + "Host\rfoo\n",
+				"NUL byte":                  kex + "User alice\x00\n",
 			} {
 				t.Run(name, func(t *testing.T) {
 					dir := t.TempDir()

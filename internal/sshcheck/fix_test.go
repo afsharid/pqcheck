@@ -732,6 +732,9 @@ func TestFixFakeRefusedForms(t *testing.T) {
 		{"Match \"host\" app.example\n", "a backslash or a quote on a Match line"},
 		{"Match 'host' app.example\n", "a backslash or a quote on a Match line"},
 		{"Match host=\n", "starts or ends with '='"},
+		{"Match host =app.example\n", "starts or ends with '='"},
+		{"Match host app\\example\n", "a backslash or a quote on a Match line"},
+		{"Host * foo\n    KexAlgorithms curve25519-sha256\n", "mixes \"*\" with other patterns"},
 		{"Host\rfoo\n", "carriage return"},
 		{"User alice\x00\n", "NUL"},
 	} {
@@ -751,6 +754,7 @@ func TestFixFakeRefusedForms(t *testing.T) {
 	for _, body := range []string{
 		"KexAlgorithms curve25519-sha256 ,ecdh-sha2-nistp256\n",
 		"KexAlgorithms \"curve25519-sha256\"\n",
+		"KexAlgorithms 'curve25519-sha256'\n",
 		"KexAlgorithms curve25519-sha256\\\n",
 	} {
 		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
