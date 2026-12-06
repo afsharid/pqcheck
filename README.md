@@ -612,9 +612,11 @@ What it writes, and where:
   `fix` edits a file only when every line is blank, a `#` comment, or
   `keyword value` / `keyword=value` with the keyword ASCII letters and
   digits only: OpenSSH forms outside that set — a line starting with `=`,
-  a quoted keyword, a quote or backslash on a `Host` or `Match` line,
-  a `Host` value with `=`, a `Match` criterion starting or ending with
-  `=`, a keyword with no value, a bare carriage return or a NUL byte —
+  a quoted keyword, a `Host` or `Match` line holding a quote, a
+  backslash or a byte outside printable ASCII and TAB, a `Host` value
+  with `=`, a `Match` line with `=`, an ASCII control byte on a
+  non-comment line, a keyword with no value, a bare carriage return or
+  a NUL byte —
   are forms real `ssh` accepts but reads differently than a text-level
   edit would assume, so `fix` writes nothing and prints the line to add
   by hand (docs/FACTS.md). Every other byte is kept:

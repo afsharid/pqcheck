@@ -1157,12 +1157,8 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			}
 			outcome = append(outcome, "  undo with: "+fx.undoHint())
 		}
-		for i, f := range after {
-			prefix := "  after:   "
-			if i > 0 {
-				prefix = "           "
-			}
-			fx.say("%s[%s] %s: %s\n", prefix, f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+		for _, f := range after {
+			fx.say("  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
 		}
 		for _, l := range outcome {
 			fx.say("%s\n", l)

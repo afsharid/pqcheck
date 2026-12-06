@@ -248,12 +248,15 @@ func TestFixRealSSHRefusedForms(t *testing.T) {
 				"Match host=value":          kex + "Match host=app.example\n    User a\n",
 				"Match=all":                 "Match=all\n    KexAlgorithms curve25519-sha256\n",
 				"kex EOL form feed":         "KexAlgorithms curve25519-sha256\x0c\n",
-				"kex EOL form feed list":    "KexAlgorithms curve25519-sha256,sntrup761x25519-sha512\x0c\n",
-				"Host vertical tab":         kex + "Host bar\x0bfoo\n    User a\n",
-				"Host NBSP":                 kex + "Host bar\xc2\xa0foo\n    User a\n",
-				"mixed star with host":      "Host * pqcheck-other.example\n    KexAlgorithms curve25519-sha256\n",
-				"bare CR":                   kex + "Host\rfoo\n",
-				"NUL byte":                  kex + "User alice\x00\n",
+				// Two classical names: every client lists both (Windows'
+				// 9.5p2 knows no sntrup761x25519-sha512). The \f-on-a-
+				// hybrid-name dedup regression stays in fix_test.go.
+				"kex EOL form feed list": "KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256\x0c\n",
+				"Host vertical tab":      kex + "Host bar\x0bfoo\n    User a\n",
+				"Host NBSP":              kex + "Host bar\xc2\xa0foo\n    User a\n",
+				"mixed star with host":   "Host * pqcheck-other.example\n    KexAlgorithms curve25519-sha256\n",
+				"bare CR":                kex + "Host\rfoo\n",
+				"NUL byte":               kex + "User alice\x00\n",
 			} {
 				t.Run(name, func(t *testing.T) {
 					dir := t.TempDir()

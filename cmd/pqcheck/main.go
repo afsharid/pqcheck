@@ -173,8 +173,10 @@ fix changes only the user config each ssh client reports reading
 file lists; without a common one it changes nothing, and if it cannot tell
 the user config of some found client it changes no file. It edits that file
 only when every line is blank, a comment, or ` + "`keyword value`" + ` or
-` + "`keyword=value`" + ` with an ASCII letter-and-digit keyword, and no Host
-or Match line holds a quote or a backslash; any other line form ssh accepts
+` + "`keyword=value`" + ` with an ASCII letter-and-digit keyword, no Host
+or Match line holds a quote, a backslash or a byte outside printable ASCII
+and TAB, no Match line holds ` + "`=`" + `, and no non-comment line holds
+an ASCII control byte; any other line form ssh accepts
 — a leading ` + "`=`" + `, a quoted keyword, ` + "`=`" + ` inside a Host
 value, a bare carriage return or a NUL byte — makes fix write nothing and
 print the line to add by hand. Their order: as in

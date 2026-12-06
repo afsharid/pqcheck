@@ -325,6 +325,7 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 				var hosts []string
 				hosts, p.scopeOmitted, p.scopeWildcards, p.scopeIncludes = hostScope(data)
 				p.scopeChecked = len(hosts)
+				slices.Sort(hosts)
 				for _, h := range hosts {
 					class, first := false, ""
 					for _, c := range t.clients {

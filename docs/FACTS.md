@@ -182,7 +182,7 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   not verified).
 - A Match token's `=` handling is version-split, checked 2026-12-06:
   OpenSSH 9.2p1 (Debian Bookworm) splits a criterion at every `=`
-  (`readconf.c` `criteriaCheck`), so `Match !localuser=nosuch=host
+  (`readconf.c` `match_cfg_line`), so `Match !localuser=nosuch=host
   app.example`, `Match host=app.example=all`, `Match
   originalhost=app.example=all`, `Match final=host app.example`, `Match
   canonical=host app.example` and `Match host=app.example=#comment` are
