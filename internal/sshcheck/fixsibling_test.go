@@ -10,10 +10,10 @@ import (
 )
 
 // R1 of the review-1 audit: an undo record --undo cannot use is skipped
-// only when the backup with its time stamp is missing or holds the bytes
-// the target has now (that --apply stopped before it changed the file).
-// When that backup differs from the target, the newer --apply may have
-// changed it: --undo stops, changes nothing and names the backup.
+// only when the backup with its time stamp holds the bytes the target
+// has now (that --apply stopped before it changed the file). A missing
+// or differing backup stops --undo: it changes nothing and names the
+// backup.
 
 // records returns the undo records and backups in bdir, oldest first.
 func records(t *testing.T, bdir string) (recs, baks []string) {

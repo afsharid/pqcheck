@@ -131,7 +131,7 @@ func TestRealSSHMatchExecNeverRuns(t *testing.T) {
 				switch {
 				case ran:
 					t.Log(msg)
-				case err != nil:
+				case err != nil && name == "single quotes":
 					// This client rejects the spelling itself — OpenSSH
 					// 9.2p1 keeps the quotes in a Match criterion name
 					// and answers Bad Match condition — so the spelling
