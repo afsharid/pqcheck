@@ -190,8 +190,8 @@ it sets absent; the disk checks, the browser check and `verify` never do.
 
 `--json` prints an array with one object per finding: `id`, `title`,
 `status`, `evidence` (always present, empty when nothing was observed) and,
-when set, `version`, `client`, `detail`, `fix`, `host_identity` and
-`absent`.
+when set, `version`, `client`, `detail`, `fix`, `host_identity`,
+`named_hosts` and `absent`.
 
 Text output shows control characters (C0, DEL, C1), the bidirectional
 controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the
@@ -237,6 +237,25 @@ program that reads them to handle.
 - A hybrid first preference is `capable`, a classical one `unprotected`, a
   name outside pqcheck's table `unknown`. `audit` never gives `protected`
   for SSH: a preference is not a negotiated exchange.
+- A `capable` or `unprotected` default is then checked against the named
+  hosts of the user config the client read: every literal `Host` pattern,
+  negated one (`!ad`) and `host` or `originalhost` `Match` argument, up
+  to 32 names (negated ones first), each resolved with `ssh -G <name>` —
+  nothing else runs. A named host that stayed classical is reported with
+  its first preference and the reason (a setting of its own, or the same
+  classical order as the default), one `host <name>: <first> (<reason>)`
+  line each in text output followed by a `named hosts:` count line; in
+  `--json` a `named_hosts` object carries `checked`, `hybrid`,
+  `stayed_classical`, `classical` (each with `host`, `first_preference`,
+  `reason`), the `unchecked_includes`, `unchecked_wildcards` and
+  `unchecked_past_limit` counts, `limit` and `summary`. Hosts in `Include`
+  files, wildcard patterns and names past the limit are counted, not
+  checked. A file pqcheck's line rules refuse, a host `ssh -G` cannot
+  answer or a first preference outside pqcheck's table gives
+  `checked: false` and `not_checked` — never a count the check did not
+  run — and the JSON then holds only `checked`, `not_checked` and
+  `summary`. A `capable` detail narrows to say how many named hosts
+  stayed classical, or that they could not be checked.
 - With no ssh client found there is one `unknown` finding. It is absent
   when `PATH` is set, every entry is an absolute directory with no `ssh`
   in it, and no usual place has one (on Windows `SystemRoot` and
@@ -957,11 +976,12 @@ The release itself is protected differently:
 - `audit` sees this machine's settings. Whether a server you connect to
   offers post-quantum key exchange shows only in `verify`, which contacts
   one host you name.
-- For SSH, `audit` checks only the default key exchange order — what a
-  host without settings of its own gets — not `Host` or `Match` blocks
-  for named hosts, so it reports `capable` even when a named host in the
-  same file keeps a classical `KexAlgorithms` line (`fix` checks up to
-  32 named hosts in the user config; `verify ssh <host>` tests one host).
+- For SSH, `audit` checks the default key exchange order — what a host
+  without settings of its own gets — and then resolves each literal
+  `Host` name in the user config (with `ssh -G`, up to 32 names) to
+  report which named hosts stayed classical. Hosts in `Include` files,
+  wildcard patterns and names past the limit are counted but not
+  checked; `verify ssh <host>` tests one host.
 - `fix` changes the user's own SSH configuration only. Browsers, VPNs,
   disk encryption and messaging apps are reported, not changed.
 - Data already recorded before a fix stays readable to whoever recorded it

@@ -99,7 +99,7 @@ func auditClient(ctx context.Context, path string, opts Options) finding.Finding
 	version, _ := Version(ctx, path)
 	opts.probes = []string{placeholderA, placeholderB}
 	f := func() finding.Finding {
-		a, err := Resolve(ctx, path, placeholderA, opts, noCanonicalize...)
+		a, rep, err := resolveReport(ctx, path, placeholderA, opts, noCanonicalize...)
 		if err != nil {
 			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
 		}
@@ -112,12 +112,33 @@ func auditClient(ctx context.Context, path string, opts Options) finding.Finding
 				Detail: "your config gives " + placeholderA + " and " + placeholderB +
 					" different key exchange orders, so there is no single default to report; run `pqcheck verify ssh <host>` for each host you use"}
 		}
-		return Classify(a.Kex)
+		f := Classify(a.Kex)
+		if f.Status == finding.Capable || f.Status == finding.Unprotected {
+			f.NamedHosts = checkNamedHosts(ctx, path, opts, rep, a.Kex)
+			if f.Status == finding.Capable {
+				// The capable sentence claims the default only; named
+				// hosts narrow it when they stayed classical or could
+				// not be checked at all.
+				switch {
+				case !f.NamedHosts.Checked:
+					f.Detail = capablePrefix + ", while named hosts in the user config were not checked" + capableSuffix
+				case f.NamedHosts.StayedClassical > 0:
+					f.Detail = capablePrefix + ", while " + namedHostCount(f.NamedHosts.StayedClassical) +
+						" in the user config stayed classical" + capableSuffix
+				}
+			}
+		}
+		return f
 	}()
 	f.Client = path
 	f.Version = version
 	return f
 }
+
+const (
+	capablePrefix = "the client's default for hosts without their own settings is set to offer a hybrid post-quantum exchange first"
+	capableSuffix = "; a server may still choose a classical one; run `pqcheck verify ssh <host>` to prove what a host negotiates"
+)
 
 func unknownDetail(err error) string {
 	if errors.Is(err, errNoSSH) {

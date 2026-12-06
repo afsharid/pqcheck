@@ -163,15 +163,24 @@ func validHost(host string) bool {
 // prescan missed. ssh runs with -v, and Resolve then checks that every
 // configuration file ssh reports reading was scanned too (coverage.go).
 func Resolve(ctx context.Context, path, host string, opts Options, extra ...string) (Client, error) {
+	c, _, err := resolveReport(ctx, path, host, opts, extra...)
+	return c, err
+}
+
+// resolveReport is Resolve plus the report of what the run said it read:
+// the configuration files ssh logged, in order. audit's named-host check
+// uses it to find the user config as ssh observed it.
+func resolveReport(ctx context.Context, path, host string, opts Options, extra ...string) (Client, readReport, error) {
+	var rep readReport
 	if !validHost(host) {
-		return Client{}, fmt.Errorf("invalid host %q", host)
+		return Client{}, rep, fmt.Errorf("invalid host %q", host)
 	}
 	sc := &scanner{probes: opts.probes, sshPath: path}
 	user := ""
 	if !opts.skipPrescan {
 		var err error
 		if user, err = sc.roots(path, opts.ConfigFile); err != nil {
-			return Client{}, err
+			return Client{}, rep, err
 		}
 	}
 	var args []string
@@ -189,38 +198,40 @@ func Resolve(ctx context.Context, path, host string, opts Options, extra ...stri
 	}
 	o, e, err := runG()
 	if err != nil {
-		return Client{}, err
+		return Client{}, rep, err
 	}
+	rep = parseReadReport(string(e))
 	if !opts.skipPrescan {
-		added, err := sc.cover(parseReadReport(string(e)), user)
+		added, err := sc.cover(rep, user)
 		if err != nil {
-			return Client{}, err
+			return Client{}, rep, err
 		}
 		if added > 0 {
 			// The first run read a file the prescan had not scanned; it is
 			// scanned now, and the answer comes from a second run.
 			if o, e, err = runG(); err != nil {
-				return Client{}, err
+				return Client{}, rep, err
 			}
-			if added, err = sc.cover(parseReadReport(string(e)), user); err != nil {
-				return Client{}, err
+			rep = parseReadReport(string(e))
+			if added, err = sc.cover(rep, user); err != nil {
+				return Client{}, rep, err
 			}
 			if added > 0 {
-				return Client{}, fmt.Errorf("%w: the second `ssh -v -G` run read a file the first did not", errCoverage)
+				return Client{}, rep, fmt.Errorf("%w: the second `ssh -v -G` run read a file the first did not", errCoverage)
 			}
 		}
 		if err := sc.unchanged(); err != nil {
-			return Client{}, err
+			return Client{}, rep, err
 		}
 	}
 	c := ParseG(string(o))
 	if len(c.DuplicateKeys) > 0 {
-		return c, fmt.Errorf("ssh -G output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
+		return c, rep, fmt.Errorf("ssh -G output repeats %s, which one client's answer cannot hold", strings.Join(c.DuplicateKeys, ", "))
 	}
 	if len(c.Kex) == 0 {
-		return c, errors.New("no kexalgorithms line in `ssh -G` output")
+		return c, rep, errors.New("no kexalgorithms line in `ssh -G` output")
 	}
-	return c, nil
+	return c, rep, nil
 }
 
 // ParseG parses `ssh -G` output. A value is the text after the key and
