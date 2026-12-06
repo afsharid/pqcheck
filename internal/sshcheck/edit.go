@@ -171,13 +171,13 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 	if len(old) == 0 {
 		return newConfig(hybrids), "add a Host * block with " + kexLine(hybrids), nil
 	}
+	if err := checkConfigLines(old); err != nil {
+		return nil, "", err
+	}
 	bom := ""
 	body := old
 	if bytes.HasPrefix(body, []byte(utf8BOM)) {
 		bom, body = utf8BOM, body[len(utf8BOM):]
-	}
-	if bytes.IndexByte(body, 0) >= 0 {
-		return nil, "", fmt.Errorf("%w: the file holds a NUL byte", errEdit)
 	}
 	lines := splitLines(body)
 	eol := "\n"
@@ -190,9 +190,6 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 	indent := ""
 	target := -1
 	for i, l := range lines {
-		if strings.IndexByte(l.text, '\r') >= 0 {
-			return nil, "", fmt.Errorf("%w: line %d holds a carriage return", errEdit, i+1)
-		}
 		kw, at, err := lineAllowlist(l.text)
 		if err != nil {
 			return nil, "", fmt.Errorf("%w: line %d %s", errEdit, i+1, err)
@@ -200,18 +197,11 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 		if kw == "" {
 			continue
 		}
-		raw := beforeComment(l.text[at:])
 		switch kw {
 		case "host":
 			sawBlock = true
-			if strings.ContainsAny(l.text, "\"'\\") {
-				return nil, "", fmt.Errorf("%w: line %d has a backslash or a quote on a Host line", errEdit, i+1)
-			}
-			if strings.ContainsRune(raw, '=') {
-				return nil, "", fmt.Errorf("%w: line %d has '=' in a Host line", errEdit, i+1)
-			}
 			star, neg, other := false, false, false
-			for _, p := range strings.Fields(raw) {
+			for _, p := range asciiFields(beforeComment(l.text[at:])) {
 				switch {
 				case p == "*":
 					star = true
@@ -234,14 +224,6 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 			sawBlock, inDefault, lastIsStar = true, false, false
 			mixedStar, mixedNeg = false, false
 			indent = ""
-			if strings.ContainsAny(l.text, "\"'\\") {
-				return nil, "", fmt.Errorf("%w: line %d has a backslash or a quote on a Match line", errEdit, i+1)
-			}
-			for _, tok := range strings.Fields(raw) {
-				if strings.HasPrefix(tok, "=") || strings.HasSuffix(tok, "=") {
-					return nil, "", fmt.Errorf("%w: line %d has a Match token that starts or ends with '='", errEdit, i+1)
-				}
-			}
 		case "kexalgorithms":
 			if inDefault && target < 0 {
 				target = i
@@ -312,6 +294,73 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 	return out, "add a Host * block with " + kexLine(hybrids) + " at the end", nil
 }
 
+// checkConfigLines applies the structural rules every config read for
+// editing must pass: no NUL byte, no carriage return inside a line, the
+// per-line allowlist (blank, comment, or keyword + value), no ASCII
+// control bytes outside comments, printable ASCII and TAB only on Host
+// and Match lines with no quote, backslash or '='. Both editConfig and
+// the plan-time named-host check run it, so a file fix refuses to edit
+// is also a file fix reports as unchecked.
+func checkConfigLines(old []byte) error {
+	body := bytes.TrimPrefix(old, []byte(utf8BOM))
+	if bytes.IndexByte(body, 0) >= 0 {
+		return fmt.Errorf("%w: the file holds a NUL byte", errEdit)
+	}
+	for i, l := range splitLines(body) {
+		if strings.IndexByte(l.text, '\r') >= 0 {
+			return fmt.Errorf("%w: line %d holds a carriage return", errEdit, i+1)
+		}
+		kw, at, err := lineAllowlist(l.text)
+		if err != nil {
+			return fmt.Errorf("%w: line %d %s", errEdit, i+1, err)
+		}
+		if kw == "" {
+			continue
+		}
+		raw := beforeComment(l.text[at:])
+		switch kw {
+		case "host", "match":
+			kind := "Host"
+			if kw == "match" {
+				kind = "Match"
+			}
+			for j := 0; j < len(l.text); j++ {
+				if b := l.text[j]; (b < 0x20 && b != '\t') || b > 0x7e {
+					return fmt.Errorf("%w: line %d holds a non-ASCII or control character on a %s line", errEdit, i+1, kind)
+				}
+			}
+			if strings.ContainsAny(l.text, "\"'\\") {
+				return fmt.Errorf("%w: line %d has a backslash or a quote on a %s line", errEdit, i+1, kind)
+			}
+			if kw == "host" {
+				if strings.ContainsRune(raw, '=') {
+					return fmt.Errorf("%w: line %d has '=' in a Host line", errEdit, i+1)
+				}
+			} else if strings.ContainsRune(l.text, '=') {
+				// Any '=' on a Match line: OpenSSH 9.2p1 splits a
+				// criterion at every '=' (Match !localuser=nosuch=host
+				// app.example still applies), newer releases do not, so
+				// no '='-bearing Match line is safe to edit around.
+				return fmt.Errorf("%w: line %d has '=' on a Match line", errEdit, i+1)
+			}
+		default:
+			for j := 0; j < len(l.text); j++ {
+				if b := l.text[j]; (b < 0x20 && b != '\t') || b == 0x7f {
+					return fmt.Errorf("%w: line %d holds a control character", errEdit, i+1)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// asciiFields splits s on ASCII space and TAB only: real ssh_config
+// treats other bytes (\v, \f, NBSP) as parts of the token, not
+// separators, and Go's strings.Fields would split them.
+func asciiFields(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' })
+}
+
 func contains(list []string, s string) bool {
 	for _, x := range list {
 		if x == s {
@@ -350,40 +399,29 @@ func literalHosts(b []byte) (names []string, negated map[string]bool) {
 		raw := beforeComment(l.text[at:])
 		switch kw {
 		case "host":
-			for _, p := range strings.Fields(raw) {
+			for _, p := range asciiFields(raw) {
 				add(p, strings.HasPrefix(p, "!"))
 			}
 		case "match":
-			// A criterion's argument follows it in the next field or,
-			// stuck to it, after '=' (criteriaCheck): both
-			// "Match host app.example" and "Match host=app.example" name
-			// app.example.
-			crit := strings.Fields(raw)
+			// A criterion's argument follows it in the next field
+			// ("Match host app.example" names app.example). A Match line
+			// holding '=' is refused for the whole file, so no '=' form
+			// reaches here.
+			crit := asciiFields(raw)
 			for i := 0; i < len(crit); i++ {
-				name, arg, hasEq := strings.Cut(crit[i], "=")
-				neg := strings.HasPrefix(name, "!")
-				c := strings.ToLower(strings.TrimPrefix(name, "!"))
-				list := ""
-				switch {
-				case hasEq:
-					if c != "host" && c != "originalhost" {
-						continue
-					}
-					list = arg
-				case c == "host" || c == "originalhost":
+				neg := strings.HasPrefix(crit[i], "!")
+				c := strings.ToLower(strings.TrimPrefix(crit[i], "!"))
+				switch c {
+				case "host", "originalhost":
 					if i+1 >= len(crit) {
 						continue
 					}
 					i++
-					list = crit[i]
-				case c == "localuser" || c == "version":
+					for _, p := range strings.Split(crit[i], ",") {
+						add(p, neg || strings.HasPrefix(p, "!"))
+					}
+				case "localuser", "version":
 					i++
-					continue
-				default:
-					continue
-				}
-				for _, p := range strings.Split(list, ",") {
-					add(p, neg || strings.HasPrefix(p, "!"))
 				}
 			}
 		}

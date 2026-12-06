@@ -450,37 +450,27 @@ func hostScope(b []byte) (checked []string, omitted, wildcards, includes int) {
 		case "include":
 			includes++
 		case "host":
-			for _, p := range strings.Fields(raw) {
+			for _, p := range asciiFields(raw) {
 				wild(p)
 			}
 		case "match":
-			// host/originalhost arguments, next field or after '=' —
-			// the same walk literalHosts does.
-			crit := strings.Fields(raw)
+			// host/originalhost arguments, the field after the criterion
+			// — the same walk literalHosts does; a Match line holding
+			// '=' is refused for the whole file before hostScope runs.
+			crit := asciiFields(raw)
 			for i := 0; i < len(crit); i++ {
-				name, arg, hasEq := strings.Cut(crit[i], "=")
-				c := strings.ToLower(strings.TrimPrefix(name, "!"))
-				list := ""
-				switch {
-				case hasEq:
-					if c != "host" && c != "originalhost" {
-						continue
-					}
-					list = arg
-				case c == "host" || c == "originalhost":
+				c := strings.ToLower(strings.TrimPrefix(crit[i], "!"))
+				switch c {
+				case "host", "originalhost":
 					if i+1 >= len(crit) {
 						continue
 					}
 					i++
-					list = crit[i]
-				case c == "localuser" || c == "version":
+					for _, p := range strings.Split(crit[i], ",") {
+						wild(p)
+					}
+				case "localuser", "version":
 					i++
-					continue
-				default:
-					continue
-				}
-				for _, p := range strings.Split(list, ",") {
-					wild(p)
 				}
 			}
 		}

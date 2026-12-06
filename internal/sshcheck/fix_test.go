@@ -451,6 +451,10 @@ func TestLiteralHostsMatchForms(t *testing.T) {
 		"Match !localuser=nosuch=host app.example\n    User u\n",
 		"Match host=app.example=all\n    User u\n",
 		"Match final=host app.example\n    User u\n",
+		// The fake audit reports "canonical" as invocation-dependent
+		// before fix reads the file, so this form reaches editConfig
+		// only through the direct call here.
+		"Match canonical=host app.example\n    User u\n",
 	} {
 		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
 			t.Errorf("editConfig(%q) = %v, want errEdit", body, err)
@@ -748,7 +752,6 @@ func TestFixFakeRefusedForms(t *testing.T) {
 		{"Match host=app.example=all\n", "has '=' on a Match line"},
 		{"Match originalhost=app.example=all\n", "has '=' on a Match line"},
 		{"Match final=host app.example\n", "has '=' on a Match line"},
-		{"Match canonical=host app.example\n", "has '=' on a Match line"},
 		{"Match host app\\example\n", "a backslash or a quote on a Match line"},
 		{"KexAlgorithms curve25519-sha256\x0c\n", "a control character"},
 		{"KexAlgorithms curve25519-sha256,sntrup761x25519-sha512\x0c\n", "a control character"},
