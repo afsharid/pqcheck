@@ -599,9 +599,27 @@ What it writes, and where:
   (before any `Host` or `Match` line, or in a `Host *` block), its value
   gets the hybrids in front of its own names, its `^` kept; otherwise one
   line is added at the end (in a trailing `Host *` block, or a new one).
+  Only a `Host` line whose patterns are all a bare `*` counts as a
+  `Host *` block here: a line that mixes `*` with other patterns, such as
+  `Host * !ad`, leaves some hosts out, so a `KexAlgorithms` line inside
+  such a block is not edited and `fix` prints the line to add by hand, as
+  it does for a `Host *` pattern written with quotes or escapes (such as
+  `Host "*"`). A line added at the end opens a new `Host *` block, which
+  covers the hosts a negated block leaves out.
   Named `Host` blocks and their lines stay where they are. A value written
-  with `+` or `-`, a quoted keyword, or a pattern in the list is not
-  edited; `fix` prints the line to add by hand. Every other byte is kept:
+  with `+` or `-` or a pattern in the list is not
+  edited; `fix` prints the line to add by hand.
+  `fix` edits a file only when every line is blank, a `#` comment, or
+  `keyword value` / `keyword=value` with the keyword ASCII letters and
+  digits only: OpenSSH forms outside that set — a line starting with `=`,
+  a quoted keyword, a `Host` or `Match` line holding a quote, a
+  backslash or a byte outside printable ASCII and TAB, a `Host` value
+  with `=`, a `Match` line with `=`, an ASCII control byte on a
+  non-comment line, a keyword with no value, a bare carriage return or
+  a NUL byte —
+  are forms real `ssh` accepts but reads differently than a text-level
+  edit would assume, so `fix` writes nothing and prints the line to add
+  by hand (docs/FACTS.md). Every other byte is kept:
   CRLF or LF line endings, a missing final newline, a byte order mark.
 - A new `.ssh` is created 0700 and a new config 0600. An existing file
   keeps its permission bits; see below for what else it keeps.
@@ -663,8 +681,8 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
    does not close it: an edit between that last read and the write is lost.
    - POSIX: the new content goes to a temporary file in `.ssh`, then a
      rename, so an interrupted write leaves the old file whole. The result
-     is a new file: extended attributes, a POSIX ACL and other hard links
-     of the old file are not carried over.
+     is a new file: extended attributes, a POSIX ACL, the group and other
+     hard links of the old file are not carried over.
    - Windows: the new content goes to a temporary file in `.ssh`, which
      replaces the config through `ReplaceFileW` with no flags, so the
      config keeps its DACL, creation time, short name and named streams
@@ -688,8 +706,22 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
      Microsoft does not document `ReplaceFileW` as atomic.
    A temporary file pqcheck cannot remove is named in a `note` line.
 4. Asks every client that reads the file: it must report reading exactly
-   that file, its audit must be `capable`, and every named host in the
-   file whose order differed from the default must keep its order. If one
+   that file, its audit must be `capable`, and the named hosts the file
+   holds are checked — a literal `Host` pattern, a negated one such as
+   `!ad`, or a `host` or `originalhost` `Match` argument, up to 32 names
+   (negated ones kept first). One whose order differed
+   from the default keeps its order, and one that used the default, such
+   as a host a `Host * !ad` block leaves out, now offers a hybrid exchange
+   first. Each checked host that keeps a classical order of its own is
+   named (`host <name>: <first> (unchanged; has its own setting)`), the
+   count line splits checked names into `hybrid` and `stayed classical`,
+   and when any stay classical the summary says so instead of claiming
+   every client offers a hybrid first. Hosts in `Include` files, wildcard
+   patterns (`*.corp` matches no literal name to probe), and names past
+   the 32-host limit are not checked; `fix --apply` prints how many named
+   hosts it checked and which of those three categories it did not. The
+   same check runs on the "no change" path, where a file pqcheck would
+   refuse to edit reports `named hosts: not checked` instead. If one
    check fails, the old file is put back (or the new one and a `.ssh`
    `fix` created are removed), the line to add by hand is printed, and the
    exit code is 1. The client decides, not pqcheck's reading of the file.
@@ -731,7 +763,7 @@ any symlink before it, so `<home>/work/../.ssh/config` with `work` a link
 is another file and the record is refused; Windows removes `..` and the
 element before it as text, so there it is `<home>\.ssh\config`. It
 restores the latest backup's content byte for byte and its permission
-bits, and removes the backup. It does not restore an ACL, owner or
+bits, and removes the backup. It does not restore an ACL, owner, group or
 extended attribute: on POSIX the file `--apply` wrote is a new file and
 had already lost them; on Windows the file is replaced through
 `ReplaceFileW` both ways and keeps its DACL; a file `--apply` created is removed, with a `.ssh` it
@@ -757,21 +789,42 @@ exist, a rename gives it. A record that appeared between that check and
 the rename would be replaced; an existing name is never replaced. Creating
 a config where there was none still needs a hard link: on such a file
 system that `--apply` is not written and exits 1.
+A record's name is the time its `--apply` ran, and a clock that went back
+names the newest run with an older name. Each record therefore also
+carries a sequence number (one more than the highest number a readable
+record in the directory holds, and than the count of records there) and
+the names of every record that existed when it was written. With more
+than one record, `--undo` takes the newest by that proven order — a
+record another one names came before it, and a record that does not name
+an unreadable one came before it — never by the names alone, and never
+by a sequence number alone, which a tampered record can claim. When the
+records do not prove their order (two cut records, records without
+sequence numbers, records that name each other, a record with a
+sequence number but no `prior`) `--undo` changes nothing, exits 1 and
+suggests no
+backup to copy, because picking one could restore bytes from before the
+wrong `--apply`.
 An undo record pqcheck does not accept (cut short, empty, another record
 version, a backup name other than the record's own `config.<time>.bak`, a
 mode with more than permission bits or, for a file that existed, without
-the owner's read bit) is named in a warning and left in place. `--undo`
+the owner's read bit, a `prior` that does not list record names once
+each) is named in a warning and left in place. `--undo`
 then looks at the backup with the same time, `config.<time>.bak`. When
-there is none, or it holds the bytes the file has now (that `--apply`
+it holds the bytes the file has now (that `--apply`
 stopped before it changed the file), `--undo` looks at the record before
-it. Otherwise that `--apply` may have changed the file, and going back to
-an older record would skip it: `--undo` stops, changes and removes
-nothing, exits 1 and names the backup (the file as it was before that
+it. When there is no backup — that `--apply` may have created the file
+(`fix --apply` on a missing file makes none), or the backup is gone —
+`--undo` stops, changes and removes nothing, exits 1 and suggests no
+backup to copy: it cannot tell what that `--apply` wrote. The same when
+the backup differs from the file: that `--apply` may have changed it, and
+going back to an older record would skip it: `--undo` stops, exits 1 and
+names the backup (the file as it was before that
 `--apply`; copy it over the file to restore by hand) and the older record
 it did not use. A backup or a file pqcheck cannot read counts as
 different. An older record applies only through the rules above: pqcheck
 writes only over the bytes a record names. When no record is usable,
-`--undo` exits 1 and names the newest run's backup to copy by hand.
+`--undo` exits 1 and names the newest run's backup to copy by hand when
+there is one.
 
 A file that already has the content it had before `--apply` (an undo that
 stopped after it put the file back) is already undone: `--undo` removes
@@ -904,6 +957,11 @@ The release itself is protected differently:
 - `audit` sees this machine's settings. Whether a server you connect to
   offers post-quantum key exchange shows only in `verify`, which contacts
   one host you name.
+- For SSH, `audit` checks only the default key exchange order — what a
+  host without settings of its own gets — not `Host` or `Match` blocks
+  for named hosts, so it reports `capable` even when a named host in the
+  same file keeps a classical `KexAlgorithms` line (`fix` checks up to
+  32 named hosts in the user config; `verify ssh <host>` tests one host).
 - `fix` changes the user's own SSH configuration only. Browsers, VPNs,
   disk encryption and messaging apps are reported, not changed.
 - Data already recorded before a fix stays readable to whoever recorded it

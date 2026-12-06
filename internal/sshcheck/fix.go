@@ -1,6 +1,7 @@
 package sshcheck
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -72,6 +73,28 @@ type FixPlan struct {
 	mode     os.FileMode
 	defaults map[string][]string            // client -> default order before
 	hosts    map[string]map[string][]string // client -> named host -> order before
+
+	scopeChecked    int              // named hosts checked on the plan or the no-change path
+	classicalHosts  []namedClassical // checked hosts that stay classical on settings of their own
+	scopeOmitted    int              // literal names past the maxHosts bound, not checked
+	scopeWildcards  int              // distinct wildcard host patterns no literal-name check covers
+	scopeIncludes   int              // Include lines naming files pqcheck does not read
+	scopeNotChecked string           // why the file's named hosts could not be checked (allowlist refusal)
+}
+
+// namedClassical is a checked named host whose first preference stays
+// classical because the host has settings of its own: host names the
+// host, first its first key exchange preference.
+type namedClassical struct {
+	host, first string
+}
+
+// namedHostCount is "1 named host" or "<n> named hosts".
+func namedHostCount(n int) string {
+	if n == 1 {
+		return "1 named host"
+	}
+	return fmt.Sprintf("%d named hosts", n)
 }
 
 func (fx Fixer) now() time.Time {
@@ -282,7 +305,51 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 		}
 	}
 	if capable == len(t.clients) {
-		p.State, p.Reason = FixNothing, "every client that reads it is already set to offer a hybrid exchange first (capable); "+proveHint
+		p.State = FixNothing
+		p.Reason = "every client that reads it is already set to offer a hybrid exchange first (capable); " + proveHint
+		data, rerr := readConfig(t.path)
+		switch {
+		case errors.Is(rerr, os.ErrNotExist):
+			// No file: no named hosts, nothing checked.
+		case rerr != nil:
+			p.State, p.Reason = FixRefused, "cannot read "+t.path+": "+rerr.Error()
+		default:
+			if cerr := checkConfigLines(data); cerr != nil {
+				// A file fix would refuse to edit is also a file whose
+				// named hosts fix cannot check: still "no change"
+				// (exit 0), but the named-hosts line says they were not
+				// checked and why.
+				p.scopeNotChecked = strings.TrimPrefix(cerr.Error(), errEdit.Error()+": ")
+				p.Reason = "every client's default for hosts without their own settings already offers a hybrid exchange first, while named hosts in this file were not checked (capable); " + proveHint
+			} else {
+				var hosts []string
+				hosts, p.scopeOmitted, p.scopeWildcards, p.scopeIncludes = hostScope(data)
+				p.scopeChecked = len(hosts)
+				slices.Sort(hosts)
+				for _, h := range hosts {
+					class, first := false, ""
+					for _, c := range t.clients {
+						r, err := Resolve(ctx, c, h, Options{ConfigFile: fx.ConfigFile}, noCanonicalize...)
+						if err != nil {
+							p.State, p.Reason = FixRefused, "cannot read the settings of host "+h+" with "+c+": "+err.Error()
+							return p
+						}
+						if !class && Classify(r.Kex).Status != finding.Capable {
+							class = true
+							if len(r.Kex) > 0 {
+								first = r.Kex[0]
+							}
+						}
+					}
+					if class {
+						p.classicalHosts = append(p.classicalHosts, namedClassical{h, first})
+					}
+				}
+				if len(p.classicalHosts) > 0 {
+					p.Reason = "every client's default for hosts without their own settings already offers a hybrid exchange first, while " + namedHostCount(len(p.classicalHosts)) + " stayed classical (capable); " + proveHint
+				}
+			}
+		}
 		return p
 	}
 
@@ -349,10 +416,9 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 	}
 	p.Diff = unifiedDiff(filepath.ToSlash(t.path), p.old, p.exists, p.new)
 
-	hosts := literalHosts(p.old)
-	if len(hosts) > maxHosts {
-		hosts = hosts[:maxHosts]
-	}
+	var hosts []string
+	hosts, p.scopeOmitted, p.scopeWildcards, p.scopeIncludes = hostScope(p.old)
+	p.scopeChecked = len(hosts)
 	for _, c := range t.clients {
 		p.hosts[c] = map[string][]string{}
 		for _, h := range hosts {
@@ -383,6 +449,139 @@ func (fx Fixer) homeNote(t target) string {
 		from = "the account database gives " + acct
 	}
 	return fmt.Sprintf("%s is not this account's home: %s; the path comes from %s (%s)", home, from, strings.Join(t.clients, ", "), t.how)
+}
+
+// checkedHosts returns the host names whose key exchange order plan
+// records and confirm checks, at most maxHosts. Negated names are kept
+// first: an excluded name such as the "ad" in "Host * !ad" is exactly
+// where a change for the default can leave the old order. The bound
+// holds for them too.
+func checkedHosts(b []byte) []string {
+	checked, _, _, _ := hostScope(b)
+	return checked
+}
+
+// hostScope returns the named hosts plan records and confirm checks (at
+// most maxHosts, negated first), how many further literal names that
+// bound leaves out, how many distinct wildcard host patterns the file
+// has — on Host lines and in Match host/originalhost arguments, the
+// catch-all "*" itself excluded — and how many Include lines name files
+// pqcheck does not read.
+func hostScope(b []byte) (checked []string, omitted, wildcards, includes int) {
+	names, negated := literalHosts(b)
+	if len(names) <= maxHosts {
+		checked = names
+	} else {
+		for _, h := range names {
+			if negated[h] && len(checked) < maxHosts {
+				checked = append(checked, h)
+			}
+		}
+		for _, h := range names {
+			if len(checked) >= maxHosts {
+				break
+			}
+			if !negated[h] {
+				checked = append(checked, h)
+			}
+		}
+	}
+	omitted = len(names) - len(checked)
+	seen := map[string]bool{}
+	wild := func(p string) {
+		if p == "*" {
+			return
+		}
+		q := strings.TrimPrefix(p, "!")
+		if q == "" || (!strings.ContainsAny(q, "*?!\"'\\,=") && validHost(q)) {
+			return
+		}
+		if !seen[p] {
+			seen[p] = true
+			wildcards++
+		}
+	}
+	for _, l := range splitLines(bytes.TrimPrefix(b, []byte(utf8BOM))) {
+		kw, at, ok := keyword(l.text)
+		if !ok {
+			continue
+		}
+		raw := beforeComment(l.text[at:])
+		switch kw {
+		case "include":
+			includes++
+		case "host":
+			for _, p := range asciiFields(raw) {
+				wild(p)
+			}
+		case "match":
+			// host/originalhost arguments, the field after the criterion
+			// — the same walk literalHosts does; a Match line holding
+			// '=' is refused for the whole file before hostScope runs.
+			crit := asciiFields(raw)
+			for i := 0; i < len(crit); i++ {
+				c := strings.ToLower(strings.TrimPrefix(crit[i], "!"))
+				switch c {
+				case "host", "originalhost":
+					if i+1 >= len(crit) {
+						continue
+					}
+					i++
+					for _, p := range strings.Split(crit[i], ",") {
+						wild(p)
+					}
+				case "localuser", "version":
+					i++
+				}
+			}
+		}
+	}
+	return checked, omitted, wildcards, includes
+}
+
+// readConfig reads up to maxConfigSize bytes of the config at path
+// through the same regular-file check the audit uses, for the
+// no-change path's named-host check.
+func readConfig(path string) ([]byte, error) {
+	f, _, err := openConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigSize {
+		return nil, fmt.Errorf("the file is larger than %d bytes", maxConfigSize)
+	}
+	return data, nil
+}
+
+// namedHostsLine is the named-host check's outcome line: how many
+// checked names stay hybrid and how many stay classical on settings of
+// their own, and which categories the check could not cover — Include
+// files, wildcard patterns, names past the bound. A file the allowlist
+// refuses gets "not checked" with the refusing line instead.
+func (p FixPlan) namedHostsLine() string {
+	if p.scopeNotChecked != "" {
+		return "  named hosts: not checked (" + p.scopeNotChecked + ")"
+	}
+	var missed []string
+	if p.scopeIncludes > 0 {
+		missed = append(missed, fmt.Sprintf("hosts in %d Include line(s)", p.scopeIncludes))
+	}
+	if p.scopeWildcards > 0 {
+		missed = append(missed, fmt.Sprintf("%d wildcard pattern(s)", p.scopeWildcards))
+	}
+	if p.scopeOmitted > 0 {
+		missed = append(missed, fmt.Sprintf("%d named host(s) past the %d-host limit", p.scopeOmitted, maxHosts))
+	}
+	hybrid := p.scopeChecked - len(p.classicalHosts)
+	if len(missed) == 0 {
+		return fmt.Sprintf("  named hosts: %d hybrid, %d stayed classical (this file only; Include files, wildcard patterns, and hosts past %d are not checked)", hybrid, len(p.classicalHosts), maxHosts)
+	}
+	return fmt.Sprintf("  named hosts: %d hybrid, %d stayed classical; not checked in this file: %s (Include files, wildcard patterns, and hosts past %d are not checked)", hybrid, len(p.classicalHosts), strings.Join(missed, ", "), maxHosts)
 }
 
 func orNone(list []string) string {
@@ -468,6 +667,10 @@ func (fx Fixer) printPlan(p FixPlan) {
 	switch p.State {
 	case FixNothing:
 		fx.say("  no change: %s\n", p.Reason)
+		for _, cl := range p.classicalHosts {
+			fx.say("  host %s: %s (unchanged; has its own setting)\n", cl.host, cl.first)
+		}
+		fx.say("%s\n", p.namedHostsLine())
 	case FixRefused:
 		fx.say("  no automatic change: %s\n", p.Reason)
 	case FixPlanned:

@@ -147,6 +147,59 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - In the `golang:1.27` image (`OpenSSH_10.0p2 Debian-7+deb13u4`), pqcheck's
   `TestRealSSHMatchExecNeverRuns` positive control created the marker for
   all 15 spellings in its tables, 2026-12-03.
+- Line forms real `ssh` accepts that pqcheck's `fix` refuses to edit,
+  checked 2026-12-06 with `ssh -F cfg -o CanonicalizeHostname=no -G
+  pqcheck.invalid` (each config holds one form plus `KexAlgorithms
+  curve25519-sha256`; all exit 0 and print a `kexalgorithms` line): on
+  OpenSSH_10.5p1 (this Mac) — `"Host" foo`, `"KexAlgorithms"
+  curve25519-sha256`, `"User" alice`, `=Host * !ad`, `  =KexAlgorithms
+  curve25519-sha256`, `"" Host foo`, `Ho"st" foo`, `Host "*"`, `Host
+  "foo"`, `Host \*`, `Host * =!ad`, `Host = = * !ad`, `Host #comment`,
+  `Match host "a,b"`, `Match host="a,b"`, `Match host 'a,b'`, `Match
+  "host" a`, `Match 'host' a`, `Host\rfoo`, `User alice\x00`, and quoted
+  keyword/value variants. Upstream reason (`V_10_5_P1`): `readconf.c`
+  `process_config_line_depth` takes the keyword with `strdelim`
+  (`misc.c` `strdelim_internal`, delimiters `" \t\r\n"`, `"` and `=`) and
+  skips one leading empty token, so `=KexAlgorithms` names the same
+  keyword and `"KexAlgorithms"` is read unquoted — while a text-level
+  edit keyed on the first word sees neither. `strdelim` also splits a
+  `Host` argument on `=` — `Host * =!ad` stops at the `=`: the empty
+  token ends the argument loop, `!ad` is never read, and the block
+  applies to `ad` too (verified 2026-12-06 on OpenSSH_10.5p1:
+  `ssh -F c -o CanonicalizeHostname=no -G ad` prints the block's
+  `kexalgorithms`) — and `Match`
+  `host`/`originalhost` take comma lists inside quotes. pqcheck edits a
+  file only when every line is blank, a `#` comment, or `keyword
+  (whitespace|=) value` with the keyword ASCII letters and digits only,
+  and a `Host`/`Match` line holding no `"`, `'` or `\`. The same forms
+  run in CI against `TestFixRealSSHRefusedForms` on the four packaged
+  clients, Windows' in-box `OpenSSH_for_Windows_9.5p2` included. One
+  version split, observed 2026-12-06: OpenSSH 9.2p1 (Debian Bookworm)
+  does not strip quotes from a Match *criterion name* — `Match 'host' x`
+  and `Match 'exec' …` exit 255 (`Unsupported Match attribute 'exec'`),
+  while `Match host 'a,b'` and `Match "host" x` are accepted; 10.0p2 and
+  10.5p1 accept all four (the accepting boundary between 9.2 and 10.0 is
+  not verified).
+- A Match token's `=` handling is version-split, checked 2026-12-06:
+  OpenSSH 9.2p1 (Debian Bookworm) splits a criterion at every `=`
+  (`readconf.c` `match_cfg_line`), so `Match !localuser=nosuch=host
+  app.example`, `Match host=app.example=all`, `Match
+  originalhost=app.example=all`, `Match final=host app.example`, `Match
+  canonical=host app.example` and `Match host=app.example=#comment` are
+  all accepted and a host they name keeps its classical order; 10.0p2 and
+  10.5p1 accept the `host=name=all` and `host=name=#comment` forms (read
+  as one literal name) but reject the `localuser`, `final` and
+  `canonical` ones. `fix` refuses every `=`-bearing `Match` line on all
+  versions; `TestFixRealSSHMatchMultiEquals` runs whichever subset each
+  client accepts.
+- `strdelim`'s whitespace is `" \t\r\n"` alone, checked 2026-12-06 on
+  OpenSSH_10.5p1: a form feed ends a `KexAlgorithms` line
+  (`KexAlgorithms curve25519-sha256\f` and
+  `curve25519-sha256,sntrup761x25519-sha512\f` are accepted), while
+  `Host bar\vfoo` and `Host bar\xc2\xa0foo` are single patterns — Go's
+  `strings.Fields` splits all three wrongly. `fix` refuses ASCII control
+  bytes on every non-comment line and accepts only printable ASCII and
+  TAB on `Host` and `Match` lines.
 - `~` inside an Include path is literal, re-checked 2026-12-03 on
   OpenSSH_10.5p1: `Include <tmp>/RUNNER~1/inc`, the same in double quotes,
   and `Include <tmp>/d~/a~*` (each target holding `Match exec "touch M"`)

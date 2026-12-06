@@ -325,8 +325,8 @@ func TestFixFakeLayouts(t *testing.T) {
 			utf8BOM + "KexAlgorithms curve25519-sha256\n",
 			utf8BOM + "KexAlgorithms " + h + ",curve25519-sha256\n"},
 		"negated Host *": {
-			"Host * !foo\n    KexAlgorithms curve25519-sha256\n",
-			"Host * !foo\n    KexAlgorithms " + h + ",curve25519-sha256\n"},
+			"Host * !foo\n    User me\n",
+			"Host * !foo\n    User me\n\nHost *\n    KexAlgorithms ^" + h + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, fx, out := oneFake(t)
@@ -338,7 +338,174 @@ func TestFixFakeLayouts(t *testing.T) {
 	}
 }
 
-// FAKE ssh. A named block with settings of its own keeps them.
+// FAKE ssh. A named host that used the default order must offer a hybrid
+// first after the write, or the write is rolled back: the line pqcheck
+// rewrote applies to the default only, and this host's own block still
+// sets the classical order.
+func TestFixFakeConfirmDefaultHostLeftClassical(t *testing.T) {
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "Host ad\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n")
+	before := tree(t, home)
+	if code := fx.Apply(context.Background()); code != FixExitNotDone {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if tree(t, home) != before {
+		t.Fatalf("the write was not rolled back\n%s", out)
+	}
+	for _, want := range []string{"rolled back", "host ad"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// FAKE ssh. fx.confirm alone (editConfig need not run) fails on a named
+// host that used the default and is not hybrid-first after the write.
+// checkedHosts collects that host even when the file names it only in a
+// negation and more than maxHosts other hosts come first.
+func TestFixFakeConfirmCatchesExcludedHost(t *testing.T) {
+	var blocks strings.Builder
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&blocks, "Host h%d\n    User u\n", i)
+	}
+	blocks.WriteString("Host * !ad\n    User v\nMatch host web.example\n    User w\nMatch !host solo.example\n    User x\n")
+	got := checkedHosts([]byte(blocks.String()))
+	for _, h := range []string{"ad", "solo.example"} {
+		if !slices.Contains(got, h) {
+			t.Fatalf("checkedHosts dropped %s: %q", h, got)
+		}
+	}
+	if len(got) > maxHosts {
+		t.Fatalf("checkedHosts returned %d names, the limit is %d", len(got), maxHosts)
+	}
+	home, fx, _ := oneFake(t)
+	writeCfg(t, home, "Host * !ad\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	p := FixPlan{Target: filepath.Join(home, ".ssh", "config"), Clients: fx.Clients,
+		defaults: map[string][]string{fx.Clients[0]: classicalFirst},
+		hosts:    map[string]map[string][]string{fx.Clients[0]: {"ad": classicalFirst}},
+	}
+	if _, _, err := fx.confirm(context.Background(), p); err == nil || !strings.Contains(err.Error(), "host ad") {
+		t.Fatalf("confirm: %v", err)
+	}
+}
+
+// checkedHosts keeps negated names first, but the maxHosts bound holds
+// for them too: 35 negated names must not all survive the cut.
+func TestCheckedHostsCapsNegated(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Host *")
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&b, " !h%d", i)
+	}
+	b.WriteString("\n")
+	got := checkedHosts([]byte(b.String()))
+	if len(got) != maxHosts {
+		t.Fatalf("checkedHosts returned %d names, the limit is %d", len(got), maxHosts)
+	}
+	if got[0] != "h1" || got[maxHosts-1] != "h32" {
+		t.Fatalf("kept %q", got)
+	}
+}
+
+// literalHosts reads a Match criterion's space-separated argument
+// (Match host app.example,!two.example, Match !host x,
+// Match originalhost a,b). A Match or Host line carrying a quote or a
+// backslash is refused by editConfig's line allowlist, so literalHosts
+// never strips one.
+func TestLiteralHostsMatchForms(t *testing.T) {
+	cfg := "Host one.example !ad\n" +
+		"Match host app.example,!two.example\n    User u\n" +
+		"Match !host skip.example\n    User v\n" +
+		"Match originalhost a.example,b.example\n    User w\n" +
+		"Match host c.example,d.example\n    User x\n"
+	names, negated := literalHosts([]byte(cfg))
+	for _, h := range []string{"one.example", "ad", "app.example", "two.example", "skip.example", "a.example", "b.example", "c.example", "d.example"} {
+		if !slices.Contains(names, h) {
+			t.Errorf("names lacks %s: %q", h, names)
+		}
+	}
+	for _, h := range []string{"ad", "two.example", "skip.example"} {
+		if !negated[h] {
+			t.Errorf("negated lacks %s", h)
+		}
+	}
+	for _, h := range []string{"one.example", "app.example", "a.example", "b.example", "c.example", "d.example"} {
+		if negated[h] {
+			t.Errorf("%s wrongly negated", h)
+		}
+	}
+	// Quoted Host or Match forms are refused for the whole file, not
+	// partially read: the real client reads them. A Match line with '='
+	// is refused too: OpenSSH 9.2p1 splits every '=' off a criterion
+	// (Match !localuser=nosuch=host app.example still applies), so no
+	// '='-bearing Match line is a safe form to edit around.
+	for _, body := range []string{
+		"Host one.example \"!ad\"\n",
+		"Match host \"app.example,db.example\"\n    User u\n",
+		"Match host=\"app.example,db.example\"\n    User u\n",
+		"Match host 'app.example,db.example'\n    User u\n",
+		"Match \"host\" app.example\n    User u\n",
+		"Match 'host' app.example\n    User u\n",
+		"Match host=app.example\n    User u\n",
+		"Match=all\n    User u\n",
+		"Match !localuser=nosuch=host app.example\n    User u\n",
+		"Match host=app.example=all\n    User u\n",
+		"Match final=host app.example\n    User u\n",
+		// The fake audit reports "canonical" as invocation-dependent
+		// before fix reads the file, so this form reaches editConfig
+		// only through the direct call here.
+		"Match canonical=host app.example\n    User u\n",
+	} {
+		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
+			t.Errorf("editConfig(%q) = %v, want errEdit", body, err)
+		}
+	}
+}
+
+// FAKE ssh. fix --apply reports how many of the file's named hosts it
+// checked, split into hybrid and stayed-classical, and what it did not
+// check: Include files, wildcard host patterns, and names past the
+// 32-host limit.
+func TestFixFakeApplyHostScope(t *testing.T) {
+	// No named hosts.
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "KexAlgorithms curve25519-sha256\n")
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out.String(), "named hosts: 0 hybrid, 0 stayed classical (this file only; Include files, wildcard patterns, and hosts past 32 are not checked)") {
+		t.Fatalf("output:\n%s", out)
+	}
+	// Two named hosts, both hybrid after the write.
+	home, fx, out = oneFake(t)
+	writeCfg(t, home, "KexAlgorithms curve25519-sha256\nHost foo\n    User a\nHost bar\n    User b\n")
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out.String(), "named hosts: 2 hybrid, 0 stayed classical (this file only; Include files, wildcard patterns, and hosts past 32 are not checked)") {
+		t.Fatalf("output:\n%s", out)
+	}
+	// An Include line, two wildcard patterns, and 35 named hosts of
+	// which the bound checks 32.
+	var b strings.Builder
+	b.WriteString("Include sub\nKexAlgorithms curve25519-sha256\nHost *.corp\n    User a\nMatch host *.example\n    User b\n")
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&b, "Host h%d\n    User u%d\n", i, i)
+	}
+	home, fx, out = oneFake(t)
+	writeCfg(t, home, b.String())
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	want := "named hosts: 32 hybrid, 0 stayed classical; not checked in this file: hosts in 1 Include line(s), 2 wildcard pattern(s), 3 named host(s) past the 32-host limit (Include files, wildcard patterns, and hosts past 32 are not checked)"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
+	}
+}
+
+// FAKE ssh. A named block with settings of its own keeps them, and the
+// outcome names it as one host that stayed classical while the summary
+// claims only the default.
 func TestFixFakeNamedHostUnchanged(t *testing.T) {
 	home, fx, out := oneFake(t)
 	writeCfg(t, home, "Host foo\n    KexAlgorithms ecdh-sha2-nistp256\nHost *\n    KexAlgorithms curve25519-sha256\n")
@@ -348,6 +515,68 @@ func TestFixFakeNamedHostUnchanged(t *testing.T) {
 	}
 	if got, _ := fc.resolve([]string{fc.userConfig()}, "foo"); !slices.Equal(got, []string{"ecdh-sha2-nistp256"}) {
 		t.Fatalf("foo: %q", got)
+	}
+	for _, want := range []string{
+		"host foo: ecdh-sha2-nistp256 (unchanged; has its own setting)",
+		"named hosts: 0 hybrid, 1 stayed classical",
+		"while 1 named host stayed classical",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "ssh is now set to offer a hybrid exchange first") {
+		t.Fatalf("unscoped capable sentence while a named host stayed classical:\n%s", out)
+	}
+}
+
+// FAKE ssh. The "no change" path names a host that keeps its own
+// classical order too, and a file the allowlist would refuse is left
+// with its named hosts unchecked — still exit 0, never "0 hybrid".
+func TestFixFakeNothingNamedClassical(t *testing.T) {
+	// A named host with its own classical order while the default is
+	// already hybrid-first.
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "Host foo\n    KexAlgorithms ecdh-sha2-nistp256\nHost *\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	before := tree(t, home)
+	for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+		if code := run(context.Background()); code != FixExitOK {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+	}
+	if tree(t, home) != before {
+		t.Fatal("no-change path wrote something")
+	}
+	for _, want := range []string{
+		"host foo: ecdh-sha2-nistp256 (unchanged; has its own setting)",
+		"named hosts: 0 hybrid, 1 stayed classical",
+		"while 1 named host stayed classical",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "every client that reads it is already set") {
+		t.Fatalf("unscoped capable sentence while a named host stayed classical:\n%s", out)
+	}
+	// A file the allowlist would refuse still reports no change — exit
+	// 0 — but its named hosts were not checked.
+	home, fx, out = oneFake(t)
+	writeCfg(t, home, "Host \"foo\"\n    KexAlgorithms ecdh-sha2-nistp256\nHost *\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	before = tree(t, home)
+	for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+		if code := run(context.Background()); code != FixExitOK {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+	}
+	if tree(t, home) != before {
+		t.Fatal("no-change path wrote something")
+	}
+	if !strings.Contains(out.String(), "named hosts: not checked (line 1 has a backslash or a quote on a Host line)") {
+		t.Fatalf("output lacks the not-checked line:\n%s", out)
+	}
+	if strings.Contains(out.String(), "0 hybrid, 0 stayed classical") {
+		t.Fatalf("output claims a check that did not run:\n%s", out)
 	}
 }
 
@@ -545,21 +774,81 @@ func TestFixFakeJunctionTarget(t *testing.T) {
 }
 
 // FAKE ssh. Forms pqcheck does not edit: no write, the manual line shown.
+// Every line must fit the allowlist — blank, comment, or a keyword of
+// letters and digits followed by a value — and Host, Match and the
+// KexAlgorithms target have their own refusals. Each form below parses
+// fine for real ssh but pqcheck leaves the file alone.
 func TestFixFakeRefusedForms(t *testing.T) {
-	for _, body := range []string{
-		"KexAlgorithms +curve25519-sha256\n",
-		"KexAlgorithms -ecdh-sha2-nistp256\n",
-		"\"KexAlgorithms\" curve25519-sha256\n",
+	for _, c := range []struct{ body, want string }{
+		{"KexAlgorithms +curve25519-sha256\n", "above this line"},
+		{"KexAlgorithms -ecdh-sha2-nistp256\n", "above this line"},
+		{"\"Host\" foo\n", "does not start with a keyword"},
+		{"\"KexAlgorithms\" curve25519-sha256\n", "does not start with a keyword"},
+		{"\"User\" alice\n", "does not start with a keyword"},
+		{"\"\" Host foo\n", "does not start with a keyword"},
+		{"Ho\"st\" foo\n", "after the keyword"},
+		{"=Host * !foo\n    KexAlgorithms curve25519-sha256\n", "does not start with a keyword"},
+		{"=Match all\n    KexAlgorithms curve25519-sha256\n", "does not start with a keyword"},
+		{"  =KexAlgorithms curve25519-sha256\n", "does not start with a keyword"},
+		{"Host * !foo\n    KexAlgorithms curve25519-sha256\n", "negated Host * block"},
+		{"Host !foo *\n    KexAlgorithms curve25519-sha256\n", "negated Host * block"},
+		{"Host * foo !bar\n    KexAlgorithms curve25519-sha256\n", "mixes \"*\" with other patterns"},
+		{"Host \"*\"\n    KexAlgorithms curve25519-sha256\n", "a backslash or a quote on a Host line"},
+		{"Host \"*\" \"!foo\"\n    KexAlgorithms curve25519-sha256\n", "a backslash or a quote on a Host line"},
+		{"Host \\*\n", "a backslash or a quote on a Host line"},
+		{"Host * =!ad\n", "'=' in a Host line"},
+		{"Host *=!ad\n", "'=' in a Host line"},
+		{"Host a=b\n", "'=' in a Host line"},
+		{"Host = = * !ad\n", "a second '='"},
+		{"Host #comment\n", "has no value"},
+		{"Host   \n", "has no value"},
+		{"Host = \n", "has no value"},
+		{"User #comment\n", "has no value"},
+		{"Match host \"app.example,db.example\"\n", "a backslash or a quote on a Match line"},
+		{"Match host=\"app.example,db.example\"\n", "a backslash or a quote on a Match line"},
+		{"Match host 'app.example,db.example'\n", "a backslash or a quote on a Match line"},
+		{"Match \"host\" app.example\n", "a backslash or a quote on a Match line"},
+		{"Match 'host' app.example\n", "a backslash or a quote on a Match line"},
+		{"Match host=\n", "has '=' on a Match line"},
+		{"Match host =app.example\n", "has '=' on a Match line"},
+		{"Match host=app.example\n", "has '=' on a Match line"},
+		{"Match=all\n    User a\n", "has '=' on a Match line"},
+		{"Match !localuser=nosuch=host app.example\n", "has '=' on a Match line"},
+		{"Match host=app.example=all\n", "has '=' on a Match line"},
+		{"Match originalhost=app.example=all\n", "has '=' on a Match line"},
+		{"Match final=host app.example\n", "has '=' on a Match line"},
+		{"Match host app\\example\n", "a backslash or a quote on a Match line"},
+		{"KexAlgorithms curve25519-sha256\x0c\n", "a control character"},
+		{"KexAlgorithms curve25519-sha256,sntrup761x25519-sha512\x0c\n", "a control character"},
+		{"Host a\t\vb\nUser a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Host line"},
+		{"Host bar\x0bfoo\n    User a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Host line"},
+		{"Host bar\xc2\xa0foo\n    User a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Host line"},
+		{"Match host bar\x0bfoo\n    User a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Match line"},
+		{"Host * foo\n    KexAlgorithms curve25519-sha256\n", "mixes \"*\" with other patterns"},
+		{"Host\rfoo\n", "carriage return"},
+		{"User alice\x00\n", "NUL"},
 	} {
 		home, fx, out := oneFake(t)
-		writeCfg(t, home, body)
+		writeCfg(t, home, c.body)
 		before := tree(t, home)
 		code := fx.Apply(context.Background())
 		if tree(t, home) != before {
-			t.Fatalf("%q written", body)
+			t.Fatalf("%q written", c.body)
 		}
-		if code != FixExitNotDone || !strings.Contains(out.String(), "no automatic change") || !strings.Contains(out.String(), "KexAlgorithms ^mlkem768x25519-sha256") {
-			t.Errorf("%q: exit %d\n%s", body, code, out)
+		if code != FixExitNotDone || !strings.Contains(out.String(), "no automatic change") || !strings.Contains(out.String(), "KexAlgorithms ^mlkem768x25519-sha256") || !strings.Contains(out.String(), c.want) {
+			t.Errorf("%q: exit %d\n%s", c.body, code, out)
+		}
+	}
+	// Forms the fake ssh itself refuses at -G (a KexAlgorithms name it
+	// does not list) are refused by editConfig directly.
+	for _, body := range []string{
+		"KexAlgorithms curve25519-sha256 ,ecdh-sha2-nistp256\n",
+		"KexAlgorithms \"curve25519-sha256\"\n",
+		"KexAlgorithms 'curve25519-sha256'\n",
+		"KexAlgorithms curve25519-sha256\\\n",
+	} {
+		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
+			t.Errorf("editConfig(%q) = %v, want errEdit", body, err)
 		}
 	}
 }
