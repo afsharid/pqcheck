@@ -213,31 +213,35 @@ func TestFixRealSSHRefusedForms(t *testing.T) {
 			// fix reaches the refusal instead of reporting "no change".
 			const kex = "KexAlgorithms curve25519-sha256\n"
 			for name, body := range map[string]string{
-				"quoted Host keyword":           kex + "\"Host\" foo\n",
-				"quoted KexAlgorithms keyword":  "\"KexAlgorithms\" curve25519-sha256\n",
-				"quoted User keyword":           kex + "\"User\" alice\n",
-				"= before Host":                 "=Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
-				"= before KexAlgorithms":        "  =KexAlgorithms curve25519-sha256\n",
-				"empty quoted keyword":          kex + "\"\" Host foo\n",
-				"mid-keyword quote":             kex + "Ho\"st\" foo\n",
-				"quoted star":                   kex + "Host \"*\"\n    User a\n",
-				"quoted host pattern":           kex + "Host \"foo\"\n    User a\n",
-				"escaped star":                  kex + "Host \\*\n    User a\n",
-				"double =":                      kex + "Host = = * !pqcheck-excluded.example\n    User a\n",
-				"= in Host patterns":            kex + "Host * =!pqcheck-excluded.example\n    User a\n",
-				"= stuck to star":               kex + "Host *=!pqcheck-excluded.example\n    User a\n",
-				"Host then comment":             kex + "Host #comment\n    User a\n",
-				"Match quoted host list":        "Match host \"app.example,db.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
-				"Match host=quoted list":        "Match host=\"app.example,db.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
-				"Match single-quoted list":      "Match host 'app.example,db.example'\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
-				"Match quoted criterion":        kex + "Match \"host\" app.example\n    User a\n",
-				"Match single-quoted criterion": kex + "Match 'host' app.example\n    User a\n",
-				"negated star block":            "Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
-				"negation first":                "Host !pqcheck-excluded.example *\n    KexAlgorithms curve25519-sha256\n",
-				"kex +":                         "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms +curve25519-sha256\n",
-				"kex -":                         "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms -ecdh-sha2-nistp256\n",
-				"bare CR":                       kex + "Host\rfoo\n",
-				"NUL byte":                      kex + "User alice\x00\n",
+				"quoted Host keyword":          kex + "\"Host\" foo\n",
+				"quoted KexAlgorithms keyword": "\"KexAlgorithms\" curve25519-sha256\n",
+				"quoted User keyword":          kex + "\"User\" alice\n",
+				"= before Host":                "=Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
+				"= before KexAlgorithms":       "  =KexAlgorithms curve25519-sha256\n",
+				"empty quoted keyword":         kex + "\"\" Host foo\n",
+				"mid-keyword quote":            kex + "Ho\"st\" foo\n",
+				"quoted star":                  kex + "Host \"*\"\n    User a\n",
+				"quoted host pattern":          kex + "Host \"foo\"\n    User a\n",
+				"escaped star":                 kex + "Host \\*\n    User a\n",
+				"double =":                     kex + "Host = = * !pqcheck-excluded.example\n    User a\n",
+				"= in Host patterns":           kex + "Host * =!pqcheck-excluded.example\n    User a\n",
+				"= stuck to star":              kex + "Host *=!pqcheck-excluded.example\n    User a\n",
+				"Host then comment":            kex + "Host #comment\n    User a\n",
+				"Match quoted host list":       "Match host \"app.example,db.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"Match host=quoted list":       "Match host=\"app.example,db.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"Match single-quoted list":     "Match host 'app.example,db.example'\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"Match quoted criterion":       kex + "Match \"host\" app.example\n    User a\n",
+				// A single-quoted Match criterion (`Match 'host'`) stays in
+				// the fake tables only: OpenSSH 9.2p1 does not strip the
+				// quotes from the criterion name and rejects the line, so
+				// "ssh -G accepts it" does not hold on every client.
+				// editConfig still refuses it (a quote on a Match line).
+				"negated star block": "Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
+				"negation first":     "Host !pqcheck-excluded.example *\n    KexAlgorithms curve25519-sha256\n",
+				"kex +":              "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms +curve25519-sha256\n",
+				"kex -":              "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms -ecdh-sha2-nistp256\n",
+				"bare CR":            kex + "Host\rfoo\n",
+				"NUL byte":           kex + "User alice\x00\n",
 			} {
 				t.Run(name, func(t *testing.T) {
 					dir := t.TempDir()

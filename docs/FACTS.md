@@ -169,7 +169,13 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   (whitespace|=) value` with the keyword ASCII letters and digits only,
   and a `Host`/`Match` line holding no `"`, `'` or `\`. The same forms
   run in CI against `TestFixRealSSHRefusedForms` on the four packaged
-  clients, Windows' in-box `OpenSSH_for_Windows_9.5p2` included.
+  clients, Windows' in-box `OpenSSH_for_Windows_9.5p2` included. One
+  version split, observed 2026-12-06: OpenSSH 9.2p1 (Debian Bookworm)
+  does not strip quotes from a Match *criterion name* — `Match 'host' x`
+  and `Match 'exec' …` exit 255 (`Unsupported Match attribute 'exec'`),
+  while `Match host 'a,b'` and `Match "host" x` are accepted; 10.0p2 and
+  10.5p1 accept all four (the accepting boundary between 9.2 and 10.0 is
+  not verified).
 - `~` inside an Include path is literal, re-checked 2026-12-03 on
   OpenSSH_10.5p1: `Include <tmp>/RUNNER~1/inc`, the same in double quotes,
   and `Include <tmp>/d~/a~*` (each target holding `Match exec "touch M"`)
