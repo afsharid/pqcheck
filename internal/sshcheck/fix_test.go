@@ -408,17 +408,17 @@ func TestCheckedHostsCapsNegated(t *testing.T) {
 }
 
 // literalHosts reads a Match criterion's argument after "=" too
-// (Match host=app.example, Match !host=x, Match originalhost=a,b), and
-// strips a plain pair of outer quotes before the "!" test
-// (Host * "!ad", Match host="app.example").
+// (Match host=app.example, Match !host=x, Match originalhost=a,b). A
+// Match or Host line carrying a quote or a backslash is refused by
+// editConfig's line allowlist, so literalHosts never strips one.
 func TestLiteralHostsMatchForms(t *testing.T) {
-	cfg := "Host one.example \"!ad\"\n" +
+	cfg := "Host one.example !ad\n" +
 		"Match host=app.example,!two.example\n    User u\n" +
 		"Match !host=skip.example\n    User v\n" +
-		"Match originalhost=a.example,\"b.example\"\n    User w\n" +
-		"Match host=\"quoted.example\"\n    User x\n"
+		"Match originalhost=a.example,b.example\n    User w\n" +
+		"Match host c.example,d.example\n    User x\n"
 	names, negated := literalHosts([]byte(cfg))
-	for _, h := range []string{"one.example", "ad", "app.example", "two.example", "skip.example", "a.example", "b.example", "quoted.example"} {
+	for _, h := range []string{"one.example", "ad", "app.example", "two.example", "skip.example", "a.example", "b.example", "c.example", "d.example"} {
 		if !slices.Contains(names, h) {
 			t.Errorf("names lacks %s: %q", h, names)
 		}
@@ -428,9 +428,23 @@ func TestLiteralHostsMatchForms(t *testing.T) {
 			t.Errorf("negated lacks %s", h)
 		}
 	}
-	for _, h := range []string{"one.example", "app.example", "a.example", "b.example", "quoted.example"} {
+	for _, h := range []string{"one.example", "app.example", "a.example", "b.example", "c.example", "d.example"} {
 		if negated[h] {
 			t.Errorf("%s wrongly negated", h)
+		}
+	}
+	// Quoted Host or Match forms are refused for the whole file, not
+	// partially read: the real client reads them.
+	for _, body := range []string{
+		"Host one.example \"!ad\"\n",
+		"Match host \"app.example,db.example\"\n    User u\n",
+		"Match host=\"app.example,db.example\"\n    User u\n",
+		"Match host 'app.example,db.example'\n    User u\n",
+		"Match \"host\" app.example\n    User u\n",
+		"Match 'host' app.example\n    User u\n",
+	} {
+		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
+			t.Errorf("editConfig(%q) = %v, want errEdit", body, err)
 		}
 	}
 }
@@ -642,16 +656,47 @@ func TestFixFakeJunctionTarget(t *testing.T) {
 }
 
 // FAKE ssh. Forms pqcheck does not edit: no write, the manual line shown.
+// Every line must fit the allowlist — blank, comment, or a keyword of
+// letters and digits followed by a value — and Host, Match and the
+// KexAlgorithms target have their own refusals. Each form below parses
+// fine for real ssh but pqcheck leaves the file alone.
 func TestFixFakeRefusedForms(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
 		{"KexAlgorithms +curve25519-sha256\n", "above this line"},
 		{"KexAlgorithms -ecdh-sha2-nistp256\n", "above this line"},
-		{"\"KexAlgorithms\" curve25519-sha256\n", "no automatic change"},
+		{"KexAlgorithms a ,b\n", "cannot read"},
+		{"KexAlgorithms \"curve25519-sha256\"\n", "cannot read"},
+		{"\"Host\" foo\n", "does not start with a keyword"},
+		{"\"KexAlgorithms\" curve25519-sha256\n", "does not start with a keyword"},
+		{"\"User\" alice\n", "does not start with a keyword"},
+		{"\"\" Host foo\n", "does not start with a keyword"},
+		{"Ho\"st\" foo\n", "after the keyword"},
+		{"=Host * !foo\n    KexAlgorithms curve25519-sha256\n", "does not start with a keyword"},
+		{"=Match all\n    KexAlgorithms curve25519-sha256\n", "does not start with a keyword"},
+		{"  =KexAlgorithms curve25519-sha256\n", "does not start with a keyword"},
 		{"Host * !foo\n    KexAlgorithms curve25519-sha256\n", "negated Host * block"},
 		{"Host !foo *\n    KexAlgorithms curve25519-sha256\n", "negated Host * block"},
 		{"Host * foo !bar\n    KexAlgorithms curve25519-sha256\n", "mixes \"*\" with other patterns"},
-		{"Host \"*\"\n    KexAlgorithms curve25519-sha256\n", "quotes or escapes a Host * pattern"},
-		{"Host \"*\" \"!foo\"\n    KexAlgorithms curve25519-sha256\n", "no automatic change"},
+		{"Host \"*\"\n    KexAlgorithms curve25519-sha256\n", "a backslash or a quote on a Host line"},
+		{"Host \"*\" \"!foo\"\n    KexAlgorithms curve25519-sha256\n", "a backslash or a quote on a Host line"},
+		{"Host \\*\n", "a backslash or a quote on a Host line"},
+		{"Host * =!ad\n", "'=' in a Host line"},
+		{"Host *=!ad\n", "'=' in a Host line"},
+		{"Host a=b\n", "'=' in a Host line"},
+		{"Host = = * !ad\n", "a second '='"},
+		{"Host #comment\n", "has no value"},
+		{"Host   \n", "has no value"},
+		{"Host = \n", "has no value"},
+		{"User #comment\n", "has no value"},
+		{"Match host \"app.example,db.example\"\n", "a backslash or a quote on a Match line"},
+		{"Match host=\"app.example,db.example\"\n", "a backslash or a quote on a Match line"},
+		{"Match host 'app.example,db.example'\n", "a backslash or a quote on a Match line"},
+		{"Match \"host\" app.example\n", "a backslash or a quote on a Match line"},
+		{"Match 'host' app.example\n", "a backslash or a quote on a Match line"},
+		{"Match host=\n", "starts or ends with '='"},
+		{"Match =host app.example\n", "starts or ends with '='"},
+		{"Host\rfoo\n", "carriage return"},
+		{"User alice\x00\n", "NUL"},
 	} {
 		home, fx, out := oneFake(t)
 		writeCfg(t, home, c.body)

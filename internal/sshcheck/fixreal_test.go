@@ -2,6 +2,7 @@ package sshcheck
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,6 +180,84 @@ func TestFixRealSSHMixedStarKexRefused(t *testing.T) {
 					for name, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
 						if code := run(ctx); code != FixExitNotDone {
 							t.Fatalf("%s exit %d\n%s", name, code, out)
+						}
+					}
+					if got := tree(t, dir); got != before {
+						t.Fatalf("something was written\n%s", out)
+					}
+					if !strings.Contains(out.String(), "KexAlgorithms ^") {
+						t.Fatalf("no manual line:\n%s", out)
+					}
+				})
+			}
+		})
+	}
+}
+
+// REAL ssh. Every form below is one real ssh -G accepts — verified on
+// OpenSSH 10.5p1, and asserted here on every client found — but one the
+// strict line allowlist or a refused content form makes editConfig
+// refuse: pqcheck never edits a file whose reading of a line could
+// differ from the client's. Part A runs on every client, including one
+// that lists no hybrid (Windows' own 9.5p2): each config uses classical
+// curve25519-sha256 so any client parses it. Part B, on clients with a
+// hybrid, drives fix and fix --apply to the refusal.
+func TestFixRealSSHRefusedForms(t *testing.T) {
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			hy, _ := clientHybrids(ctx, c)
+			// Each config stays unprotected before the fix (a classical
+			// curve25519-sha256 wins on every client, 9.5p2 included), so
+			// fix reaches the refusal instead of reporting "no change".
+			const kex = "KexAlgorithms curve25519-sha256\n"
+			for name, body := range map[string]string{
+				"quoted Host keyword":           kex + "\"Host\" foo\n",
+				"quoted KexAlgorithms keyword":  "\"KexAlgorithms\" curve25519-sha256\n",
+				"quoted User keyword":           kex + "\"User\" alice\n",
+				"= before Host":                 "=Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
+				"= before KexAlgorithms":        "  =KexAlgorithms curve25519-sha256\n",
+				"empty quoted keyword":          kex + "\"\" Host foo\n",
+				"mid-keyword quote":             kex + "Ho\"st\" foo\n",
+				"quoted star":                   kex + "Host \"*\"\n    User a\n",
+				"quoted host pattern":           kex + "Host \"foo\"\n    User a\n",
+				"escaped star":                  kex + "Host \\*\n    User a\n",
+				"double =":                      kex + "Host = = * !pqcheck-excluded.example\n    User a\n",
+				"= in Host patterns":            kex + "Host * =!pqcheck-excluded.example\n    User a\n",
+				"= stuck to star":               kex + "Host *=!pqcheck-excluded.example\n    User a\n",
+				"Host then comment":             kex + "Host #comment\n    User a\n",
+				"Match quoted host list":        "Match host \"app.example,db.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"Match host=quoted list":        "Match host=\"app.example,db.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"Match single-quoted list":      "Match host 'app.example,db.example'\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms curve25519-sha256\n",
+				"Match quoted criterion":        kex + "Match \"host\" app.example\n    User a\n",
+				"Match single-quoted criterion": kex + "Match 'host' app.example\n    User a\n",
+				"negated star block":            "Host * !pqcheck-excluded.example\n    KexAlgorithms curve25519-sha256\n",
+				"negation first":                "Host !pqcheck-excluded.example *\n    KexAlgorithms curve25519-sha256\n",
+				"kex +":                         "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms +curve25519-sha256\n",
+				"kex -":                         "Match all\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms -ecdh-sha2-nistp256\n",
+				"bare CR":                       kex + "Host\rfoo\n",
+				"NUL byte":                      kex + "User alice\x00\n",
+			} {
+				t.Run(name, func(t *testing.T) {
+					dir := t.TempDir()
+					cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), body)
+					setEnvHome(t, dir)
+					if _, err := Resolve(ctx, c, placeholderA, Options{ConfigFile: cfg, skipPrescan: true}, noCanonicalize...); err != nil {
+						t.Fatalf("real ssh -G does not accept %q: %v", body, err)
+					}
+					if _, _, err := editConfig([]byte(body), []string{"mlkem768x25519-sha256"}); !errors.Is(err, errEdit) {
+						t.Fatalf("editConfig(%q) = %v, want errEdit", body, err)
+					}
+					if len(hy) == 0 {
+						return
+					}
+					before := tree(t, dir)
+					out := &strings.Builder{}
+					fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+					for name, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+						if code := run(ctx); code != FixExitNotDone {
+							t.Fatalf("%s on %q: exit %d\n%s", name, body, code, out)
 						}
 					}
 					if got := tree(t, dir); got != before {
