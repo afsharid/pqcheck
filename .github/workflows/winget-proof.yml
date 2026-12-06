@@ -1,0 +1,135 @@
+name: winget-proof
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-live-proof:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: keep LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: verify live v0.1.0 SHA256SUMS and ED25519 signature
+        shell: powershell
+        run: |
+          $live = Join-Path $env:RUNNER_TEMP 'live'
+          New-Item -ItemType Directory -Force -Path $live | Out-Null
+          Set-Location $live
+          Invoke-WebRequest -UseBasicParsing -OutFile SHA256SUMS https://github.com/afsharid/pqcheck/releases/download/v0.1.0/SHA256SUMS
+          Invoke-WebRequest -UseBasicParsing -OutFile SHA256SUMS.sig https://github.com/afsharid/pqcheck/releases/download/v0.1.0/SHA256SUMS.sig
+          Invoke-WebRequest -UseBasicParsing -OutFile allowed_signers https://raw.githubusercontent.com/afsharid/pqcheck/v0.1.0/release/allowed_signers
+          cmd /c "C:\Windows\System32\OpenSSH\ssh-keygen.exe -Y verify -f allowed_signers -I pqcheck-release -n pqcheck-release -s SHA256SUMS.sig < SHA256SUMS"
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: signature verify exit $LASTEXITCODE"; exit 1 }
+          exit 0
+
+      - name: live install.ps1 from releases/latest (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $dir = Join-Path $env:RUNNER_TEMP 'bin-ps51'
+          $env:PQCHECK_INSTALL_DIR = $dir
+          $u = 'https://github.com/afsharid/pqcheck/releases/latest/download/install.ps1'
+          $ct = [string]((Invoke-WebRequest -UseBasicParsing $u).Headers['Content-Type'] -join ',')
+          Write-Output "Content-Type (PS5.1): $ct"
+          irm $u | iex
+          $exe = Join-Path $dir 'pqcheck.exe'
+          $got = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $sums = Join-Path $env:RUNNER_TEMP 'live\SHA256SUMS'
+          $line = Select-String ' pqcheck_windows_amd64\.exe$' $sums
+          Write-Output "PS5.1 installed sha256: $got"
+          Write-Output "SHA256SUMS line       : $line"
+          if (@($line).Count -ne 1 -or -not $line.Line.StartsWith("$got  ")) { Write-Output 'FAIL: hash mismatch'; exit 1 }
+          $z = Get-Item -LiteralPath $exe -Stream Zone.Identifier -ErrorAction SilentlyContinue
+          if ($z) { Write-Output 'PS5.1 Zone.Identifier: present' } else { Write-Output 'PS5.1 Zone.Identifier: absent' }
+          & $exe version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          exit 0
+
+      - name: live install.ps1 from releases/latest (PowerShell 7)
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $dir = Join-Path $env:RUNNER_TEMP 'bin-pwsh7'
+          $env:PQCHECK_INSTALL_DIR = $dir
+          $u = 'https://github.com/afsharid/pqcheck/releases/latest/download/install.ps1'
+          $ct = [string]((Invoke-WebRequest -UseBasicParsing $u).Headers['Content-Type'] -join ',')
+          Write-Output "Content-Type (PS7): $ct"
+          irm $u | iex
+          $exe = Join-Path $dir 'pqcheck.exe'
+          $got = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $sums = Join-Path $env:RUNNER_TEMP 'live\SHA256SUMS'
+          $line = Select-String ' pqcheck_windows_amd64\.exe$' $sums
+          Write-Output "PS7 installed sha256: $got"
+          Write-Output "SHA256SUMS line     : $line"
+          if (@($line).Count -ne 1 -or -not $line.Line.StartsWith("$got  ")) { Write-Output 'FAIL: hash mismatch'; exit 1 }
+          $z = Get-Item -LiteralPath $exe -Stream Zone.Identifier -ErrorAction SilentlyContinue
+          if ($z) { Write-Output 'PS7 Zone.Identifier: present' } else { Write-Output 'PS7 Zone.Identifier: absent' }
+          & $exe version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          exit 0
+
+      - name: fill v0.1.0 winget manifests from live release
+        shell: bash
+        run: |
+          set -eu
+          tarball="$RUNNER_TEMP/pqcheck-0.1.0.tar.gz"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$tarball" https://github.com/afsharid/pqcheck/archive/refs/tags/v0.1.0.tar.gz
+          sum=$(sha256sum "$tarball" | cut -c1-64)
+          echo "tarball sha256: $sum"
+          test "$sum" = "9d09e0c2b89c4aa5117d9ca11d1315c7caf8462112ce054c4f409fbc741dd1d9"
+          sh scripts/release-packaging.sh v0.1.0 "$RUNNER_TEMP/live/SHA256SUMS" \
+            https://github.com/afsharid/pqcheck/releases/download/v0.1.0 \
+            https://github.com/afsharid/pqcheck/archive/refs/tags/v0.1.0.tar.gz \
+            "$sum" "$RUNNER_TEMP/pkg"
+
+      - name: winget validate --manifest and live-URL winget install
+        shell: pwsh
+        run: |
+          winget --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $manifest = Join-Path $env:RUNNER_TEMP 'pkg\winget'
+          Get-ChildItem $manifest | Sort-Object Name | ForEach-Object {
+            Write-Output "=== $($_.Name) ==="
+            Get-Content $_.FullName
+          }
+          Write-Output "=== winget validate --manifest ==="
+          $out = winget validate --manifest $manifest 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          Write-Output "winget_validate_exit_code=$code"
+          if ($code -ne 0) {
+            $warnings = @($out -split "`r?`n" | Where-Object { $_ -match 'Manifest Warning:' })
+            $other = @($warnings | Where-Object { $_ -notmatch '^\s*Manifest Warning: The schema header URL does not match the expected pattern\.' })
+            $files = @(Get-ChildItem -Path $manifest -File).Count
+            if (-not ($code -eq -1978335192 -and $out -match 'Manifest validation succeeded' -and $out -notmatch 'Manifest Error' -and $warnings.Count -eq $files -and $other.Count -eq 0)) {
+              exit 1
+            }
+          }
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          winget install --manifest $manifest --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $roots = @((Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'), (Join-Path $env:ProgramFiles 'WinGet\Packages')) | Where-Object { Test-Path $_ }
+          $exe = Get-ChildItem -Path $roots -Recurse -Filter 'pqcheck*.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like '*afsharid.pqcheck*' } | Select-Object -First 1
+          if (-not $exe) { Write-Output 'FAIL: installed exe not found'; exit 1 }
+          $got = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          $sums = Join-Path $env:RUNNER_TEMP 'live\SHA256SUMS'
+          $line = Select-String ' pqcheck_windows_amd64\.exe$' $sums
+          Write-Output "winget installed sha256: $got ($($exe.FullName))"
+          if (-not $line.Line.StartsWith("$got  ")) { Write-Output 'FAIL: winget binary hash mismatch'; exit 1 }
+          & $exe.FullName version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          exit 0
