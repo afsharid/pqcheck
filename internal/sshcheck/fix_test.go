@@ -580,6 +580,42 @@ func TestFixFakeNothingNamedClassical(t *testing.T) {
 	}
 }
 
+// FAKE ssh. fix runs no audit named-host check: the before findings
+// carry no named_hosts field, and each named host is resolved exactly
+// once — by fix's own scope pass — never a second time for audit.
+func TestFixFakePlanRunsNoAuditNamedCheck(t *testing.T) {
+	home, fx, _ := oneFake(t)
+	writeCfg(t, home, "Host a.example\n    KexAlgorithms curve25519-sha256\nHost b.example\n    KexAlgorithms ecdh-sha2-nistp256\n")
+	var calls [][]string
+	inner := runSSH
+	runSSH = func(ctx context.Context, path string, args ...string) ([]byte, []byte, error) {
+		calls = append(calls, append([]string{path}, args...))
+		return inner(ctx, path, args...)
+	}
+	plans, err := fx.Plan(context.Background())
+	if err != nil || len(plans) != 1 || plans[0].State != FixPlanned {
+		t.Fatalf("plans %+v, %v", plans, err)
+	}
+	for _, f := range plans[0].Before {
+		if f.NamedHosts != nil {
+			t.Fatalf("fix carries audit's named hosts: %+v", f.NamedHosts)
+		}
+	}
+	seen := map[string]int{}
+	for _, c := range calls {
+		if slices.Contains(c, "-G") {
+			seen[c[len(c)-1]]++
+		}
+	}
+	if seen["a.example"] != 1 || seen["b.example"] != 1 {
+		var runs []string
+		for _, c := range calls {
+			runs = append(runs, strings.Join(c, " "))
+		}
+		t.Fatalf("named hosts resolved %v; all runs %q", seen, runs)
+	}
+}
+
 // FAKE ssh. `fix` without flags writes nothing, not even a temporary file.
 func TestFixFakeShowWritesNothing(t *testing.T) {
 	for _, body := range []string{"", "KexAlgorithms curve25519-sha256\n"} {
