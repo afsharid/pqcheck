@@ -340,6 +340,10 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
+          if ($env:GITHUB_ACTIONS -ne 'true') {
+            Write-Output "FAIL: this step writes ~/.ssh/config and runs only in GitHub Actions; nothing was touched"
+            exit 1
+          }
           $dir = Join-Path $env:USERPROFILE '.ssh'
           $cfg = Join-Path $dir 'config'
           New-Item -ItemType Directory -Force $dir | Out-Null
@@ -381,3 +385,4 @@ jobs:
           } finally {
             Remove-Item $cfg -Force -ErrorAction SilentlyContinue
           }
+          exit 0
