@@ -730,8 +730,15 @@ func (fx Fixer) write(p FixPlan) (m manifest, recPath, leftover string, err erro
 		}
 		m.Prior = append(m.Prior, e.Name())
 		var prev manifest
-		if data, rerr := os.ReadFile(filepath.Join(bdir, e.Name())); rerr == nil && json.Unmarshal(data, &prev) == nil && prev.Seq > maxSeq {
-			maxSeq = prev.Seq
+		prevPath := filepath.Join(bdir, e.Name())
+		// A record that is not a small regular file holds no sequence
+		// worth reading: skip it before opening, as with the records
+		// json.Unmarshal cannot parse.
+		fi, lerr := os.Lstat(prevPath)
+		if lerr == nil && fi.Mode().IsRegular() && fi.Size() <= maxConfigSize {
+			if data, rerr := os.ReadFile(prevPath); rerr == nil && json.Unmarshal(data, &prev) == nil && prev.Seq > maxSeq {
+				maxSeq = prev.Seq
+			}
 		}
 	}
 	sort.Strings(m.Prior)
@@ -1125,7 +1132,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			} else {
 				outcome = append(outcome, fmt.Sprintf("  written; pqcheck created %s (no backup: there was no file)", p.Target))
 			}
-			outcome = append(outcome, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: "+fx.undoHint())
+			outcome = append(outcome, p.hostScopeLine(), "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: "+fx.undoHint())
 		}
 		for _, f := range after {
 			fx.say("  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))

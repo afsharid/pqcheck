@@ -1,6 +1,7 @@
 package sshcheck
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -72,6 +73,11 @@ type FixPlan struct {
 	mode     os.FileMode
 	defaults map[string][]string            // client -> default order before
 	hosts    map[string]map[string][]string // client -> named host -> order before
+
+	scopeChecked   int // named hosts confirm verified
+	scopeOmitted   int // literal names past the maxHosts bound, not verified
+	scopeWildcards int // distinct wildcard host patterns no literal-name check covers
+	scopeIncludes  int // Include lines naming files pqcheck does not read
 }
 
 func (fx Fixer) now() time.Time {
@@ -349,7 +355,9 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 	}
 	p.Diff = unifiedDiff(filepath.ToSlash(t.path), p.old, p.exists, p.new)
 
-	hosts := checkedHosts(p.old)
+	var hosts []string
+	hosts, p.scopeOmitted, p.scopeWildcards, p.scopeIncludes = hostScope(p.old)
+	p.scopeChecked = len(hosts)
 	for _, c := range t.clients {
 		p.hosts[c] = map[string][]string{}
 		for _, h := range hosts {
@@ -388,25 +396,116 @@ func (fx Fixer) homeNote(t target) string {
 // where a change for the default can leave the old order. The bound
 // holds for them too.
 func checkedHosts(b []byte) []string {
+	checked, _, _, _ := hostScope(b)
+	return checked
+}
+
+// hostScope returns the named hosts plan records and confirm checks (at
+// most maxHosts, negated first), how many further literal names that
+// bound leaves out, how many distinct wildcard host patterns the file
+// has — on Host lines and in Match host/originalhost arguments, the
+// catch-all "*" itself excluded — and how many Include lines name files
+// pqcheck does not read.
+func hostScope(b []byte) (checked []string, omitted, wildcards, includes int) {
 	names, negated := literalHosts(b)
 	if len(names) <= maxHosts {
-		return names
-	}
-	var kept []string
-	for _, h := range names {
-		if negated[h] && len(kept) < maxHosts {
-			kept = append(kept, h)
+		checked = names
+	} else {
+		for _, h := range names {
+			if negated[h] && len(checked) < maxHosts {
+				checked = append(checked, h)
+			}
+		}
+		for _, h := range names {
+			if len(checked) >= maxHosts {
+				break
+			}
+			if !negated[h] {
+				checked = append(checked, h)
+			}
 		}
 	}
-	for _, h := range names {
-		if len(kept) >= maxHosts {
-			break
+	omitted = len(names) - len(checked)
+	seen := map[string]bool{}
+	wild := func(p string) {
+		if p == "*" {
+			return
 		}
-		if !negated[h] {
-			kept = append(kept, h)
+		q := strings.TrimPrefix(p, "!")
+		if q == "" || (!strings.ContainsAny(q, "*?!\"'\\,=") && validHost(q)) {
+			return
+		}
+		if !seen[p] {
+			seen[p] = true
+			wildcards++
 		}
 	}
-	return kept
+	for _, l := range splitLines(bytes.TrimPrefix(b, []byte(utf8BOM))) {
+		kw, at, ok := keyword(l.text)
+		if !ok {
+			continue
+		}
+		raw := beforeComment(l.text[at:])
+		switch kw {
+		case "include":
+			includes++
+		case "host":
+			for _, p := range strings.Fields(raw) {
+				wild(p)
+			}
+		case "match":
+			// host/originalhost arguments, next field or after '=' —
+			// the same walk literalHosts does.
+			crit := strings.Fields(raw)
+			for i := 0; i < len(crit); i++ {
+				name, arg, hasEq := strings.Cut(crit[i], "=")
+				c := strings.ToLower(strings.TrimPrefix(name, "!"))
+				list := ""
+				switch {
+				case hasEq:
+					if c != "host" && c != "originalhost" {
+						continue
+					}
+					list = arg
+				case c == "host" || c == "originalhost":
+					if i+1 >= len(crit) {
+						continue
+					}
+					i++
+					list = crit[i]
+				case c == "localuser" || c == "version":
+					i++
+					continue
+				default:
+					continue
+				}
+				for _, p := range strings.Split(list, ",") {
+					wild(p)
+				}
+			}
+		}
+	}
+	return checked, omitted, wildcards, includes
+}
+
+// hostScopeLine is the --apply outcome for named-host verification: how
+// many literal names confirm checked and which categories it could not
+// check — Include files, wildcard patterns, names past the bound.
+func (p FixPlan) hostScopeLine() string {
+	var missed []string
+	if p.scopeIncludes > 0 {
+		missed = append(missed, fmt.Sprintf("hosts in %d Include line(s)", p.scopeIncludes))
+	}
+	if p.scopeWildcards > 0 {
+		missed = append(missed, fmt.Sprintf("%d wildcard pattern(s)", p.scopeWildcards))
+	}
+	if p.scopeOmitted > 0 {
+		missed = append(missed, fmt.Sprintf("%d named host(s) past the %d-host limit", p.scopeOmitted, maxHosts))
+	}
+	if len(missed) == 0 {
+		return fmt.Sprintf("  named hosts verified: %d (this file only; Include files, wildcard patterns, and hosts past %d are not verified)", p.scopeChecked, maxHosts)
+	}
+	return fmt.Sprintf("  named hosts verified: %d; not verified in this file: %s (Include files, wildcard patterns, and hosts past %d are not verified)", p.scopeChecked, strings.Join(missed, ", "), maxHosts)
 }
 
 func orNone(list []string) string {

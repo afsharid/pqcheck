@@ -607,8 +607,17 @@ What it writes, and where:
   `Host "*"`). A line added at the end opens a new `Host *` block, which
   covers the hosts a negated block leaves out.
   Named `Host` blocks and their lines stay where they are. A value written
-  with `+` or `-`, a quoted keyword, or a pattern in the list is not
-  edited; `fix` prints the line to add by hand. Every other byte is kept:
+  with `+` or `-` or a pattern in the list is not
+  edited; `fix` prints the line to add by hand.
+  `fix` edits a file only when every line is blank, a `#` comment, or
+  `keyword value` / `keyword=value` with the keyword ASCII letters and
+  digits only: OpenSSH forms outside that set — a line starting with `=`,
+  a quoted keyword, a quote or backslash on a `Host` or `Match` line,
+  a `Host` value with `=`, a `Match` criterion starting or ending with
+  `=`, a keyword with no value, a bare carriage return or a NUL byte —
+  are forms real `ssh` accepts but reads differently than a text-level
+  edit would assume, so `fix` writes nothing and prints the line to add
+  by hand (docs/FACTS.md). Every other byte is kept:
   CRLF or LF line endings, a missing final newline, a byte order mark.
 - A new `.ssh` is created 0700 and a new config 0600. An existing file
   keeps its permission bits; see below for what else it keeps.
@@ -695,12 +704,16 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
      Microsoft does not document `ReplaceFileW` as atomic.
    A temporary file pqcheck cannot remove is named in a `note` line.
 4. Asks every client that reads the file: it must report reading exactly
-   that file, its audit must be `capable`, and every host the file names
-   (a literal `Host` pattern, a negated one such as `!ad`, or a `host` or
-   `originalhost` `Match` argument) is checked: one whose order differed
+   that file, its audit must be `capable`, and the named hosts the file
+   holds are checked — a literal `Host` pattern, a negated one such as
+   `!ad`, or a `host` or `originalhost` `Match` argument, up to 32 names
+   (negated ones kept first). One whose order differed
    from the default keeps its order, and one that used the default, such
    as a host a `Host * !ad` block leaves out, now offers a hybrid exchange
-   first. If one
+   first. Hosts in `Include` files, wildcard patterns (`*.corp` matches no
+   literal name to probe), and names past the 32-host limit are not
+   verified; `fix --apply` prints how many named hosts it verified and
+   which of those three categories it did not. If one
    check fails, the old file is put back (or the new one and a `.ssh`
    `fix` created are removed), the line to add by hand is printed, and the
    exit code is 1. The client decides, not pqcheck's reading of the file.

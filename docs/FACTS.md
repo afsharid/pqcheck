@@ -147,6 +147,29 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
 - In the `golang:1.27` image (`OpenSSH_10.0p2 Debian-7+deb13u4`), pqcheck's
   `TestRealSSHMatchExecNeverRuns` positive control created the marker for
   all 15 spellings in its tables, 2026-12-03.
+- Line forms real `ssh` accepts that pqcheck's `fix` refuses to edit,
+  checked 2026-12-06 with `ssh -F cfg -o CanonicalizeHostname=no -G
+  pqcheck.invalid` (each config holds one form plus `KexAlgorithms
+  curve25519-sha256`; all exit 0 and print a `kexalgorithms` line): on
+  OpenSSH_10.5p1 (this Mac) — `"Host" foo`, `"KexAlgorithms"
+  curve25519-sha256`, `"User" alice`, `=Host * !ad`, `  =KexAlgorithms
+  curve25519-sha256`, `"" Host foo`, `Ho"st" foo`, `Host "*"`, `Host
+  "foo"`, `Host \*`, `Host * =!ad`, `Host = = * !ad`, `Host #comment`,
+  `Match host "a,b"`, `Match host="a,b"`, `Match host 'a,b'`, `Match
+  "host" a`, `Match 'host' a`, `Host\rfoo`, `User alice\x00`, and quoted
+  keyword/value variants. Upstream reason (`V_10_5_P1`): `readconf.c`
+  `process_config_line_depth` takes the keyword with `strdelim`
+  (`misc.c` `strdelim_internal`, delimiters `" \t\r\n"`, `"` and `=`) and
+  skips one leading empty token, so `=KexAlgorithms` names the same
+  keyword and `"KexAlgorithms"` is read unquoted — while a text-level
+  edit keyed on the first word sees neither. `strdelim` also splits a
+  `Host` argument on `=` (`Host * =!ad` negates `ad`), and `Match`
+  `host`/`originalhost` take comma lists inside quotes. pqcheck edits a
+  file only when every line is blank, a `#` comment, or `keyword
+  (whitespace|=) value` with the keyword ASCII letters and digits only,
+  and a `Host`/`Match` line holding no `"`, `'` or `\`. The same forms
+  run in CI against `TestFixRealSSHRefusedForms` on the four packaged
+  clients, Windows' in-box `OpenSSH_for_Windows_9.5p2` included.
 - `~` inside an Include path is literal, re-checked 2026-12-03 on
   OpenSSH_10.5p1: `Include <tmp>/RUNNER~1/inc`, the same in double quotes,
   and `Include <tmp>/d~/a~*` (each target holding `Match exec "touch M"`)
