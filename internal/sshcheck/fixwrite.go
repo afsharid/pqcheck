@@ -977,23 +977,23 @@ func discard(m manifest, target, recPath string) error {
 // target, report capable, give every named host with settings of its own
 // the order it had before, and give every named host that used the
 // default a hybrid exchange first. Hosts are checked in sorted order.
-func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, error) {
-	var after []finding.Finding
+func (fx Fixer) confirm(ctx context.Context, p FixPlan) (after []finding.Finding, classical []namedClassical, err error) {
 	opts := fx.opts()
+	seen := map[string]bool{}
 	for _, c := range p.Clients {
 		if fx.ConfigFile == "" {
 			u, err := UserConfig(ctx, c)
 			if err != nil {
-				return after, fmt.Errorf("%s: %v", c, err)
+				return after, nil, fmt.Errorf("%s: %v", c, err)
 			}
 			if u.How != Observed || !samePath(u.Path, p.Target) {
-				return after, fmt.Errorf("%s does not report reading %s after the write", c, p.Target)
+				return after, nil, fmt.Errorf("%s does not report reading %s after the write", c, p.Target)
 			}
 		}
 		f := auditClient(ctx, c, opts)
 		after = append(after, f)
 		if f.Status != finding.Capable {
-			return after, fmt.Errorf("%s now reports %s (%s)", c, f.Status, firstNonEmpty(f.Evidence, f.Detail))
+			return after, nil, fmt.Errorf("%s now reports %s (%s)", c, f.Status, firstNonEmpty(f.Evidence, f.Detail))
 		}
 		var names []string
 		for h := range p.hosts[c] {
@@ -1004,22 +1004,35 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) ([]finding.Finding, erro
 			before := p.hosts[c][h]
 			r, err := Resolve(ctx, c, h, opts, noCanonicalize...)
 			if err != nil {
-				return after, fmt.Errorf("%s: cannot read the order of host %s after the write: %v", c, h, err)
+				return after, nil, fmt.Errorf("%s: cannot read the order of host %s after the write: %v", c, h, err)
 			}
 			if slices.Equal(before, p.defaults[c]) {
 				// The host used the default; changing it is the point, but
 				// only when the change reached it.
 				if f := Classify(r.Kex); f.Status != finding.Capable {
-					return after, fmt.Errorf("%s left host %s without a hybrid exchange first (%s)", c, h, firstNonEmpty(f.Evidence, f.Detail))
+					return after, nil, fmt.Errorf("%s left host %s without a hybrid exchange first (%s)", c, h, firstNonEmpty(f.Evidence, f.Detail))
 				}
 				continue
 			}
 			if !slices.Equal(r.Kex, before) {
-				return after, fmt.Errorf("%s changed the order of host %s, which has settings of its own", c, h)
+				return after, nil, fmt.Errorf("%s changed the order of host %s, which has settings of its own", c, h)
+			}
+			// The host has its own settings and they stand unchanged;
+			// when they leave its first preference classical, the outcome
+			// names it once (the first non-capable client wins).
+			if !seen[h] {
+				if f := Classify(r.Kex); f.Status != finding.Capable {
+					seen[h] = true
+					first := ""
+					if len(r.Kex) > 0 {
+						first = r.Kex[0]
+					}
+					classical = append(classical, namedClassical{host: h, first: first})
+				}
 			}
 		}
 	}
-	return after, nil
+	return after, classical, nil
 }
 
 // Apply writes each planned change, then asks the clients. A change they
@@ -1093,7 +1106,7 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			worse(FixExitNotDone)
 			continue
 		}
-		after, got, cerr := fx.confirmOrSignal(ctx, p, sig)
+		after, classical, got, cerr := fx.confirmOrSignal(ctx, p, sig)
 		if got != nil {
 			cerr = fmt.Errorf("interrupted (%v) before the clients confirmed the change", got)
 		}
@@ -1132,10 +1145,24 @@ func (fx Fixer) Apply(ctx context.Context) int {
 			} else {
 				outcome = append(outcome, fmt.Sprintf("  written; pqcheck created %s (no backup: there was no file)", p.Target))
 			}
-			outcome = append(outcome, p.hostScopeLine(), "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint, "  undo with: "+fx.undoHint())
+			for _, cl := range classical {
+				outcome = append(outcome, fmt.Sprintf("  host %s: %s (unchanged; has its own setting)", cl.host, cl.first))
+			}
+			p.classicalHosts = classical
+			outcome = append(outcome, p.namedHostsLine())
+			if len(classical) == 0 {
+				outcome = append(outcome, "  ssh is now set to offer a hybrid exchange first (capable); "+proveHint)
+			} else {
+				outcome = append(outcome, "  the default for hosts without their own settings now offers a hybrid exchange first, while "+namedHostCount(len(classical))+" stayed classical (capable); "+proveHint)
+			}
+			outcome = append(outcome, "  undo with: "+fx.undoHint())
 		}
-		for _, f := range after {
-			fx.say("  after:   [%s] %s: %s\n", f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
+		for i, f := range after {
+			prefix := "  after:   "
+			if i > 0 {
+				prefix = "           "
+			}
+			fx.say("%s[%s] %s: %s\n", prefix, f.Status, f.Client, firstNonEmpty(f.Evidence, f.Detail))
 		}
 		for _, l := range outcome {
 			fx.say("%s\n", l)
@@ -1218,29 +1245,30 @@ func winArg(s string) (arg string, ok bool) {
 // sig. On a signal it cancels confirm, waits for it to end and returns
 // the signal. A signal that arrived while confirm was returning counts
 // too; one that arrived before (during the write) starts no confirm.
-func (fx Fixer) confirmOrSignal(ctx context.Context, p FixPlan, sig <-chan os.Signal) ([]finding.Finding, os.Signal, error) {
+func (fx Fixer) confirmOrSignal(ctx context.Context, p FixPlan, sig <-chan os.Signal) ([]finding.Finding, []namedClassical, os.Signal, error) {
 	// A signal that came during the write starts no ssh.
 	if s := pending(sig); s != nil {
-		return nil, s, nil
+		return nil, nil, s, nil
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
-		after []finding.Finding
-		err   error
+		after     []finding.Finding
+		classical []namedClassical
+		err       error
 	}
 	done := make(chan result, 1)
 	go func() {
-		a, err := fx.confirm(cctx, p)
-		done <- result{a, err}
+		a, cl, err := fx.confirm(cctx, p)
+		done <- result{a, cl, err}
 	}()
 	select {
 	case r := <-done:
-		return r.after, pending(sig), r.err
+		return r.after, r.classical, pending(sig), r.err
 	case s := <-sig:
 		cancel()
 		r := <-done
-		return r.after, s, r.err
+		return r.after, r.classical, s, r.err
 	}
 }
 

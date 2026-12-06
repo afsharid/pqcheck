@@ -149,9 +149,11 @@ func lineAllowlist(text string) (kw string, valueAt int, err error) {
 // (whitespace or =) value" — keyword made of ASCII letters and digits
 // alone — refuses the whole file. So do a line starting with "=", a
 // quoted or partial keyword, a doubled "=" after the keyword, a keyword
-// with no value, and a quote or backslash anywhere on a Host or Match
-// line; OpenSSH reads all of those, and pqcheck's reading of the block
-// they belong to could differ from the client's.
+// with no value, an ASCII control byte on any non-comment line, and a
+// Host or Match line holding a quote, a backslash, an '=' (Match only)
+// or a byte outside printable ASCII and TAB; OpenSSH reads all of
+// those, and pqcheck's reading of the block they belong to could differ
+// from the client's.
 //
 // The first KexAlgorithms value OpenSSH obtains wins. In this file a value
 // applies to the default when it comes before any Host or Match line, or

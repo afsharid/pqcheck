@@ -710,10 +710,16 @@ scope: Go reports no such mode bits there and pqcheck reads no ACL.
    (negated ones kept first). One whose order differed
    from the default keeps its order, and one that used the default, such
    as a host a `Host * !ad` block leaves out, now offers a hybrid exchange
-   first. Hosts in `Include` files, wildcard patterns (`*.corp` matches no
-   literal name to probe), and names past the 32-host limit are not
-   verified; `fix --apply` prints how many named hosts it verified and
-   which of those three categories it did not. If one
+   first. Each checked host that keeps a classical order of its own is
+   named (`host <name>: <first> (unchanged; has its own setting)`), the
+   count line splits checked names into `hybrid` and `stayed classical`,
+   and when any stay classical the summary says so instead of claiming
+   every client offers a hybrid first. Hosts in `Include` files, wildcard
+   patterns (`*.corp` matches no literal name to probe), and names past
+   the 32-host limit are not checked; `fix --apply` prints how many named
+   hosts it checked and which of those three categories it did not. The
+   same check runs on the "no change" path, where a file pqcheck would
+   refuse to edit reports `named hosts: not checked` instead. If one
    check fails, the old file is put back (or the new one and a `.ssh`
    `fix` created are removed), the line to add by hand is printed, and the
    exit code is 1. The client decides, not pqcheck's reading of the file.
@@ -949,6 +955,11 @@ The release itself is protected differently:
 - `audit` sees this machine's settings. Whether a server you connect to
   offers post-quantum key exchange shows only in `verify`, which contacts
   one host you name.
+- For SSH, `audit` checks only the default key exchange order — what a
+  host without settings of its own gets — not `Host` or `Match` blocks
+  for named hosts, so it reports `capable` even when a named host in the
+  same file keeps a classical `KexAlgorithms` line (`fix` checks up to
+  32 named hosts in the user config; `verify ssh <host>` tests one host).
 - `fix` changes the user's own SSH configuration only. Browsers, VPNs,
   disk encryption and messaging apps are reported, not changed.
 - Data already recorded before a fix stays readable to whoever recorded it

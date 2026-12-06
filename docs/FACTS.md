@@ -180,6 +180,26 @@ Source of `kexTable` in `internal/sshcheck/algos.go`.
   while `Match host 'a,b'` and `Match "host" x` are accepted; 10.0p2 and
   10.5p1 accept all four (the accepting boundary between 9.2 and 10.0 is
   not verified).
+- A Match token's `=` handling is version-split, checked 2026-12-06:
+  OpenSSH 9.2p1 (Debian Bookworm) splits a criterion at every `=`
+  (`readconf.c` `criteriaCheck`), so `Match !localuser=nosuch=host
+  app.example`, `Match host=app.example=all`, `Match
+  originalhost=app.example=all`, `Match final=host app.example`, `Match
+  canonical=host app.example` and `Match host=app.example=#comment` are
+  all accepted and a host they name keeps its classical order; 10.0p2 and
+  10.5p1 accept the `host=name=all` and `host=name=#comment` forms (read
+  as one literal name) but reject the `localuser`, `final` and
+  `canonical` ones. `fix` refuses every `=`-bearing `Match` line on all
+  versions; `TestFixRealSSHMatchMultiEquals` runs whichever subset each
+  client accepts.
+- `strdelim`'s whitespace is `" \t\r\n"` alone, checked 2026-12-06 on
+  OpenSSH_10.5p1: a form feed ends a `KexAlgorithms` line
+  (`KexAlgorithms curve25519-sha256\f` and
+  `curve25519-sha256,sntrup761x25519-sha512\f` are accepted), while
+  `Host bar\vfoo` and `Host bar\xc2\xa0foo` are single patterns — Go's
+  `strings.Fields` splits all three wrongly. `fix` refuses ASCII control
+  bytes on every non-comment line and accepts only printable ASCII and
+  TAB on `Host` and `Match` lines.
 - `~` inside an Include path is literal, re-checked 2026-12-03 on
   OpenSSH_10.5p1: `Include <tmp>/RUNNER~1/inc`, the same in double quotes,
   and `Include <tmp>/d~/a~*` (each target holding `Match exec "touch M"`)

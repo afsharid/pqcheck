@@ -384,7 +384,7 @@ func TestFixFakeConfirmCatchesExcludedHost(t *testing.T) {
 		defaults: map[string][]string{fx.Clients[0]: classicalFirst},
 		hosts:    map[string]map[string][]string{fx.Clients[0]: {"ad": classicalFirst}},
 	}
-	if _, err := fx.confirm(context.Background(), p); err == nil || !strings.Contains(err.Error(), "host ad") {
+	if _, _, err := fx.confirm(context.Background(), p); err == nil || !strings.Contains(err.Error(), "host ad") {
 		t.Fatalf("confirm: %v", err)
 	}
 }

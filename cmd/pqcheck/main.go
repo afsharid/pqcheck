@@ -191,10 +191,14 @@ it over the config on POSIX, or replaces the config with ReplaceFileW on
 Windows, which keeps its DACL; if ReplaceFileW fails, the file is not
 written (exit 1, or 3 when pqcheck could not put the old file back at its
 name). A Windows config with the read-only attribute is not written. It rolls back unless every such client then reads the file and reports capable.
-After writing, --apply prints how many named hosts it verified — literal
-Host patterns and host/originalhost Match arguments, at most 32, negated
-names first — and what it did not verify: hosts in Include files, wildcard
-patterns, and names past the 32-host limit.
+After writing, --apply names each checked host that keeps its own
+classical order and prints how many named hosts it checked — literal Host
+patterns and host/originalhost Match arguments, at most 32, negated names
+first — split into hybrid and stayed-classical, plus what it did not
+check: hosts in Include files, wildcard patterns, and names past the
+32-host limit. When nothing is written because every client is already
+capable, the same check runs on the file as it stands; a file pqcheck
+would refuse to edit reports its named hosts unchecked instead.
 Its goal is capable: ssh set to offer a hybrid exchange first. To prove what
 a host negotiates, run pqcheck verify ssh <host>.
 --undo restores the content byte for byte and the permission bits, not ACLs
