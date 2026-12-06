@@ -789,16 +789,21 @@ mode with more than permission bits or, for a file that existed, without
 the owner's read bit, a `prior` that does not list record names once
 each) is named in a warning and left in place. `--undo`
 then looks at the backup with the same time, `config.<time>.bak`. When
-there is none, or it holds the bytes the file has now (that `--apply`
+it holds the bytes the file has now (that `--apply`
 stopped before it changed the file), `--undo` looks at the record before
-it. Otherwise that `--apply` may have changed the file, and going back to
-an older record would skip it: `--undo` stops, changes and removes
-nothing, exits 1 and names the backup (the file as it was before that
+it. When there is no backup — that `--apply` may have created the file
+(`fix --apply` on a missing file makes none), or the backup is gone —
+`--undo` stops, changes and removes nothing, exits 1 and suggests no
+backup to copy: it cannot tell what that `--apply` wrote. The same when
+the backup differs from the file: that `--apply` may have changed it, and
+going back to an older record would skip it: `--undo` stops, exits 1 and
+names the backup (the file as it was before that
 `--apply`; copy it over the file to restore by hand) and the older record
 it did not use. A backup or a file pqcheck cannot read counts as
 different. An older record applies only through the rules above: pqcheck
 writes only over the bytes a record names. When no record is usable,
-`--undo` exits 1 and names the newest run's backup to copy by hand.
+`--undo` exits 1 and names the newest run's backup to copy by hand when
+there is one.
 
 A file that already has the content it had before `--apply` (an undo that
 stopped after it put the file back) is already undone: `--undo` removes

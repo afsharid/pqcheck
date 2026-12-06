@@ -1287,10 +1287,13 @@ func precedes(a, b recEntry) bool {
 // before the wrong --apply.
 // A newer record that is not (cut short, empty, from another version) is
 // left in place and named in warns. The one before it is looked at only
-// when that --apply made no backup or its backup holds the bytes target
-// has now (it stopped before it changed target); otherwise that --apply
-// may have changed target, and going back to an older record would skip
-// it, so the error is errRecord and names the backup (unusedRecord). An
+// when that --apply's backup holds the bytes target has now (it stopped
+// before it changed target); when the backup is missing, that --apply
+// may have created target or lost the backup, and when the backup
+// differs, that --apply may have changed it — in both cases pqcheck
+// cannot tell what it wrote, and going back to an older record would
+// skip it, so the error is errRecord. A differing backup is named
+// (unusedRecord); a missing one suggests no backup to copy. An
 // older record applies only through restore, which writes only over the
 // bytes it names. When records exist and none is accepted, the error is
 // errRecord. Nothing is changed.
@@ -1353,6 +1356,13 @@ func latestRecord(target string) (m manifest, rec string, warns []string, err er
 			next = " and looks at the one before it"
 		}
 		warns = append(warns, fmt.Sprintf("  warning: undo record %s cannot be used: it %s; pqcheck leaves it in place%s", rec, e.why, next))
+		if differs == "does not exist" {
+			msg := fmt.Sprintf("%s does not exist (that --apply may have created %s, or its backup is gone), so pqcheck cannot tell what that --apply wrote; pqcheck changes nothing and suggests no backup to copy", bak, target)
+			if i > 0 {
+				msg += fmt.Sprintf(". The older undo record %s is not used: going back to it would skip the --apply of %s", filepath.Join(bdir, entries[i-1].name), rec)
+			}
+			return manifest{}, "", warns, fmt.Errorf("%w: %s", errRecord, msg)
+		}
 		if differs != "" {
 			msg := fmt.Sprintf("%s, the backup that --apply made, %s, so that --apply may have changed the file and pqcheck cannot tell what it wrote; pqcheck changes nothing. ", bak, differs)
 			if st := backupState(bak); st == "" {
@@ -1402,14 +1412,16 @@ func backupState(bak string) string {
 }
 
 // backupDiffers compares bak, the backup of an --apply whose undo record
-// cannot be used, with target. It returns "" when there is no bak or it
-// holds the bytes target has now; otherwise how the two differ, a phrase
-// that follows the backup's name. A bak or target pqcheck cannot read
-// differs.
+// cannot be used, with target. It returns "" when bak holds the bytes
+// target has now, "does not exist" when there is no bak, and otherwise
+// how the two differ, a phrase that follows the backup's name. A bak or
+// target pqcheck cannot read differs. "does not exist" is a stop, not a
+// pass: that --apply may have created target (Existed: false) or lost its
+// backup, and pqcheck cannot tell what it wrote.
 func backupDiffers(bak, target string) string {
 	fi, err := os.Lstat(bak)
 	if errors.Is(err, os.ErrNotExist) {
-		return ""
+		return "does not exist"
 	}
 	if err != nil || !fi.Mode().IsRegular() {
 		return "is not a regular file pqcheck can compare with " + target
