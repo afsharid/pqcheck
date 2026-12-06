@@ -990,7 +990,7 @@ func (fx Fixer) confirm(ctx context.Context, p FixPlan) (after []finding.Finding
 				return after, nil, fmt.Errorf("%s does not report reading %s after the write", c, p.Target)
 			}
 		}
-		f := auditClient(ctx, c, opts)
+		f, _, _ := auditDefault(ctx, c, opts)
 		after = append(after, f)
 		if f.Status != finding.Capable {
 			return after, nil, fmt.Errorf("%s now reports %s (%s)", c, f.Status, firstNonEmpty(f.Evidence, f.Detail))

@@ -248,14 +248,16 @@ program that reads them to handle.
   `--json` a `named_hosts` object carries `checked`, `hybrid`,
   `stayed_classical`, `classical` (each with `host`, `first_preference`,
   `reason`), the `unchecked_includes`, `unchecked_wildcards` and
-  `unchecked_past_limit` counts, `limit` and `summary`. Hosts in `Include`
-  files, wildcard patterns and names past the limit are counted, not
-  checked. A file pqcheck's line rules refuse, a host `ssh -G` cannot
+  `unchecked_past_limit` counts, `limit` and `summary`. Named hosts in
+  the system configs, `Include` files, wildcard patterns and names past
+  the limit are counted, not checked. A file pqcheck's line rules
+  refuse, a host `ssh -G` cannot
   answer or a first preference outside pqcheck's table gives
   `checked: false` and `not_checked` — never a count the check did not
   run — and the JSON then holds only `checked`, `not_checked` and
   `summary`. A `capable` detail narrows to say how many named hosts
-  stayed classical, or that they could not be checked.
+  stayed classical, that they could not be checked, or that some
+  entries were not checked.
 - With no ssh client found there is one `unknown` finding. It is absent
   when `PATH` is set, every entry is an absolute directory with no `ssh`
   in it, and no usual place has one (on Windows `SystemRoot` and
@@ -976,12 +978,16 @@ The release itself is protected differently:
 - `audit` sees this machine's settings. Whether a server you connect to
   offers post-quantum key exchange shows only in `verify`, which contacts
   one host you name.
-- For SSH, `audit` checks the default key exchange order — what a host
-  without settings of its own gets — and then resolves each literal
-  `Host` name in the user config (with `ssh -G`, up to 32 names) to
-  report which named hosts stayed classical. Hosts in `Include` files,
-  wildcard patterns and names past the limit are counted but not
-  checked; `verify ssh <host>` tests one host.
+- For SSH, `audit`'s status and exit code describe only the default key
+  exchange order — what a host without settings of its own gets. The
+  finding also resolves each named host in the user config — literal
+  `Host` patterns, negated ones and `host`/`originalhost` `Match`
+  arguments — with `ssh -G`, up to 32 names, and reports which stayed
+  classical; a classical named host, or named hosts the check could not
+  run, changes neither the status nor the exit code. Named hosts in
+  system configs (`ssh_config`), `Include` files, wildcard patterns and
+  names past the limit are not checked; `verify ssh <host>` tests one
+  host.
 - `fix` changes the user's own SSH configuration only. Browsers, VPNs,
   disk encryption and messaging apps are reported, not changed.
 - Data already recorded before a fix stays readable to whoever recorded it

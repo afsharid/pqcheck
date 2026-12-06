@@ -278,7 +278,7 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 	capable := 0
 	first := ""
 	for _, c := range t.clients {
-		f := auditClient(ctx, c, opts)
+		f, _, _ := auditDefault(ctx, c, opts)
 		p.Before = append(p.Before, f)
 		switch f.Status {
 		case finding.Unknown:
@@ -302,30 +302,29 @@ func (fx Fixer) plan(ctx context.Context, t target) FixPlan {
 		case rerr != nil:
 			p.State, p.Reason = FixRefused, "cannot read "+t.path+": "+rerr.Error()
 		default:
-			if cerr := checkConfigLines(data); cerr != nil {
+			scan, serr := inspectNamedHosts(ctx, t.clients, data, fx.ConfigFile)
+			switch {
+			case serr != nil:
+				p.State, p.Reason = FixRefused, serr.Error()
+				return p
+			case scan.notChecked != "":
 				// A file fix would refuse to edit is also a file whose
 				// named hosts fix cannot check: still "no change"
 				// (exit 0), but the named-hosts line says they were not
 				// checked and why.
-				p.scopeNotChecked = strings.TrimPrefix(cerr.Error(), errEdit.Error()+": ")
+				p.scopeNotChecked = scan.notChecked
 				p.Reason = "every client's default for hosts without their own settings already offers a hybrid exchange first, while named hosts in this file were not checked (capable); " + proveHint
-			} else {
-				var hosts []string
-				hosts, p.scopeOmitted, p.scopeWildcards, p.scopeIncludes = hostScope(data)
-				p.scopeChecked = len(hosts)
-				slices.Sort(hosts)
-				for _, h := range hosts {
+			default:
+				p.scopeChecked = len(scan.hosts)
+				p.scopeOmitted, p.scopeWildcards, p.scopeIncludes = scan.omitted, scan.wildcards, scan.includes
+				for _, h := range scan.hosts {
 					class, first := false, ""
 					for _, c := range t.clients {
-						r, err := Resolve(ctx, c, h, Options{ConfigFile: fx.ConfigFile}, noCanonicalize...)
-						if err != nil {
-							p.State, p.Reason = FixRefused, "cannot read the settings of host "+h+" with "+c+": "+err.Error()
-							return p
-						}
-						if !class && Classify(r.Kex).Status != finding.Capable {
+						kex := scan.orders[h][c]
+						if !class && Classify(kex).Status != finding.Capable {
 							class = true
-							if len(r.Kex) > 0 {
-								first = r.Kex[0]
+							if len(kex) > 0 {
+								first = kex[0]
 							}
 						}
 					}

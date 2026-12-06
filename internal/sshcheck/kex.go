@@ -95,43 +95,56 @@ func Audit(ctx context.Context, opts Options) []finding.Finding {
 	return out
 }
 
-func auditClient(ctx context.Context, path string, opts Options) finding.Finding {
+// auditDefault audits the client's default key exchange order: the two
+// placeholder probes and the classify, without the named-host check. It
+// also returns the first probe's read report and the order the probes
+// agreed on, which audit's named-host check needs; fix's callers take
+// the finding only, so their ssh runs stay exactly the ones fix made
+// before audit learned the named-host check.
+func auditDefault(ctx context.Context, path string, opts Options) (finding.Finding, readReport, []string) {
 	version, _ := Version(ctx, path)
 	opts.probes = []string{placeholderA, placeholderB}
-	f := func() finding.Finding {
+	f, rep, defaults := func() (finding.Finding, readReport, []string) {
 		a, rep, err := resolveReport(ctx, path, placeholderA, opts, noCanonicalize...)
 		if err != nil {
-			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}, rep, nil
 		}
 		b, err := Resolve(ctx, path, placeholderB, opts, noCanonicalize...)
 		if err != nil {
-			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}
+			return finding.Finding{ID: id, Title: title, Status: finding.Unknown, Detail: unknownDetail(err)}, rep, nil
 		}
 		if !slices.Equal(a.Kex, b.Kex) {
 			return finding.Finding{ID: id, Title: title, Status: finding.Unknown,
 				Detail: "your config gives " + placeholderA + " and " + placeholderB +
-					" different key exchange orders, so there is no single default to report; run `pqcheck verify ssh <host>` for each host you use"}
+					" different key exchange orders, so there is no single default to report; run `pqcheck verify ssh <host>` for each host you use"}, rep, nil
 		}
-		f := Classify(a.Kex)
-		if f.Status == finding.Capable || f.Status == finding.Unprotected {
-			f.NamedHosts = checkNamedHosts(ctx, path, opts, rep, a.Kex)
-			if f.Status == finding.Capable {
-				// The capable sentence claims the default only; named
-				// hosts narrow it when they stayed classical or could
-				// not be checked at all.
-				switch {
-				case !f.NamedHosts.Checked:
-					f.Detail = capablePrefix + ", while named hosts in the user config were not checked" + capableSuffix
-				case f.NamedHosts.StayedClassical > 0:
-					f.Detail = capablePrefix + ", while " + namedHostCount(f.NamedHosts.StayedClassical) +
-						" in the user config stayed classical" + capableSuffix
-				}
-			}
-		}
-		return f
+		return Classify(a.Kex), rep, a.Kex
 	}()
 	f.Client = path
 	f.Version = version
+	return f, rep, defaults
+}
+
+func auditClient(ctx context.Context, path string, opts Options) finding.Finding {
+	f, rep, defaults := auditDefault(ctx, path, opts)
+	if f.Status == finding.Capable || f.Status == finding.Unprotected {
+		f.NamedHosts = checkNamedHosts(ctx, path, opts, rep, defaults)
+		if f.Status == finding.Capable {
+			// The capable sentence claims the default only; named
+			// hosts narrow it when they stayed classical or could
+			// not be checked, or when part of the config went
+			// unchecked.
+			switch {
+			case !f.NamedHosts.Checked:
+				f.Detail = capablePrefix + ", while named hosts in the user config were not checked" + capableSuffix
+			case f.NamedHosts.StayedClassical > 0:
+				f.Detail = capablePrefix + ", while " + namedHostCount(f.NamedHosts.StayedClassical) +
+					" in the user config stayed classical" + capableSuffix
+			case f.NamedHosts.UncheckedIncludes > 0 || f.NamedHosts.UncheckedWildcards > 0 || f.NamedHosts.UncheckedPastLimit > 0:
+				f.Detail = capablePrefix + ", while some entries in the user config were not checked" + capableSuffix
+			}
+		}
+	}
 	return f
 }
 

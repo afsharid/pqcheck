@@ -93,6 +93,9 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 				if f.Status != finding.Unprotected {
 					t.Fatalf("status %s: %+v", f.Status, f)
 				}
+				if code := report.ExitCode([]finding.Finding{f}); code != 1 {
+					t.Fatalf("exit code %d, want 1", code)
+				}
 				nh := f.NamedHosts
 				if nh == nil || !nh.Checked {
 					t.Fatalf("named hosts: %+v", nh)
@@ -105,7 +108,7 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 				if nh.Hybrid != 0 || nh.StayedClassical != 1 || nh.Limit != maxHosts {
 					t.Fatalf("counts: %+v", nh)
 				}
-				if want := "0 hybrid, 1 stayed classical (user config only; Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
+				if want := "0 hybrid, 1 stayed classical (user config only; system configs, Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
 					t.Fatalf("summary %q, want %q", nh.Summary, want)
 				}
 				var text, js bytes.Buffer
@@ -144,6 +147,9 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 				f := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})[0]
 				if f.Status != finding.Unprotected {
 					t.Fatalf("status %s: %+v", f.Status, f)
+				}
+				if code := report.ExitCode([]finding.Finding{f}); code != 1 {
+					t.Fatalf("exit code %d, want 1", code)
 				}
 				nh := f.NamedHosts
 				if nh == nil || nh.Checked || nh.NotChecked == "" {
@@ -200,6 +206,9 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 				if f.Status != finding.Capable {
 					t.Fatalf("status %s: %+v", f.Status, f)
 				}
+				if code := report.ExitCode([]finding.Finding{f}); code != 0 {
+					t.Fatalf("exit code %d, want 0", code)
+				}
 				nh := f.NamedHosts
 				if nh == nil || !nh.Checked || nh.StayedClassical != 1 || len(nh.Classical) != 1 ||
 					nh.Classical[0].Host != "app.example" ||
@@ -218,6 +227,61 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 				}
 				if strings.HasPrefix(f.Detail, "the client is set to offer a hybrid post-quantum exchange first") {
 					t.Fatalf("unscoped capable sentence: %q", f.Detail)
+				}
+			})
+
+			// Only where the client lists a hybrid: a capable default on
+			// a file the allowlist refuses leaves the named hosts
+			// unchecked — still capable, still exit 0, never a count.
+			t.Run("capable allowlist refusal", func(t *testing.T) {
+				if len(hy) == 0 {
+					t.Skipf("%s lists no hybrid", c)
+				}
+				dir := t.TempDir()
+				cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"),
+					"Host \"app.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms ^"+hy[0]+"\n")
+				f := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})[0]
+				if f.Status != finding.Capable {
+					t.Fatalf("status %s: %+v", f.Status, f)
+				}
+				if code := report.ExitCode([]finding.Finding{f}); code != 0 {
+					t.Fatalf("exit code %d, want 0", code)
+				}
+				nh := f.NamedHosts
+				if nh == nil || nh.Checked || nh.NotChecked == "" {
+					t.Fatalf("named hosts: %+v", nh)
+				}
+				if !strings.Contains(f.Detail, "while named hosts in the user config were not checked") {
+					t.Fatalf("detail not narrowed: %q", f.Detail)
+				}
+				var text, js bytes.Buffer
+				if err := report.Render(&text, []finding.Finding{f}, report.Text); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(text.String(), "  named hosts: not checked (line 1") {
+					t.Fatalf("text lacks the not-checked line:\n%s", text.String())
+				}
+				if strings.Contains(text.String(), "0 hybrid") {
+					t.Fatalf("an unchecked check printed counts:\n%s", text.String())
+				}
+				if err := report.Render(&js, []finding.Finding{f}, report.JSON); err != nil {
+					t.Fatal(err)
+				}
+				var decoded []struct {
+					NamedHosts map[string]json.RawMessage `json:"named_hosts"`
+				}
+				if err := json.Unmarshal(js.Bytes(), &decoded); err != nil {
+					t.Fatalf("invalid JSON: %v\n%s", err, js.String())
+				}
+				if len(decoded) != 1 || decoded[0].NamedHosts == nil {
+					t.Fatalf("named_hosts missing:\n%s", js.String())
+				}
+				for k := range decoded[0].NamedHosts {
+					switch k {
+					case "checked", "not_checked", "summary":
+					default:
+						t.Fatalf("unchecked named_hosts carries %q:\n%s", k, js.String())
+					}
 				}
 			})
 
@@ -249,6 +313,9 @@ func TestAuditRealSSHNamedHosts(t *testing.T) {
 				}()
 				before := tree(t, dir)
 				fs := Audit(ctx, Options{ConfigFile: cfg, Clients: []string{c}})
+				if code := report.ExitCode(fs); code != 1 {
+					t.Fatalf("exit code %d, want 1", code)
+				}
 				var out bytes.Buffer
 				if err := report.Render(&out, fs, report.Text); err != nil {
 					t.Fatal(err)
@@ -287,7 +354,7 @@ func TestAuditFakeSSHNamedHostClassical(t *testing.T) {
 		Host: "app.example", FirstPreference: "curve25519-sha256", Reason: "has its own setting"}) {
 		t.Fatalf("classical: %+v", nh.Classical)
 	}
-	if want := "0 hybrid, 1 stayed classical (user config only; Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
+	if want := "0 hybrid, 1 stayed classical (user config only; system configs, Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
 		t.Fatalf("summary %q, want %q", nh.Summary, want)
 	}
 	if !strings.Contains(f.Detail, "while 1 named host in the user config stayed classical") {
@@ -337,7 +404,7 @@ func TestAuditFakeSSHNamedHostHybrid(t *testing.T) {
 	if nh == nil || !nh.Checked || nh.Hybrid != 1 || nh.StayedClassical != 0 || len(nh.Classical) != 0 {
 		t.Fatalf("named hosts: %+v", nh)
 	}
-	if want := "1 hybrid, 0 stayed classical (user config only; Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
+	if want := "1 hybrid, 0 stayed classical (user config only; system configs, Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
 		t.Fatalf("summary %q, want %q", nh.Summary, want)
 	}
 	if want := "the client is set to offer a hybrid post-quantum exchange first"; !strings.HasPrefix(f.Detail, want) {
@@ -439,11 +506,89 @@ func TestAuditFakeSSHNamedHostScope(t *testing.T) {
 	if nh.UncheckedIncludes != 1 || nh.UncheckedWildcards != 1 || nh.UncheckedPastLimit != 1 {
 		t.Fatalf("counters: %+v", nh)
 	}
-	if want := "0 hybrid, 32 stayed classical; not checked in user config: hosts in 1 Include line(s), 1 wildcard pattern(s), 1 named host(s) past the 32-host limit (Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
+	if want := "0 hybrid, 32 stayed classical; not checked in user config: hosts in 1 Include line(s), 1 wildcard pattern(s), 1 named host(s) past the 32-host limit (system configs, Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
 		t.Fatalf("summary\n%q\nwant\n%q", nh.Summary, want)
+	}
+	// Stayed-classical named hosts narrow the detail before the
+	// unchecked entries do.
+	if !strings.Contains(f.Detail, "in the user config stayed classical") {
+		t.Fatalf("detail not narrowed: %q", f.Detail)
 	}
 	if got := probeRuns(t, calls); len(got) != maxHosts {
 		t.Fatalf("%d named-host runs, want %d", len(got), maxHosts)
+	}
+}
+
+// FAKE ssh. Everything checked stayed hybrid but part of the config
+// went unchecked — a 33rd named host past the limit, or wildcard
+// patterns: the capable sentence narrows to "some entries" instead of
+// standing alone, so a hybrid check never claims the whole config.
+func TestAuditFakeSSHNamedHostUncheckedOnly(t *testing.T) {
+	t.Run("past the limit", func(t *testing.T) {
+		home, calls := namedHome(t, &fakeClient{list: withHybrid, deflt: hybridFirst})
+		var b strings.Builder
+		for i := 0; i < maxHosts; i++ {
+			fmt.Fprintf(&b, "Host h%02d\n    KexAlgorithms ^mlkem768x25519-sha256\n", i)
+		}
+		// The 33rd name stays classical but past the limit: counted,
+		// not resolved.
+		b.WriteString("Host zz.example\n    KexAlgorithms curve25519-sha256\n")
+		writeCfg(t, home, b.String())
+		f := auditOne(t, Options{Clients: []string{"/fake/bin/ssh"}})
+		if f.Status != finding.Capable {
+			t.Fatalf("status %s: %+v", f.Status, f)
+		}
+		nh := f.NamedHosts
+		if nh == nil || !nh.Checked || nh.Hybrid != maxHosts || nh.StayedClassical != 0 ||
+			nh.UncheckedPastLimit != 1 {
+			t.Fatalf("named hosts: %+v", nh)
+		}
+		if want := "32 hybrid, 0 stayed classical; not checked in user config: 1 named host(s) past the 32-host limit (system configs, Include files, wildcard patterns, and hosts past 32 are not checked)"; nh.Summary != want {
+			t.Fatalf("summary\n%q\nwant\n%q", nh.Summary, want)
+		}
+		if !strings.Contains(f.Detail, "while some entries in the user config were not checked") {
+			t.Fatalf("detail not narrowed: %q", f.Detail)
+		}
+		if got := probeRuns(t, calls); len(got) != maxHosts {
+			t.Fatalf("%d named-host runs, want %d", len(got), maxHosts)
+		}
+	})
+	t.Run("wildcard only", func(t *testing.T) {
+		home, calls := namedHome(t, &fakeClient{list: withHybrid, deflt: hybridFirst})
+		writeCfg(t, home, "Host *.corp.example\n    User git\n")
+		f := auditOne(t, Options{Clients: []string{"/fake/bin/ssh"}})
+		if f.Status != finding.Capable {
+			t.Fatalf("status %s: %+v", f.Status, f)
+		}
+		nh := f.NamedHosts
+		if nh == nil || !nh.Checked || nh.UncheckedWildcards != 1 {
+			t.Fatalf("named hosts: %+v", nh)
+		}
+		if !strings.Contains(f.Detail, "while some entries in the user config were not checked") {
+			t.Fatalf("detail not narrowed: %q", f.Detail)
+		}
+		if got := probeRuns(t, calls); len(got) != 0 {
+			t.Fatalf("%d named-host runs, want 0: %q", len(got), got)
+		}
+	})
+}
+
+// FAKE ssh. A ConfigFile that is not there — the `ssh -F none` run —
+// counts as no user config, the same answer fix gives a missing file:
+// checked, 0/0, and the capable sentence standing alone.
+func TestAuditFakeSSHConfigFileNone(t *testing.T) {
+	fakeHome(t, map[string]*fakeClient{"/fake/bin/ssh": {list: withHybrid, deflt: hybridFirst}})
+	f := auditOne(t, Options{ConfigFile: "none", Clients: []string{"/fake/bin/ssh"}})
+	if f.Status != finding.Capable {
+		t.Fatalf("status %s: %+v", f.Status, f)
+	}
+	nh := f.NamedHosts
+	if nh == nil || !nh.Checked || nh.Hybrid != 0 || nh.StayedClassical != 0 ||
+		!strings.HasPrefix(nh.Summary, "0 hybrid, 0 stayed classical (user config only;") {
+		t.Fatalf("named hosts: %+v", nh)
+	}
+	if want := "the client is set to offer a hybrid post-quantum exchange first"; !strings.HasPrefix(f.Detail, want) {
+		t.Fatalf("detail changed: %q", f.Detail)
 	}
 }
 

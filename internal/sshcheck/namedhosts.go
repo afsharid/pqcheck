@@ -3,7 +3,9 @@ package sshcheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -114,7 +116,8 @@ func hostScope(b []byte) (checked []string, omitted, wildcards, includes int) {
 // prefix: how many checked names stay hybrid and how many stayed
 // classical, and which categories the check could not cover — Include
 // files, wildcard patterns, names past the bound. scope names what was
-// read ("this file" for fix, "user config" for audit). notChecked is why
+// read: "this file" for fix, "user config" for audit, which names the
+// system configs the check does not look at as well. notChecked is why
 // the named hosts could not be checked at all (allowlist refusal);
 // then the counts are not claimed.
 func namedHostSummary(scope string, checked, classical, includes, wildcards, omitted int, notChecked string) string {
@@ -131,24 +134,72 @@ func namedHostSummary(scope string, checked, classical, includes, wildcards, omi
 	if omitted > 0 {
 		missed = append(missed, fmt.Sprintf("%d named host(s) past the %d-host limit", omitted, maxHosts))
 	}
+	cover := fmt.Sprintf("Include files, wildcard patterns, and hosts past %d are not checked", maxHosts)
+	if scope == "user config" {
+		cover = "system configs, " + cover
+	}
 	s := fmt.Sprintf("%d hybrid, %d stayed classical", checked-classical, classical)
 	if len(missed) == 0 {
-		return fmt.Sprintf("%s (%s only; Include files, wildcard patterns, and hosts past %d are not checked)", s, scope, maxHosts)
+		return fmt.Sprintf("%s (%s only; %s)", s, scope, cover)
 	}
-	return fmt.Sprintf("%s; not checked in %s: %s (Include files, wildcard patterns, and hosts past %d are not checked)", s, scope, strings.Join(missed, ", "), maxHosts)
+	return fmt.Sprintf("%s; not checked in %s: %s (%s)", s, scope, strings.Join(missed, ", "), cover)
+}
+
+// namedScan is what inspectNamedHosts observed: the checked host names
+// (sorted, at most maxHosts, negated first), each one's effective key
+// exchange order per client, and the categories the check could not
+// cover. notChecked is why the names could not be checked at all — the
+// allowlist refusal.
+type namedScan struct {
+	hosts      []string
+	orders     map[string]map[string][]string // host -> client -> kex order
+	omitted    int
+	wildcards  int
+	includes   int
+	notChecked string
+}
+
+// inspectNamedHosts is the named-host scan audit and fix share: the line
+// allowlist on data, the names hostScope selects (sorted, at most
+// maxHosts, negated first) and one `ssh -G <name>` per name per client,
+// each resolved with the same options fix resolves it with. A name
+// ssh -G cannot answer fails the whole scan with the message fix and
+// audit print.
+func inspectNamedHosts(ctx context.Context, clients []string, data []byte, configFile string) (namedScan, error) {
+	var s namedScan
+	if cerr := checkConfigLines(data); cerr != nil {
+		s.notChecked = strings.TrimPrefix(cerr.Error(), errEdit.Error()+": ")
+		return s, nil
+	}
+	s.hosts, s.omitted, s.wildcards, s.includes = hostScope(data)
+	slices.Sort(s.hosts)
+	s.orders = map[string]map[string][]string{}
+	for _, h := range s.hosts {
+		s.orders[h] = map[string][]string{}
+		for _, c := range clients {
+			r, err := Resolve(ctx, c, h, Options{ConfigFile: configFile}, noCanonicalize...)
+			if err != nil {
+				return s, fmt.Errorf("cannot read the settings of host %s with %s: %w", h, c, err)
+			}
+			s.orders[h][c] = r.Kex
+		}
+	}
+	return s, nil
 }
 
 // checkNamedHosts runs audit's named-host check for one client that
-// audited capable or unprotected: every literal host name in the user
-// config the client read — at most maxHosts — is resolved with
-// `ssh -G <name>` like fix's own check, and counted hybrid or classical
-// on its first preference. rep is what the audit's probe run reported
-// reading: without a ConfigFile it names the user config as ssh observed
-// it. defaults is the order the probes agreed on; a named host that
+// audited capable or unprotected: the user config the client read is
+// scanned and resolved the same way fix's own check does
+// (inspectNamedHosts), and counted hybrid or classical on its first
+// preference. rep is what the audit's probe run reported reading:
+// without a ConfigFile it names the user config as ssh observed it.
+// defaults is the order the probes agreed on; a named host that
 // resolves to it stayed classical on the default, one that differs has
-// a setting of its own. The check is all-or-nothing: an unreadable file,
-// a line the allowlist refuses, a host ssh -G cannot answer or an
-// unlisted first preference reports Checked false and no counts.
+// a setting of its own. The check is all-or-nothing: an unreadable
+// observed file, a line the allowlist refuses, a host ssh -G cannot
+// answer or an unlisted first preference reports Checked false and no
+// counts. A ConfigFile that is not there counts as no user config, the
+// same answer fix gives a missing file.
 func checkNamedHosts(ctx context.Context, c string, opts Options, rep readReport, defaults []string) *finding.NamedHosts {
 	nh := &finding.NamedHosts{Checked: true, Limit: maxHosts}
 	fail := func(reason string) *finding.NamedHosts {
@@ -171,36 +222,39 @@ func checkNamedHosts(ctx context.Context, c string, opts Options, rep readReport
 	}
 	data, err := readConfig(userCfg)
 	if err != nil {
+		if opts.ConfigFile != "" && errors.Is(err, os.ErrNotExist) {
+			nh.Summary = namedHostSummary("user config", 0, 0, 0, 0, 0, "")
+			return nh
+		}
 		return fail("cannot read " + userCfg + ": " + err.Error())
 	}
-	if cerr := checkConfigLines(data); cerr != nil {
-		return fail(strings.TrimPrefix(cerr.Error(), errEdit.Error()+": "))
+	scan, err := inspectNamedHosts(ctx, []string{c}, data, opts.ConfigFile)
+	if err != nil {
+		return fail(err.Error())
 	}
-	hosts, omitted, wildcards, includes := hostScope(data)
-	nh.UncheckedPastLimit = omitted
-	nh.UncheckedWildcards = wildcards
-	nh.UncheckedIncludes = includes
-	slices.Sort(hosts)
-	for _, h := range hosts {
-		r, err := Resolve(ctx, c, h, opts, noCanonicalize...)
-		if err != nil {
-			return fail("cannot read the settings of host " + h + " with " + c + ": " + err.Error())
-		}
-		switch Classify(r.Kex).Status {
+	if scan.notChecked != "" {
+		return fail(scan.notChecked)
+	}
+	nh.UncheckedPastLimit = scan.omitted
+	nh.UncheckedWildcards = scan.wildcards
+	nh.UncheckedIncludes = scan.includes
+	for _, h := range scan.hosts {
+		kex := scan.orders[h][c]
+		switch Classify(kex).Status {
 		case finding.Capable:
 			nh.Hybrid++
 		case finding.Unprotected:
 			nh.StayedClassical++
 			reason := "same classical order as default"
-			if !slices.Equal(r.Kex, defaults) {
+			if !slices.Equal(kex, defaults) {
 				reason = "has its own setting"
 			}
 			nh.Classical = append(nh.Classical, finding.NamedHost{
-				Host: h, FirstPreference: r.Kex[0], Reason: reason})
+				Host: h, FirstPreference: kex[0], Reason: reason})
 		default:
 			return fail("cannot tell the state of host " + h + ": the first preference is not in pqcheck's key exchange table")
 		}
 	}
-	nh.Summary = namedHostSummary("user config", len(hosts), len(nh.Classical), includes, wildcards, omitted, "")
+	nh.Summary = namedHostSummary("user config", len(scan.hosts), len(nh.Classical), scan.includes, scan.wildcards, scan.omitted, "")
 	return nh
 }
