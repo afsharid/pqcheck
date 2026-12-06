@@ -7,10 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afsharid/pqcheck/internal/finding"
+	"github.com/afsharid/pqcheck/internal/sshcheck"
 )
 
 func stubAudit(t *testing.T, fs ...finding.Finding) {
@@ -382,6 +386,199 @@ func TestHelpWordOnlyAfterCommand(t *testing.T) {
 		if code != 2 || strings.Contains(out, "Exit codes of audit and verify:") || *ran != "" {
 			t.Errorf("%v: exit %d, fix ran %q, help printed %v; want a usage error (2)", args, code, *ran, strings.Contains(out, "Exit codes"))
 		}
+	}
+}
+
+// hangSSH is a FAKE ssh for the named-host hang test: -V, -Q and -G. A
+// *.example target records an order violation when the other audits
+// had not finished (PQFAKE_DIR/others-done missing), and b.example
+// sleeps past the named-host budget when PQFAKE_HANG=1. Every -G logs
+// the user config as read, the way ssh -v reports it.
+const hangSSH = `#!/bin/sh
+rel='debug1: OpenSSH_10.0p2 fake, OpenSSL 3.5.9 29 Sep 2026'
+file=
+prev=
+for a in "$@"; do [ "$prev" = -F ] && file=$a; prev=$a; done
+target=$prev
+case "$1" in
+-V)
+	echo "$rel" >&2
+	exit 0 ;;
+-Q)
+	printf '%s\n' curve25519-sha256 ecdh-sha2-nistp256 mlkem768x25519-sha256 sntrup761x25519-sha512
+	exit 0 ;;
+esac
+kex=${PQFAKE_KEX:-curve25519-sha256,mlkem768x25519-sha256,ecdh-sha2-nistp256}
+case "$target" in
+*.example)
+	[ -f "$PQFAKE_DIR/others-done" ] || : > "$PQFAKE_DIR/order-violation"
+	if [ "$target" = b.example ] && [ "$PQFAKE_HANG" = 1 ]; then
+		sleep 60
+	fi
+	kex=curve25519-sha256,ecdh-sha2-nistp256
+	;;
+esac
+printf 'hostname %s\nkexalgorithms %s\n' "$target" "$kex"
+printf '%s\n' "$rel" >&2
+printf 'debug1: Reading configuration data %s\n' "${file:-$HOME/.ssh/config}" >&2
+exit 0
+`
+
+// B-02 2d: the named-host check runs after the other seven checks, on
+// its own context. When a named host hangs past that budget the check
+// reports "not checked (timed out after 1 of 3 hosts)" — no partial
+// host lines — and the other findings and the exit code are what a run
+// without the hang produced.
+func TestAuditNamedHostsHangLeavesOtherSevenChecksUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake ssh is a POSIX sh script")
+	}
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "ssh_config")
+	if err := os.WriteFile(cfg, []byte(
+		"Host a.example\n    KexAlgorithms ecdh-sha2-nistp256\n"+
+			"Host b.example\n    KexAlgorithms ecdh-sha2-nistp256\n"+
+			"Host c.example\n    KexAlgorithms ecdh-sha2-nistp256\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	client := filepath.Join(bin, "ssh")
+	if err := os.WriteFile(client, []byte(hangSSH), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PQFAKE_DIR", dir)
+
+	oldT := namedHostsTimeout
+	namedHostsTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { namedHostsTimeout = oldT })
+
+	// auditSSHStart and auditOthers must see the same shared context —
+	// the ten-second one — and auditOthers touches the marker the fake
+	// ssh checks, after the seven checks it ran are done.
+	var startDL, othersDL time.Time
+	var clients []string
+	oldSSHStart := auditSSHStart
+	auditSSHStart = func(ctx context.Context) ([]finding.Finding, func(context.Context)) {
+		startDL, _ = ctx.Deadline()
+		return sshcheck.AuditStart(ctx, sshcheck.Options{Clients: clients, ConfigFile: cfg})
+	}
+	oldOthers := auditOthers
+	seven := []finding.Finding{
+		{ID: "browser.none", Status: finding.Protected, Evidence: "e"},
+		{ID: "openssl.libressl", Status: finding.Protected, Evidence: "e"},
+		{ID: "files.age", Status: finding.Protected, Evidence: "e"},
+		{ID: "files.gnupg", Status: finding.Protected, Evidence: "e"},
+		{ID: "vpn.wg", Status: finding.Protected, Evidence: "e"},
+		{ID: "disk.filevault", Status: finding.Protected, Evidence: "e"},
+		{ID: "messaging.signal", Status: finding.Protected, Evidence: "e"},
+	}
+	auditOthers = func(ctx context.Context) []finding.Finding {
+		othersDL, _ = ctx.Deadline()
+		os.WriteFile(filepath.Join(dir, "others-done"), nil, 0o600)
+		return seven
+	}
+	t.Cleanup(func() { auditSSHStart, auditOthers = oldSSHStart, oldOthers })
+
+	for _, s := range []struct {
+		name     string
+		clients  []string
+		kex      string
+		wantCode int
+		wantSSH  finding.Status
+	}{
+		{"capable", []string{client},
+			"mlkem768x25519-sha256,curve25519-sha256,ecdh-sha2-nistp256", 0, finding.Capable},
+		{"unprotected", []string{client},
+			"curve25519-sha256,ecdh-sha2-nistp256", 1, finding.Unprotected},
+		{"capable and broken client", []string{client, filepath.Join(dir, "bin2", "ssh")},
+			"mlkem768x25519-sha256,curve25519-sha256,ecdh-sha2-nistp256", 4, finding.Capable},
+	} {
+		t.Run(s.name, func(t *testing.T) {
+			clients = s.clients
+			t.Setenv("PQFAKE_KEX", s.kex)
+			for _, f := range []string{"others-done", "order-violation"} {
+				os.Remove(filepath.Join(dir, f))
+			}
+
+			// Baseline without the hang: the named hosts all resolve.
+			t.Setenv("PQFAKE_HANG", "")
+			codeB, outB, _ := runArgs("audit", "--json")
+
+			t.Setenv("PQFAKE_HANG", "1")
+			start := time.Now()
+			codeH, outH, _ := runArgs("audit")
+			elapsed := time.Since(start)
+			codeJ, outJ, _ := runArgs("audit", "--json")
+
+			if codeB != s.wantCode || codeH != s.wantCode || codeJ != s.wantCode {
+				t.Fatalf("exit codes: baseline %d, text %d, json %d; want %d\n%s\n%s", codeB, codeH, codeJ, s.wantCode, outB, outJ)
+			}
+			if elapsed > 4*time.Second {
+				t.Fatalf("the hang ran %s; the named-host budget is %v, not the shared ten seconds", elapsed, namedHostsTimeout)
+			}
+			if !strings.Contains(outH, "  named hosts: not checked (timed out after 1 of 3 hosts)") {
+				t.Fatalf("text lacks the timed-out line:\n%s", outH)
+			}
+			if strings.Contains(outH, "  host a.example:") {
+				t.Fatalf("an unchecked check printed a partial host line:\n%s", outH)
+			}
+			if !startDL.Equal(othersDL) || time.Until(startDL) <= 5*time.Second || time.Until(startDL) > 10*time.Second {
+				t.Fatalf("the shared context differs between the checks: %v vs %v", startDL, othersDL)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "order-violation")); !os.IsNotExist(err) {
+				t.Fatal("a named-host ssh -G ran before the other seven checks finished")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "others-done")); err != nil {
+				t.Fatal("the other seven checks did not run")
+			}
+
+			var base, hung []finding.Finding
+			if err := json.Unmarshal([]byte(outB), &base); err != nil {
+				t.Fatalf("baseline is not JSON: %v", err)
+			}
+			if err := json.Unmarshal([]byte(outJ), &hung); err != nil {
+				t.Fatalf("hung run is not JSON: %v", err)
+			}
+			if len(base) != len(hung) || len(hung) != len(clients)+7 {
+				t.Fatalf("finding counts %d vs %d, want %d", len(base), len(hung), len(clients)+7)
+			}
+			for i := range hung {
+				b, h := base[i], hung[i]
+				if h.ID != "ssh.kex" {
+					if !reflect.DeepEqual(b, h) {
+						t.Fatalf("finding %d changed between runs:\n%+v\n%+v", i, b, h)
+					}
+					continue
+				}
+				if i == 0 && h.Status != s.wantSSH {
+					t.Fatalf("ssh.kex status %s, want %s", h.Status, s.wantSSH)
+				}
+				nh := h.NamedHosts
+				switch b.NamedHosts {
+				case nil:
+					// A client the named-host check never ran for —
+					// its default audit did not come back capable or
+					// unprotected — keeps a nil named_hosts.
+					if nh != nil {
+						t.Fatalf("named hosts appeared where none ran: %+v", nh)
+					}
+				default:
+					if nh == nil || nh.Checked || nh.Hybrid != 0 || nh.StayedClassical != 0 || len(nh.Classical) != 0 {
+						t.Fatalf("named hosts: %+v", nh)
+					}
+					if nh.NotChecked != "timed out after 1 of 3 hosts" ||
+						nh.Summary != "not checked (timed out after 1 of 3 hosts)" {
+						t.Fatalf("not_checked %q, summary %q", nh.NotChecked, nh.Summary)
+					}
+					if !b.NamedHosts.Checked {
+						t.Fatalf("baseline named hosts: %+v", b.NamedHosts)
+					}
+				}
+			}
+		})
 	}
 }
 

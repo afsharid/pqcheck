@@ -53,6 +53,16 @@ func Render(w io.Writer, findings []finding.Finding, format Format) error {
 		field(&b, "client", f.Client)
 		field(&b, "version", f.Version)
 		field(&b, "detail", f.Detail)
+		if n := f.NamedHosts; n != nil {
+			// An unchecked check names no host: text and JSON then say
+			// the same thing — the reason, never a partial list.
+			if n.Checked {
+				for _, h := range n.Classical {
+					fmt.Fprintf(&b, "  host %s: %s (%s)\n", Escape(h.Host), Escape(h.FirstPreference), Escape(h.Reason))
+				}
+			}
+			fmt.Fprintf(&b, "  named hosts: %s\n", Escape(n.Summary))
+		}
 		field(&b, "identity", f.HostIdentity)
 		field(&b, "fix", f.Fix)
 	}

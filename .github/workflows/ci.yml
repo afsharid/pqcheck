@@ -329,3 +329,60 @@ jobs:
           ./pqcheck-ci.exe fix --undo --ssh "$git_ssh"
           cmp orig-config "$home_u/.ssh/config"
           echo "Windows Git ssh round trip ok"
+      # The named-host check on Windows, on the account's own config: 32
+      # literal named hosts — h01 with its own classical KexAlgorithms,
+      # h02..h32 with none — so every ssh the audit reads resolves each
+      # name with ssh -G after the other checks, on its own 30-second
+      # budget. The step times the whole audit; each client's named_hosts
+      # is logged before it is checked, so a budget that proved short
+      # shows which host the timeout reached.
+      - name: 32 named hosts in the Windows user config
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true') {
+            Write-Output "FAIL: this step writes ~/.ssh/config and runs only in GitHub Actions; nothing was touched"
+            exit 1
+          }
+          $dir = Join-Path $env:USERPROFILE '.ssh'
+          $cfg = Join-Path $dir 'config'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $body = "Host h01.example`n    KexAlgorithms ecdh-sha2-nistp256`n"
+          foreach ($i in 2..32) {
+            $body += "Host h{0:d2}.example`n    User git`n" -f $i
+          }
+          Set-Content $cfg -Encoding ascii -NoNewline -Value $body
+          Get-Content $cfg | Select-Object -First 8 | Write-Output
+          try {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            ./pqcheck-ci.exe audit --json > audit-named.json
+            $code = $LASTEXITCODE
+            $sw.Stop()
+            Write-Output ("windows_32_named_hosts_audit_total_seconds={0:F3}" -f $sw.Elapsed.TotalSeconds)
+            Write-Output "exit code: $code"
+            if ($code -notin 0, 1, 4) { exit 1 }
+            $d = Get-Content audit-named.json -Raw | ConvertFrom-Json
+            $ssh = @($d | Where-Object { $_.id -eq 'ssh.kex' })
+            if ($ssh.Count -eq 0) { Write-Output "no ssh.kex finding"; exit 1 }
+            foreach ($f in $ssh) {
+              $nh = $f.named_hosts
+              Write-Output "$($f.client): $($nh | ConvertTo-Json -Compress)"
+              if (-not $nh -or -not $nh.checked) {
+                Write-Output "named hosts not checked for $($f.client)"
+                exit 1
+              }
+              $named = @($nh.classical | Where-Object { $_.host -eq 'h01.example' })
+              if ($named.Count -eq 0) {
+                Write-Output "h01.example missing from named_hosts.classical for $($f.client)"
+                exit 1
+              }
+              if ($nh.hybrid + $nh.stayed_classical -ne 32) {
+                Write-Output "named hosts counted $($nh.hybrid)+$($nh.stayed_classical), want 32"
+                exit 1
+              }
+            }
+            Write-Output "named hosts on Windows ok"
+          } finally {
+            Remove-Item $cfg -Force -ErrorAction SilentlyContinue
+          }
+          exit 0

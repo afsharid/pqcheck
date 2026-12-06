@@ -254,10 +254,32 @@ marked absent ("absent": true in --json), and not counted. The disk checks,
 the browser check and verify never mark an item absent.
 `
 
+// namedHostsTimeout is the budget of audit's named-host check alone: it
+// runs after every other check, on its own context, and the shared
+// context the other checks run under keeps its own budget.
+var namedHostsTimeout = 30 * time.Second
+
 // Checks the commands run. Tests replace them.
 var (
 	auditChecks = func(ctx context.Context) []finding.Finding {
-		fs := sshcheck.Audit(ctx, sshcheck.Options{})
+		fs, finishSSH := auditSSHStart(ctx)
+		// The named-host check waits for every other audit and then
+		// runs on its own context with its own budget; the shared ctx
+		// keeps its deadline for the default audit and these checks.
+		others := auditOthers(ctx)
+		namedCtx, namedCancel := context.WithTimeout(context.Background(), namedHostsTimeout)
+		defer namedCancel()
+		finishSSH(namedCtx)
+		// fs must not grow before finishSSH ran: the named-host check
+		// writes the ssh findings in place, and a reallocated fs would
+		// keep the copies made before the write.
+		return append(fs, others...)
+	}
+	auditSSHStart = func(ctx context.Context) ([]finding.Finding, func(context.Context)) {
+		return sshcheck.AuditStart(ctx, sshcheck.Options{})
+	}
+	auditOthers = func(ctx context.Context) []finding.Finding {
+		var fs []finding.Finding
 		fs = append(fs, browsercheck.Audit(ctx, browsercheck.Real())...)
 		m := machine.Real()
 		fs = append(fs, opensslcheck.Audit(ctx, m)...)

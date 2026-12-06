@@ -580,6 +580,75 @@ func TestFixFakeNothingNamedClassical(t *testing.T) {
 	}
 }
 
+// FAKE ssh. A deadline inside the named-host scan refuses the fix, the
+// rc4 answer: the check could not run, so fix and fix --apply exit 1 —
+// never the "no change" the file's unchecked named hosts give without
+// the error.
+func TestFixFakeNamedHostsDeadlineRefuses(t *testing.T) {
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "Host a.example\n    User me\nHost *\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	inner := runSSH
+	runSSH = func(ctx context.Context, path string, args ...string) ([]byte, []byte, error) {
+		if len(args) > 0 && args[len(args)-1] == "a.example" {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}
+		return inner(ctx, path, args...)
+	}
+	for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		code := run(ctx)
+		cancel()
+		if code != FixExitNotDone {
+			t.Fatalf("exit %d, want %d\n%s", code, FixExitNotDone, out)
+		}
+	}
+	for _, want := range []string{"no automatic change:", "cannot read the settings of host a.example", "context deadline exceeded"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "named hosts: not checked") {
+		t.Fatalf("a refused plan reported the named-hosts line:\n%s", out)
+	}
+}
+
+// FAKE ssh. fix runs no audit named-host check: the before findings
+// carry no named_hosts field, and each named host is resolved exactly
+// once — by fix's own scope pass — never a second time for audit.
+func TestFixFakePlanRunsNoAuditNamedCheck(t *testing.T) {
+	home, fx, _ := oneFake(t)
+	writeCfg(t, home, "Host a.example\n    KexAlgorithms curve25519-sha256\nHost b.example\n    KexAlgorithms ecdh-sha2-nistp256\n")
+	var calls [][]string
+	inner := runSSH
+	runSSH = func(ctx context.Context, path string, args ...string) ([]byte, []byte, error) {
+		calls = append(calls, append([]string{path}, args...))
+		return inner(ctx, path, args...)
+	}
+	plans, err := fx.Plan(context.Background())
+	if err != nil || len(plans) != 1 || plans[0].State != FixPlanned {
+		t.Fatalf("plans %+v, %v", plans, err)
+	}
+	for _, f := range plans[0].Before {
+		if f.NamedHosts != nil {
+			t.Fatalf("fix carries audit's named hosts: %+v", f.NamedHosts)
+		}
+	}
+	seen := map[string]int{}
+	for _, c := range calls {
+		if slices.Contains(c, "-G") {
+			seen[c[len(c)-1]]++
+		}
+	}
+	if seen["a.example"] != 1 || seen["b.example"] != 1 {
+		var runs []string
+		for _, c := range calls {
+			runs = append(runs, strings.Join(c, " "))
+		}
+		t.Fatalf("named hosts resolved %v; all runs %q", seen, runs)
+	}
+}
+
 // FAKE ssh. `fix` without flags writes nothing, not even a temporary file.
 func TestFixFakeShowWritesNothing(t *testing.T) {
 	for _, body := range []string{"", "KexAlgorithms curve25519-sha256\n"} {
