@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -334,6 +335,108 @@ func TestFixRealSSHMatchMultiEquals(t *testing.T) {
 						t.Fatalf("something was written\n%s", out)
 					}
 				})
+			}
+		})
+	}
+}
+
+// REAL ssh: a named host that keeps its own classical order is named
+// in the outcome — on the write path (the Host * default is rewritten)
+// and on the "no change" path (nothing is written). The summary names
+// the count instead of claiming every client is already set. A file the
+// allowlist would refuse stays "no change" (exit 0) but reports its
+// named hosts unchecked; a file the OS will not open still exits 1.
+func TestFixRealSSHClassicalNamedHost(t *testing.T) {
+	for _, c := range realClients(t) {
+		t.Run(c, func(t *testing.T) {
+			ctx := context.Background()
+			hy, _ := clientHybrids(ctx, c)
+			if len(hy) == 0 {
+				t.Skipf("%s lists no hybrid", c)
+			}
+			wantLines := []string{
+				"host app.example: curve25519-sha256 (unchanged; has its own setting)",
+				"named hosts: 0 hybrid, 1 stayed classical",
+				"while 1 named host stayed classical",
+			}
+			// Write path: Match host app.example keeps its own classical
+			// KexAlgorithms while the Host * default is rewritten.
+			dir := t.TempDir()
+			cfg := writeFile(t, filepath.Join(dir, ".ssh", "config"), "Match host app.example\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms ecdh-sha2-nistp256\n")
+			setEnvHome(t, dir)
+			out := &strings.Builder{}
+			if code := (Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}).Apply(ctx); code != FixExitOK {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			for _, want := range wantLines {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("output lacks %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out.String(), "ssh is now set to offer a hybrid exchange first") {
+				t.Fatalf("unscoped capable sentence:\n%s", out)
+			}
+			// No-change path: the default is already hybrid-first, the
+			// named host is not. fix and fix --apply write nothing.
+			dir = t.TempDir()
+			cfg = writeFile(t, filepath.Join(dir, ".ssh", "config"), "Host app.example\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms ^"+hy[0]+"\n")
+			setEnvHome(t, dir)
+			before := tree(t, dir)
+			out = &strings.Builder{}
+			fx := Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+			for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+				if code := run(ctx); code != FixExitOK {
+					t.Fatalf("exit %d\n%s", code, out)
+				}
+			}
+			if tree(t, dir) != before {
+				t.Fatalf("something was written\n%s", out)
+			}
+			for _, want := range wantLines {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("output lacks %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out.String(), "every client that reads it is already set") {
+				t.Fatalf("unscoped capable sentence:\n%s", out)
+			}
+			// A file the allowlist would refuse stays "no change"
+			// (exit 0) but its named hosts were not checked.
+			dir = t.TempDir()
+			cfg = writeFile(t, filepath.Join(dir, ".ssh", "config"), "Host \"app.example\"\n    KexAlgorithms curve25519-sha256\nHost *\n    KexAlgorithms ^"+hy[0]+"\n")
+			setEnvHome(t, dir)
+			before = tree(t, dir)
+			out = &strings.Builder{}
+			fx = Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+			for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+				if code := run(ctx); code != FixExitOK {
+					t.Fatalf("exit %d\n%s", code, out)
+				}
+			}
+			if tree(t, dir) != before {
+				t.Fatalf("something was written\n%s", out)
+			}
+			if !strings.Contains(out.String(), "named hosts: not checked (line 1") {
+				t.Fatalf("output lacks the not-checked line:\n%s", out)
+			}
+			if strings.Contains(out.String(), "0 hybrid, 0 stayed classical") {
+				t.Fatalf("output claims a check that did not run:\n%s", out)
+			}
+			// A file the OS will not open still refuses: exit 1.
+			if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+				dir = t.TempDir()
+				cfg = writeFile(t, filepath.Join(dir, ".ssh", "config"), "KexAlgorithms "+hy[0]+"\n")
+				setEnvHome(t, dir)
+				if err := os.Chmod(cfg, 0); err != nil {
+					t.Fatal(err)
+				}
+				out = &strings.Builder{}
+				fx = Fixer{Clients: []string{c}, ConfigFile: cfg, Out: out}
+				for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+					if code := run(ctx); code != FixExitNotDone {
+						t.Fatalf("chmod 000: exit %d\n%s", code, out)
+					}
+				}
 			}
 		})
 	}

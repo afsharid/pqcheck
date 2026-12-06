@@ -463,8 +463,9 @@ func TestLiteralHostsMatchForms(t *testing.T) {
 }
 
 // FAKE ssh. fix --apply reports how many of the file's named hosts it
-// verified, and what it did not verify: Include files, wildcard host
-// patterns, and names past the 32-host limit.
+// checked, split into hybrid and stayed-classical, and what it did not
+// check: Include files, wildcard host patterns, and names past the
+// 32-host limit.
 func TestFixFakeApplyHostScope(t *testing.T) {
 	// No named hosts.
 	home, fx, out := oneFake(t)
@@ -472,20 +473,20 @@ func TestFixFakeApplyHostScope(t *testing.T) {
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if !strings.Contains(out.String(), "named hosts verified: 0 (this file only; Include files, wildcard patterns, and hosts past 32 are not verified)") {
+	if !strings.Contains(out.String(), "named hosts: 0 hybrid, 0 stayed classical (this file only; Include files, wildcard patterns, and hosts past 32 are not checked)") {
 		t.Fatalf("output:\n%s", out)
 	}
-	// Two named hosts, both verified.
+	// Two named hosts, both hybrid after the write.
 	home, fx, out = oneFake(t)
 	writeCfg(t, home, "KexAlgorithms curve25519-sha256\nHost foo\n    User a\nHost bar\n    User b\n")
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if !strings.Contains(out.String(), "named hosts verified: 2 (this file only; Include files, wildcard patterns, and hosts past 32 are not verified)") {
+	if !strings.Contains(out.String(), "named hosts: 2 hybrid, 0 stayed classical (this file only; Include files, wildcard patterns, and hosts past 32 are not checked)") {
 		t.Fatalf("output:\n%s", out)
 	}
 	// An Include line, two wildcard patterns, and 35 named hosts of
-	// which the bound verifies 32.
+	// which the bound checks 32.
 	var b strings.Builder
 	b.WriteString("Include sub\nKexAlgorithms curve25519-sha256\nHost *.corp\n    User a\nMatch host *.example\n    User b\n")
 	for i := 1; i <= 35; i++ {
@@ -496,13 +497,15 @@ func TestFixFakeApplyHostScope(t *testing.T) {
 	if code := fx.Apply(context.Background()); code != FixExitOK {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	want := "named hosts verified: 32; not verified in this file: hosts in 1 Include line(s), 2 wildcard pattern(s), 3 named host(s) past the 32-host limit (Include files, wildcard patterns, and hosts past 32 are not verified)"
+	want := "named hosts: 32 hybrid, 0 stayed classical; not checked in this file: hosts in 1 Include line(s), 2 wildcard pattern(s), 3 named host(s) past the 32-host limit (Include files, wildcard patterns, and hosts past 32 are not checked)"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("output lacks %q:\n%s", want, out)
 	}
 }
 
-// FAKE ssh. A named block with settings of its own keeps them.
+// FAKE ssh. A named block with settings of its own keeps them, and the
+// outcome names it as one host that stayed classical while the summary
+// claims only the default.
 func TestFixFakeNamedHostUnchanged(t *testing.T) {
 	home, fx, out := oneFake(t)
 	writeCfg(t, home, "Host foo\n    KexAlgorithms ecdh-sha2-nistp256\nHost *\n    KexAlgorithms curve25519-sha256\n")
@@ -512,6 +515,68 @@ func TestFixFakeNamedHostUnchanged(t *testing.T) {
 	}
 	if got, _ := fc.resolve([]string{fc.userConfig()}, "foo"); !slices.Equal(got, []string{"ecdh-sha2-nistp256"}) {
 		t.Fatalf("foo: %q", got)
+	}
+	for _, want := range []string{
+		"host foo: ecdh-sha2-nistp256 (unchanged; has its own setting)",
+		"named hosts: 0 hybrid, 1 stayed classical",
+		"while 1 named host stayed classical",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "ssh is now set to offer a hybrid exchange first") {
+		t.Fatalf("unscoped capable sentence while a named host stayed classical:\n%s", out)
+	}
+}
+
+// FAKE ssh. The "no change" path names a host that keeps its own
+// classical order too, and a file the allowlist would refuse is left
+// with its named hosts unchecked — still exit 0, never "0 hybrid".
+func TestFixFakeNothingNamedClassical(t *testing.T) {
+	// A named host with its own classical order while the default is
+	// already hybrid-first.
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "Host foo\n    KexAlgorithms ecdh-sha2-nistp256\nHost *\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	before := tree(t, home)
+	for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+		if code := run(context.Background()); code != FixExitOK {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+	}
+	if tree(t, home) != before {
+		t.Fatal("no-change path wrote something")
+	}
+	for _, want := range []string{
+		"host foo: ecdh-sha2-nistp256 (unchanged; has its own setting)",
+		"named hosts: 0 hybrid, 1 stayed classical",
+		"while 1 named host stayed classical",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "every client that reads it is already set") {
+		t.Fatalf("unscoped capable sentence while a named host stayed classical:\n%s", out)
+	}
+	// A file the allowlist would refuse still reports no change — exit
+	// 0 — but its named hosts were not checked.
+	home, fx, out = oneFake(t)
+	writeCfg(t, home, "Host \"foo\"\n    KexAlgorithms ecdh-sha2-nistp256\nHost *\n    KexAlgorithms ^mlkem768x25519-sha256\n")
+	before = tree(t, home)
+	for _, run := range map[string]func(context.Context) int{"fix": fx.Show, "fix --apply": fx.Apply} {
+		if code := run(context.Background()); code != FixExitOK {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+	}
+	if tree(t, home) != before {
+		t.Fatal("no-change path wrote something")
+	}
+	if !strings.Contains(out.String(), "named hosts: not checked (line 1 has a backslash or a quote on a Host line)") {
+		t.Fatalf("output lacks the not-checked line:\n%s", out)
+	}
+	if strings.Contains(out.String(), "0 hybrid, 0 stayed classical") {
+		t.Fatalf("output claims a check that did not run:\n%s", out)
 	}
 }
 
