@@ -407,15 +407,16 @@ func TestCheckedHostsCapsNegated(t *testing.T) {
 	}
 }
 
-// literalHosts reads a Match criterion's argument after "=" too
-// (Match host=app.example, Match !host=x, Match originalhost=a,b). A
-// Match or Host line carrying a quote or a backslash is refused by
-// editConfig's line allowlist, so literalHosts never strips one.
+// literalHosts reads a Match criterion's space-separated argument
+// (Match host app.example,!two.example, Match !host x,
+// Match originalhost a,b). A Match or Host line carrying a quote or a
+// backslash is refused by editConfig's line allowlist, so literalHosts
+// never strips one.
 func TestLiteralHostsMatchForms(t *testing.T) {
 	cfg := "Host one.example !ad\n" +
-		"Match host=app.example,!two.example\n    User u\n" +
-		"Match !host=skip.example\n    User v\n" +
-		"Match originalhost=a.example,b.example\n    User w\n" +
+		"Match host app.example,!two.example\n    User u\n" +
+		"Match !host skip.example\n    User v\n" +
+		"Match originalhost a.example,b.example\n    User w\n" +
 		"Match host c.example,d.example\n    User x\n"
 	names, negated := literalHosts([]byte(cfg))
 	for _, h := range []string{"one.example", "ad", "app.example", "two.example", "skip.example", "a.example", "b.example", "c.example", "d.example"} {
@@ -434,7 +435,10 @@ func TestLiteralHostsMatchForms(t *testing.T) {
 		}
 	}
 	// Quoted Host or Match forms are refused for the whole file, not
-	// partially read: the real client reads them.
+	// partially read: the real client reads them. A Match line with '='
+	// is refused too: OpenSSH 9.2p1 splits every '=' off a criterion
+	// (Match !localuser=nosuch=host app.example still applies), so no
+	// '='-bearing Match line is a safe form to edit around.
 	for _, body := range []string{
 		"Host one.example \"!ad\"\n",
 		"Match host \"app.example,db.example\"\n    User u\n",
@@ -442,6 +446,11 @@ func TestLiteralHostsMatchForms(t *testing.T) {
 		"Match host 'app.example,db.example'\n    User u\n",
 		"Match \"host\" app.example\n    User u\n",
 		"Match 'host' app.example\n    User u\n",
+		"Match host=app.example\n    User u\n",
+		"Match=all\n    User u\n",
+		"Match !localuser=nosuch=host app.example\n    User u\n",
+		"Match host=app.example=all\n    User u\n",
+		"Match final=host app.example\n    User u\n",
 	} {
 		if _, _, err := editConfig([]byte(body), withHybrid); !errors.Is(err, errEdit) {
 			t.Errorf("editConfig(%q) = %v, want errEdit", body, err)
@@ -731,9 +740,22 @@ func TestFixFakeRefusedForms(t *testing.T) {
 		{"Match host 'app.example,db.example'\n", "a backslash or a quote on a Match line"},
 		{"Match \"host\" app.example\n", "a backslash or a quote on a Match line"},
 		{"Match 'host' app.example\n", "a backslash or a quote on a Match line"},
-		{"Match host=\n", "starts or ends with '='"},
-		{"Match host =app.example\n", "starts or ends with '='"},
+		{"Match host=\n", "has '=' on a Match line"},
+		{"Match host =app.example\n", "has '=' on a Match line"},
+		{"Match host=app.example\n", "has '=' on a Match line"},
+		{"Match=all\n    User a\n", "has '=' on a Match line"},
+		{"Match !localuser=nosuch=host app.example\n", "has '=' on a Match line"},
+		{"Match host=app.example=all\n", "has '=' on a Match line"},
+		{"Match originalhost=app.example=all\n", "has '=' on a Match line"},
+		{"Match final=host app.example\n", "has '=' on a Match line"},
+		{"Match canonical=host app.example\n", "has '=' on a Match line"},
 		{"Match host app\\example\n", "a backslash or a quote on a Match line"},
+		{"KexAlgorithms curve25519-sha256\x0c\n", "a control character"},
+		{"KexAlgorithms curve25519-sha256,sntrup761x25519-sha512\x0c\n", "a control character"},
+		{"Host a\t\vb\nUser a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Host line"},
+		{"Host bar\x0bfoo\n    User a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Host line"},
+		{"Host bar\xc2\xa0foo\n    User a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Host line"},
+		{"Match host bar\x0bfoo\n    User a\nKexAlgorithms curve25519-sha256\n", "non-ASCII or control character on a Match line"},
 		{"Host * foo\n    KexAlgorithms curve25519-sha256\n", "mixes \"*\" with other patterns"},
 		{"Host\rfoo\n", "carriage return"},
 		{"User alice\x00\n", "NUL"},
