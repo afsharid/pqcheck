@@ -19,6 +19,12 @@ On macOS and Linux:
 curl --proto '=https' --tlsv1.2 -sSfL https://github.com/afsharid/pqcheck/releases/latest/download/install.sh | sh
 ```
 
+Or on macOS and Linux with Homebrew:
+
+```sh
+brew install afsharid/pqcheck/pqcheck
+```
+
 On Windows, in PowerShell:
 
 ```powershell
