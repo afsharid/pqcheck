@@ -449,6 +449,46 @@ func TestLiteralHostsMatchForms(t *testing.T) {
 	}
 }
 
+// FAKE ssh. fix --apply reports how many of the file's named hosts it
+// verified, and what it did not verify: Include files, wildcard host
+// patterns, and names past the 32-host limit.
+func TestFixFakeApplyHostScope(t *testing.T) {
+	// No named hosts.
+	home, fx, out := oneFake(t)
+	writeCfg(t, home, "KexAlgorithms curve25519-sha256\n")
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out.String(), "named hosts verified: 0 (this file only; Include files, wildcard patterns, and hosts past 32 are not verified)") {
+		t.Fatalf("output:\n%s", out)
+	}
+	// Two named hosts, both verified.
+	home, fx, out = oneFake(t)
+	writeCfg(t, home, "KexAlgorithms curve25519-sha256\nHost foo\n    User a\nHost bar\n    User b\n")
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out.String(), "named hosts verified: 2 (this file only; Include files, wildcard patterns, and hosts past 32 are not verified)") {
+		t.Fatalf("output:\n%s", out)
+	}
+	// An Include line, two wildcard patterns, and 35 named hosts of
+	// which the bound verifies 32.
+	var b strings.Builder
+	b.WriteString("Include sub\nKexAlgorithms curve25519-sha256\nHost *.corp\n    User a\nMatch host *.example\n    User b\n")
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&b, "Host h%d\n    User u%d\n", i, i)
+	}
+	home, fx, out = oneFake(t)
+	writeCfg(t, home, b.String())
+	if code := fx.Apply(context.Background()); code != FixExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	want := "named hosts verified: 32; not verified in this file: hosts in 1 Include line(s), 2 wildcard pattern(s), 3 named host(s) past the 32-host limit (Include files, wildcard patterns, and hosts past 32 are not verified)"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
+	}
+}
+
 // FAKE ssh. A named block with settings of its own keeps them.
 func TestFixFakeNamedHostUnchanged(t *testing.T) {
 	home, fx, out := oneFake(t)
