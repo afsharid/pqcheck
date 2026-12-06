@@ -95,9 +95,63 @@ func beforeComment(v string) string {
 	return v
 }
 
+// lineAllowlist splits a config line into its keyword (lower case) and
+// the byte offset where the value starts, the strict way editConfig
+// needs it: every line is either blank or a comment (kw is "") or is
+// "[whitespace] keyword (whitespace or =) value" where the keyword is
+// ASCII letters and digits only and the value — before any comment — is
+// not empty. Anything else is err: OpenSSH may read the line, but
+// pqcheck will not guess how.
+func lineAllowlist(text string) (kw string, valueAt int, err error) {
+	i := 0
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+		i++
+	}
+	if i == len(text) || text[i] == '#' {
+		return "", 0, nil
+	}
+	j := i
+	for j < len(text) && (text[j] >= 'a' && text[j] <= 'z' || text[j] >= 'A' && text[j] <= 'Z' || text[j] >= '0' && text[j] <= '9') {
+		j++
+	}
+	if j == i {
+		return "", 0, fmt.Errorf("does not start with a keyword of letters and digits")
+	}
+	if j < len(text) && text[j] != ' ' && text[j] != '\t' && text[j] != '=' {
+		return "", 0, fmt.Errorf("has %q after the keyword, not a space, tab or '='", text[j])
+	}
+	k := j
+	for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+		k++
+	}
+	if k < len(text) && text[k] == '=' {
+		k++
+		for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+			k++
+		}
+	}
+	if k < len(text) && text[k] == '=' {
+		return "", 0, fmt.Errorf("has a second '='")
+	}
+	if strings.Trim(beforeComment(text[k:]), " \t") == "" {
+		return "", 0, fmt.Errorf("has no value")
+	}
+	return strings.ToLower(text[i:j]), k, nil
+}
+
 // editConfig returns old with the hybrids put first for hosts without
 // their own settings, changing as few bytes as it can, and a one-line
 // description of the change.
+//
+// Only a file every line of which pqcheck reads exactly the way OpenSSH
+// does is edited: a NUL byte, a carriage return inside a line, or a line
+// that is neither blank, a comment, nor a plain "[whitespace] keyword
+// (whitespace or =) value" — keyword made of ASCII letters and digits
+// alone — refuses the whole file. So do a line starting with "=", a
+// quoted or partial keyword, a doubled "=" after the keyword, a keyword
+// with no value, and a quote or backslash anywhere on a Host or Match
+// line; OpenSSH reads all of those, and pqcheck's reading of the block
+// they belong to could differ from the client's.
 //
 // The first KexAlgorithms value OpenSSH obtains wins. In this file a value
 // applies to the default when it comes before any Host or Match line, or
@@ -122,6 +176,9 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 	if bytes.HasPrefix(body, []byte(utf8BOM)) {
 		bom, body = utf8BOM, body[len(utf8BOM):]
 	}
+	if bytes.IndexByte(body, 0) >= 0 {
+		return nil, "", fmt.Errorf("%w: the file holds a NUL byte", errEdit)
+	}
 	lines := splitLines(body)
 	eol := "\n"
 	if bytes.Contains(body, []byte("\r\n")) {
@@ -133,40 +190,28 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 	indent := ""
 	target := -1
 	for i, l := range lines {
-		kw, at, ok := keyword(l.text)
-		if !ok {
+		if strings.IndexByte(l.text, '\r') >= 0 {
+			return nil, "", fmt.Errorf("%w: line %d holds a carriage return", errEdit, i+1)
+		}
+		kw, at, err := lineAllowlist(l.text)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: line %d %s", errEdit, i+1, err)
+		}
+		if kw == "" {
 			continue
 		}
-		if strings.ContainsAny(l.text[:at], `"'`) {
-			norm := strings.ToLower(strings.NewReplacer(`"`, "", "'", "").Replace(l.text))
-			norm = strings.TrimLeft(norm, " \t=")
-			for _, k := range []string{"host", "match", "kexalgorithms"} {
-				if strings.HasPrefix(norm, k) {
-					return nil, "", fmt.Errorf("%w: line %d quotes its keyword", errEdit, i+1)
-				}
-			}
-			continue
-		}
+		raw := beforeComment(l.text[at:])
 		switch kw {
 		case "host":
 			sawBlock = true
-			raw := beforeComment(l.text[at:])
-			pats := strings.Fields(raw)
-			if strings.ContainsAny(raw, `"'\\`) {
-				clean := strings.Fields(strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(raw))
-				allStar := len(clean) > 0
-				for _, f := range clean {
-					if f != "*" {
-						allStar = false
-					}
-				}
-				if allStar {
-					return nil, "", fmt.Errorf("%w: line %d quotes or escapes a Host * pattern", errEdit, i+1)
-				}
-				pats = clean
+			if strings.ContainsAny(l.text, "\"'\\") {
+				return nil, "", fmt.Errorf("%w: line %d has a backslash or a quote on a Host line", errEdit, i+1)
+			}
+			if strings.ContainsRune(raw, '=') {
+				return nil, "", fmt.Errorf("%w: line %d has '=' in a Host line", errEdit, i+1)
 			}
 			star, neg, other := false, false, false
-			for _, p := range pats {
+			for _, p := range strings.Fields(raw) {
 				switch {
 				case p == "*":
 					star = true
@@ -189,6 +234,14 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 			sawBlock, inDefault, lastIsStar = true, false, false
 			mixedStar, mixedNeg = false, false
 			indent = ""
+			if strings.ContainsAny(l.text, "\"'\\") {
+				return nil, "", fmt.Errorf("%w: line %d has a backslash or a quote on a Match line", errEdit, i+1)
+			}
+			for _, tok := range strings.Fields(raw) {
+				if strings.HasPrefix(tok, "=") || strings.HasSuffix(tok, "=") {
+					return nil, "", fmt.Errorf("%w: line %d has a Match token that starts or ends with '='", errEdit, i+1)
+				}
+			}
 		case "kexalgorithms":
 			if inDefault && target < 0 {
 				target = i
@@ -211,14 +264,14 @@ func editConfig(old []byte, hybrids []string) ([]byte, string, error) {
 		l := lines[target]
 		_, at, _ := keyword(l.text)
 		value := l.text[at:]
+		if rawKex := strings.Trim(beforeComment(value), " \t"); strings.ContainsAny(rawKex, " \t\"'\\") || rawKex == "" {
+			return nil, "", fmt.Errorf("%w: line %d has a KexAlgorithms value pqcheck cannot read", errEdit, target+1)
+		}
 		end := strings.IndexAny(value, " \t")
 		if end < 0 {
 			end = len(value)
 		}
 		token, rest := value[:end], value[end:]
-		if strings.ContainsAny(token, `"'\`) || token == "" {
-			return nil, "", fmt.Errorf("%w: line %d has a KexAlgorithms value pqcheck cannot read", errEdit, target+1)
-		}
 		caret := ""
 		switch token[0] {
 		case '+', '-':
@@ -277,16 +330,9 @@ func contains(list []string, s string) bool {
 func literalHosts(b []byte) (names []string, negated map[string]bool) {
 	negated = map[string]bool{}
 	add := func(p string, neg bool) {
-		// A pattern may carry one plain pair of outer quotes; strip it
-		// only when what is inside has no space, quote or escape of its
-		// own, the way ssh reads "host" and '!'.
-		if len(p) >= 2 && (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] &&
-			!strings.ContainsAny(p[1:len(p)-1], " \t\"'\\") {
-			p = p[1 : len(p)-1]
-		}
 		neg = neg || strings.HasPrefix(p, "!")
 		p = strings.TrimPrefix(p, "!")
-		if p == "" || strings.ContainsAny(p, "*?!\"'\\,") || !validHost(p) {
+		if p == "" || strings.ContainsAny(p, "*?!\"'\\,=") || !validHost(p) {
 			return
 		}
 		if neg {
@@ -308,24 +354,36 @@ func literalHosts(b []byte) (names []string, negated map[string]bool) {
 				add(p, strings.HasPrefix(p, "!"))
 			}
 		case "match":
-			// Criteria and their arguments cut at space, tab, CR and
-			// '=' (criteriaCheck): Match host=app.example names
-			// app.example too.
-			crit := strings.FieldsFunc(raw, func(r rune) bool {
-				return r == ' ' || r == '\t' || r == '\r' || r == '='
-			})
+			// A criterion's argument follows it in the next field or,
+			// stuck to it, after '=' (criteriaCheck): both
+			// "Match host app.example" and "Match host=app.example" name
+			// app.example.
+			crit := strings.Fields(raw)
 			for i := 0; i < len(crit); i++ {
-				neg := strings.HasPrefix(crit[i], "!")
-				switch strings.ToLower(strings.TrimPrefix(crit[i], "!")) {
-				case "host", "originalhost":
-					if i+1 < len(crit) {
-						i++
-						for _, p := range strings.Split(crit[i], ",") {
-							add(p, neg || strings.HasPrefix(p, "!"))
-						}
+				name, arg, hasEq := strings.Cut(crit[i], "=")
+				neg := strings.HasPrefix(name, "!")
+				c := strings.ToLower(strings.TrimPrefix(name, "!"))
+				list := ""
+				switch {
+				case hasEq:
+					if c != "host" && c != "originalhost" {
+						continue
 					}
-				case "localuser", "version":
+					list = arg
+				case c == "host" || c == "originalhost":
+					if i+1 >= len(crit) {
+						continue
+					}
 					i++
+					list = crit[i]
+				case c == "localuser" || c == "version":
+					i++
+					continue
+				default:
+					continue
+				}
+				for _, p := range strings.Split(list, ",") {
+					add(p, neg || strings.HasPrefix(p, "!"))
 				}
 			}
 		}
